@@ -216,6 +216,83 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   # ---------------------------------------------------------------------------
+  # Intelligence-pipeline determinism tests.
+  #
+  # Every suite compiles and runs the REAL production implementations against
+  # synthetic timestamps and fake game events: no sleeps, no real clock, and no
+  # separate fake Profiler/LevelAnalyzer/BottleneckClassifier algorithms.
+  #
+  # NOTE: these are component and pipeline-correctness checks only. They are NOT
+  # proof of in-game behaviour, and no device test is performed.
+  # ---------------------------------------------------------------------------
+  analysis-tests:
+    name: Pipeline analysis tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: LevelAnalyzer tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/LevelAnalyzer.cpp tests/level_analyzer_tests.cpp \
+            -o "${RUNNER_TEMP}/level_analyzer_tests"
+          "${RUNNER_TEMP}/level_analyzer_tests"
+
+      - name: BottleneckClassifier tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/BottleneckClassifier.cpp \
+            tests/bottleneck_classifier_tests.cpp \
+            -o "${RUNNER_TEMP}/bottleneck_classifier_tests"
+          "${RUNNER_TEMP}/bottleneck_classifier_tests"
+
+      - name: AdaptiveEngine passive-analysis tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            tests/adaptive_engine_tests.cpp \
+            -o "${RUNNER_TEMP}/adaptive_engine_tests"
+          "${RUNNER_TEMP}/adaptive_engine_tests"
+
+      - name: End-to-end pipeline integration tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp \
+            tests/pipeline_integration_tests.cpp \
+            -o "${RUNNER_TEMP}/pipeline_integration_tests"
+          "${RUNNER_TEMP}/pipeline_integration_tests"
+
+      - name: Summarise
+        run: |
+          {
+            echo "### Pipeline analysis tests"
+            echo ""
+            echo "PASSED - LevelAnalyzer, BottleneckClassifier, AdaptiveEngine and end-to-end pipeline suites."
+            echo ""
+            echo "Scope: component and pipeline correctness over production sources. No device or in-game validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
   # Verified platform matrix. A job only reports a green build after the
   # produced .geode artifact has been confirmed to exist.
   # ---------------------------------------------------------------------------
@@ -444,7 +521,7 @@ jobs:
   classify:
     name: Classify run result
     runs-on: ubuntu-latest
-    needs: [select, engine-syntax, profiler-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
+    needs: [select, engine-syntax, profiler-tests, analysis-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
     if: always()
     outputs:
       classification: ${{ steps.classify.outputs.classification }}
@@ -461,6 +538,7 @@ jobs:
           SEL_IOS: ${{ needs.select.outputs.ios }}
           ENGINE: ${{ needs.engine-syntax.result }}
           PROFILER: ${{ needs.profiler-tests.result }}
+          ANALYSIS: ${{ needs.analysis-tests.result }}
           A64: ${{ needs.build-android64.result }}
           A32: ${{ needs.build-android32.result }}
           WIN: ${{ needs.build-windows.result }}
@@ -527,6 +605,12 @@ jobs:
             *)       profiler_state="FAILED (${PROFILER:-missing})"; hard_fail=$((hard_fail + 1)) ;;
           esac
 
+          case "${ANALYSIS:-missing}" in
+            success) analysis_state="PASSED" ;;
+            skipped) analysis_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       analysis_state="FAILED (${ANALYSIS:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
           ios_state="not selected"
           if [ "${SEL_IOS:-false}" = "true" ]; then
             case "${IOS:-missing}" in
@@ -564,6 +648,7 @@ jobs:
             echo "| --- | --- |"
             echo "| Engine syntax gate (-Werror) | ${engine_state} |"
             echo "| Profiler determinism tests | ${profiler_state} |"
+            echo "| Pipeline analysis tests | ${analysis_state} |"
             echo "| iOS (UNVERIFIED) | ${ios_state} |"
             echo ""
             echo "SUCCESS = every required job passed.  "
@@ -586,7 +671,7 @@ jobs:
   notify-telegram:
     name: Notify Telegram
     runs-on: ubuntu-latest
-    needs: [select, engine-syntax, profiler-tests, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
+    needs: [select, engine-syntax, profiler-tests, analysis-tests, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
     if: always()
     steps:
       - name: Check Telegram secrets
@@ -616,6 +701,7 @@ jobs:
           CLASSIFICATION: ${{ needs.classify.outputs.classification }}
           ENGINE_RESULT: ${{ needs.engine-syntax.result }}
           PROFILER_RESULT: ${{ needs.profiler-tests.result }}
+          ANALYSIS_RESULT: ${{ needs.analysis-tests.result }}
           ANDROID64_RESULT: ${{ needs.build-android64.result }}
           ANDROID32_RESULT: ${{ needs.build-android32.result }}
           WINDOWS_RESULT: ${{ needs.build-windows.result }}
@@ -664,6 +750,7 @@ jobs:
           iOS: ${IOS_RESULT:-not run} (UNVERIFIED)
           Engine syntax gate: ${ENGINE_RESULT:-not run}
           Profiler tests: ${PROFILER_RESULT:-not run}
+          Pipeline analysis tests: ${ANALYSIS_RESULT:-not run}
           Builds:
           ${artifacts}Run: ${RUN_URL}"
 
