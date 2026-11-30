@@ -117,17 +117,46 @@ public:
         // averageFrameTimeMs, frameTimeVariance and spikeCount are exact on
         // every frame (O(1) running sums / counters, maintained on insert and
         // eviction). medianFrameTimeMs, p99FrameTimeMs and worstFrameTimeMs
-        // require an ordered window and are recomputed at a bounded cadence:
-        // whenever the window holds two or fewer samples (so small windows are
-        // always exact) and otherwise once per min(kRecomputeInterval,
-        // history capacity) committed samples. The capacity cap guarantees at
-        // least one recompute per full window traversal.
+        // require an ordered window, so they follow two distinct rules:
+        //
+        //   WARM-UP (window still growing toward the configured capacity)
+        //     Recomputed on EVERY accepted sample. Published statistics always
+        //     describe exactly the retained window: median, P99 and worst are
+        //     exact for every count from 1 up to and including the first full
+        //     window.
+        //
+        //   STEADY STATE (window at capacity)
+        //     Recomputed once per min(kRecomputeInterval, history capacity)
+        //     committed samples, never on every frame. A published value can
+        //     therefore be up to (cadence - 1) samples old while the window is
+        //     full. The capacity cap guarantees at least one recompute per full
+        //     window traversal.
+        //
+        // orderedStatisticsFresh / orderedStatisticsSamples /
+        // samplesSinceOrderedRecompute make that age explicit, so a consumer
+        // never has to infer from a number whether it is current.
         double frameTimeVariance = 0.0;
         double worstFrameTimeMs = 0.0;
         double medianFrameTimeMs = 0.0;
         double averageFrameTimeMs = 0.0;
         double p99FrameTimeMs = 0.0;
         int spikeCount = 0;
+
+        // --- Ordered-statistics freshness (medianFrameTimeMs, p99FrameTimeMs,
+        //     worstFrameTimeMs only; every other metric above is always exact) ---
+        // True iff no accepted observation has been committed since those three
+        // values were computed, i.e. they describe exactly the window currently
+        // retained. False means they describe an earlier state of the window and
+        // are missing samplesSinceOrderedRecompute of the newest accepted
+        // observations. Consumers that need authoritative values must check this
+        // flag rather than treating the numbers as current.
+        bool orderedStatisticsFresh = false;
+        // Number of samples the last ordered-statistics computation covered.
+        // With orderedStatisticsFresh this identifies the exact window state
+        // the published median/P99/worst describe.
+        size_t orderedStatisticsSamples = 0;
+        // Accepted samples committed since that computation (0 when fresh).
+        size_t samplesSinceOrderedRecompute = 0;
     };
 
     enum class BottleneckType {
@@ -201,6 +230,11 @@ private:
     double m_cachedP99 = 0.0;
     double m_cachedWorst = 0.0;
     size_t m_samplesSinceRecompute = 0;
+    // Window size the cached ordered statistics were computed from. The window
+    // growing means the cached values no longer describe the retained samples,
+    // so growth forces an immediate recompute; a full window is the only state
+    // in which the bounded cadence is allowed to apply.
+    size_t m_cachedWindowSize = 0;
     static constexpr size_t kRecomputeInterval = 30;
 
     uint64_t m_actualObjectCount = 0;
@@ -303,7 +337,10 @@ public:
     double getMaxFrameTime() const;
     /// Exact population variance of the retained window (0.0 when empty).
     double getFrameTimeVariance() const;
-    /// Bounded-cadence statistics (see FrameMetrics comment).
+    /// Ordered statistics. Exact on every sample while the window grows; at a
+    /// full window up to (cadence - 1) samples old. Read
+    /// getSnapshot().current.orderedStatisticsFresh before treating them as
+    /// current (see FrameMetrics comment).
     double getMedianFrameTime() const { return m_cachedMedian; }
     double getP99FrameTime() const { return m_cachedP99; }
     int countSpikes(double thresholdMs) const;

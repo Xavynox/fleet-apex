@@ -125,24 +125,30 @@ void Profiler::commitInterval(double frameTimeMs) {
     if (variance < 0.0) variance = 0.0;   // guard against float cancellation
     frame.frameTimeVariance = variance;
 
-    // --- Bounded-cadence statistics --------------------------------------
-    // Small windows are always exact. Otherwise the window is reordered once
-    // per cadence, never on every frame. The cadence is capped by the window
-    // capacity so a full window traversal always includes a recompute - without
-    // that cap a small-capacity window could fill up entirely while reporting
-    // ordered statistics derived from only its first two samples.
+    // --- Ordered statistics ----------------------------------------------
+    // A growing window must never publish an earlier window's statistics: any
+    // change in size invalidates the cached values, so growth recomputes
+    // immediately. Once the window is full its size is stable and the bounded
+    // cadence applies, never a sort per frame. The cadence is capped by the
+    // window capacity so a full window traversal always includes a recompute.
     const size_t cadence = std::min(kRecomputeInterval, m_historySize);
     ++m_samplesSinceRecompute;
-    if (m_frameHistory.size() <= 2) {
+    if (m_frameHistory.size() != m_cachedWindowSize) {
         recomputeOrderedStatistics();
     } else if (m_samplesSinceRecompute >= cadence) {
         recomputeOrderedStatistics();
-        m_samplesSinceRecompute = 0;
     }
 
     frame.medianFrameTimeMs = m_cachedMedian;
     frame.worstFrameTimeMs = m_cachedWorst;
     frame.p99FrameTimeMs = m_cachedP99;
+    // Only the three ordered statistics above are cadence-bound; everything
+    // else in this snapshot is exact for the current window. Freshness is the
+    // age counter, not the size: a full window keeps its size while eviction
+    // replaces its contents, so equal sizes can still be stale.
+    frame.orderedStatisticsFresh = (m_samplesSinceRecompute == 0);
+    frame.orderedStatisticsSamples = m_cachedWindowSize;
+    frame.samplesSinceOrderedRecompute = m_samplesSinceRecompute;
     // Exact: maintained incrementally on insert and eviction.
     frame.spikeCount = m_windowSpikeCount;
 
@@ -196,12 +202,19 @@ void Profiler::recomputeOrderedStatistics() {
     m_cachedP99 = m_sortedScratch[p99Idx];
 
     m_cachedWorst = m_sortedScratch.back();
+
+    // The cached values now describe exactly this window, and the cadence
+    // counter restarts from it. Both are updated only here, so a published
+    // statistic can never claim freshness it does not have.
+    m_cachedWindowSize = count;
+    m_samplesSinceRecompute = 0;
 }
 
 void Profiler::clearOrderedStatistics() {
     m_cachedMedian = 0.0;
     m_cachedP99 = 0.0;
     m_cachedWorst = 0.0;
+    m_cachedWindowSize = 0;
     m_samplesSinceRecompute = 0;
 }
 
@@ -434,6 +447,10 @@ std::map<std::string, double> Profiler::getMetricsMap() const {
     metrics["worst_frame_time"] = c.worstFrameTimeMs;
     metrics["median_frame_time"] = c.medianFrameTimeMs;
     metrics["p99_frame_time"] = c.p99FrameTimeMs;
+    // Freshness of the three ordered statistics above (1.0 = they describe the
+    // current window exactly, 0.0 = they are cadence-bound and stale).
+    metrics["ordered_statistics_fresh"] = c.orderedStatisticsFresh ? 1.0 : 0.0;
+    metrics["ordered_statistics_samples"] = static_cast<double>(c.orderedStatisticsSamples);
     metrics["frame_samples"] = static_cast<double>(m_snapshot.frameSamples);
     return metrics;
 }

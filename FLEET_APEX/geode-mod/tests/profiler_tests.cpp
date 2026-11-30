@@ -401,25 +401,32 @@ void test_recomputeCadence() {
     fleetapex::Profiler p;
     p.setHistorySize(120);
 
-    // Two samples => small-window path, always exact.
+    // Two samples => both exact.
     p.recordFrameInterval(100.0);
     p.recordFrameInterval(100.0);
     CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 100.0, kTol);
 
-    // 27 further samples bring the window to 29 with the cadence (30) unmet, so
-    // the ordered statistics are intentionally stale but the window is intact.
+    // 27 further samples bring the window to 29. The window is still growing,
+    // so the ordered statistics must describe the current 29 samples: 27 ones
+    // and two hundreds sort to 1 x27, 100, 100 - the middle (index 14) is 1.0.
+    // Publishing 100.0 here would report an earlier, smaller window.
     for (int i = 0; i < 27; ++i) p.recordFrameInterval(1.0);
     CHECK(p.getSampleCount() == 29);
-    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 100.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 1.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.p99FrameTimeMs, 100.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.worstFrameTimeMs, 100.0, kTol);
+    CHECK(p.getSnapshot().current.orderedStatisticsFresh);
+    CHECK(p.getSnapshot().current.orderedStatisticsSamples == 29);
 
-    // The exact O(1) statistics are never stale.
+    // The exact O(1) statistics are never stale either.
     CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, (200.0 + 27.0) / 29.0, kTol);
 
-    // Sample 30 completes the cadence window -> ordered stats refresh.
+    // The thirtieth sample is still warm-up: still exact.
     p.recordFrameInterval(1.0);
     CHECK(p.getSampleCount() == 30);
     CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 1.0, kTol);
     CHECK_NEAR(p.getSnapshot().current.worstFrameTimeMs, 100.0, kTol);
+    CHECK(p.getSnapshot().current.orderedStatisticsFresh);
 
     // The cadence is capped by capacity: a 4-sample window recomputes every 4
     // samples rather than waiting 30 commits it can never accumulate.
@@ -428,6 +435,226 @@ void test_recomputeCadence() {
     for (int i = 0; i < 4; ++i) capped.recordFrameInterval(static_cast<double>(i + 1));
     CHECK(capped.getSampleCount() == 4);
     CHECK_NEAR(capped.getSnapshot().current.medianFrameTimeMs, 2.5, kTol);
+}
+
+// ---------------------------------------------------------------------------
+// 14a. Warm-up ordered statistics are exact (growth must never publish an
+//      earlier window's numbers)
+// ---------------------------------------------------------------------------
+
+// Expected median of the ascending window 1..n is (n + 1) / 2 for both
+// parities; the largest value is n; nearest-rank P99 is the value at
+// ceil(0.99 * n) - 1, i.e. ceil(0.99 * n) for this ascending window.
+double ascendingMedian(size_t n) { return 0.5 * (static_cast<double>(n) + 1.0); }
+double ascendingP99(size_t n) {
+    return std::ceil(0.99 * static_cast<double>(n));
+}
+
+void test_warmUpOrderedStatisticsAreExact() {
+    g_currentTest = "warm-up ordered statistics are exact";
+    fleetapex::Profiler p;
+    p.setHistorySize(120);
+
+    // Every single insertion from an empty window to the first full window.
+    for (size_t n = 1; n <= 120; ++n) {
+        p.recordFrameInterval(static_cast<double>(n));
+
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == n);
+        CHECK_NEAR(c.medianFrameTimeMs, ascendingMedian(n), kTol);
+        CHECK_NEAR(c.p99FrameTimeMs, ascendingP99(n), kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, static_cast<double>(n), kTol);
+
+        // While growing, the published statistics describe the current window.
+        CHECK(c.orderedStatisticsFresh);
+        CHECK(c.orderedStatisticsSamples == n);
+        CHECK(c.samplesSinceOrderedRecompute == 0);
+    }
+
+    // The first full window is exact, not the previous window's leftovers.
+    const auto& c = p.getSnapshot().current;
+    CHECK(c.orderedStatisticsSamples == 120);
+    CHECK_NEAR(c.worstFrameTimeMs, 120.0, kTol);
+}
+
+// ---------------------------------------------------------------------------
+// 14b. Three-sample median regression (defect: 20 reported as 15)
+// ---------------------------------------------------------------------------
+void test_threeSampleMedianRegression() {
+    g_currentTest = "three-sample median regression";
+    fleetapex::Profiler p;
+    p.setHistorySize(120);
+
+    p.recordFrameInterval(10.0);
+    {
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 1);
+        CHECK_NEAR(c.medianFrameTimeMs, 10.0, kTol);
+        CHECK_NEAR(c.p99FrameTimeMs, 10.0, kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, 10.0, kTol);
+    }
+
+    p.recordFrameInterval(20.0);
+    {
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 2);
+        CHECK_NEAR(c.medianFrameTimeMs, 15.0, kTol);   // mean of both middles
+        CHECK_NEAR(c.p99FrameTimeMs, 20.0, kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, 20.0, kTol);
+    }
+
+    p.recordFrameInterval(900.0);
+    {
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 3);
+        // Sorted {10, 20, 900}: odd count, true middle element.
+        CHECK_NEAR(c.medianFrameTimeMs, 20.0, kTol);
+        CHECK_NEAR(c.p99FrameTimeMs, 900.0, kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, 900.0, kTol);
+        CHECK(c.orderedStatisticsFresh);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14c. Odd / even window parity
+// ---------------------------------------------------------------------------
+void test_orderedStatisticsParity() {
+    g_currentTest = "ordered statistics parity";
+
+    const size_t counts[] = {1, 2, 3, 5, 6, 30, 60};
+    for (size_t count : counts) {
+        fleetapex::Profiler p;
+        p.setHistorySize(120);
+        for (size_t i = 1; i <= count; ++i) {
+            p.recordFrameInterval(static_cast<double>(i));
+        }
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == count);
+        CHECK_NEAR(c.medianFrameTimeMs, ascendingMedian(count), kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, static_cast<double>(count), kTol);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14d. A hitch during warm-up is visible immediately
+// ---------------------------------------------------------------------------
+void test_hitchVisibleDuringWarmUp() {
+    g_currentTest = "hitch visible during warm-up";
+    fleetapex::Profiler p;
+    p.setHistorySize(120);
+
+    const double frames[] = {16.7, 16.6, 16.8, 16.7, 16.7, 900.0, 16.7, 16.7};
+    for (size_t i = 0; i < 8; ++i) {
+        p.recordFrameInterval(frames[i]);
+        const auto& c = p.getSnapshot().current;
+        if (i + 1 < 6) {
+            // Before the hitch nothing may report it.
+            CHECK(c.worstFrameTimeMs < 20.0);
+        } else {
+            // From the hitch onward it can never be hidden by a cached value.
+            CHECK_NEAR(c.worstFrameTimeMs, 900.0, kTol);
+            // Nearest-rank P99 of 6..8 samples selects the top sample.
+            CHECK_NEAR(c.p99FrameTimeMs, 900.0, kTol);
+            CHECK_NEAR(c.medianFrameTimeMs, 16.7, kTol);
+            CHECK(c.orderedStatisticsFresh);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14e. Capacity transition, eviction and the steady-state cadence
+// ---------------------------------------------------------------------------
+void test_capacityTransitionAndCadence() {
+    g_currentTest = "capacity transition and cadence";
+    fleetapex::Profiler p;
+    p.setHistorySize(4);
+
+    // Growth: every insertion is exact.
+    for (size_t n = 1; n <= 4; ++n) {
+        p.recordFrameInterval(static_cast<double>(n));
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == n);
+        CHECK_NEAR(c.medianFrameTimeMs, ascendingMedian(n), kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, static_cast<double>(n), kTol);
+        CHECK(c.orderedStatisticsFresh);
+    }
+
+    // Full window: each further sample evicts the oldest, and the ordered
+    // statistics refresh exactly once per capped cadence (min(30, 4) = 4).
+    for (size_t i = 5; i <= 7; ++i) {
+        p.recordFrameInterval(static_cast<double>(i));
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 4);
+        CHECK(p.getSnapshot().frameHistory.front() == static_cast<double>(i - 3));
+        CHECK(!c.orderedStatisticsFresh);
+        CHECK(c.samplesSinceOrderedRecompute == i - 4);
+        // Still describes the {1,2,3,4} window computed at the capacity change.
+        CHECK_NEAR(c.medianFrameTimeMs, 2.5, kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, 4.0, kTol);
+    }
+
+    // Fourth sample after the recompute: cadence fires, eviction is accounted
+    // for. Window is {5,6,7,8}.
+    p.recordFrameInterval(8.0);
+    {
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 4);
+        CHECK_NEAR(c.medianFrameTimeMs, 6.5, kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, 8.0, kTol);
+        CHECK(c.orderedStatisticsFresh);
+        CHECK(c.orderedStatisticsSamples == 4);
+        CHECK(c.samplesSinceOrderedRecompute == 0);
+    }
+
+    // Capacity enforcement is untouched by the freshness plumbing.
+    for (int i = 0; i < 100; ++i) p.recordFrameInterval(9.0);
+    CHECK(p.getSampleCount() == 4);
+    CHECK(p.getSnapshot().frameHistory.size() == 4);
+}
+
+// ---------------------------------------------------------------------------
+// 14f. Reset clears ordered statistics, freshness and the cadence counter
+// ---------------------------------------------------------------------------
+void test_resetClearsOrderedStatistics() {
+    g_currentTest = "reset clears ordered statistics";
+    fleetapex::Profiler p;
+    p.setHistorySize(120);
+
+    for (int i = 0; i < 50; ++i) p.recordFrameInterval(static_cast<double>(i + 1));
+    CHECK(p.getSnapshot().current.orderedStatisticsSamples == 50);
+
+    p.reset();
+    {
+        const auto& c = p.getSnapshot().current;
+        CHECK(p.getSampleCount() == 0);
+        CHECK(p.getSnapshot().frameHistory.empty());
+        CHECK_NEAR(c.medianFrameTimeMs, 0.0, 0.0);
+        CHECK_NEAR(c.p99FrameTimeMs, 0.0, 0.0);
+        CHECK_NEAR(c.worstFrameTimeMs, 0.0, 0.0);
+        CHECK(!c.orderedStatisticsFresh);
+        CHECK(c.orderedStatisticsSamples == 0);
+        CHECK(c.samplesSinceOrderedRecompute == 0);
+    }
+
+    // No cached value from the previous session can leak into the new one, and
+    // warm-up behaviour after a reset is exact from the first sample.
+    for (size_t n = 1; n <= 10; ++n) {
+        p.recordFrameInterval(static_cast<double>(n));
+        const auto& c = p.getSnapshot().current;
+        CHECK_NEAR(c.medianFrameTimeMs, ascendingMedian(n), kTol);
+        CHECK_NEAR(c.worstFrameTimeMs, static_cast<double>(n), kTol);
+        CHECK(c.orderedStatisticsFresh);
+    }
+
+    // Invalid observations change no ordered-statistics state.
+    const size_t before = p.getSampleCount();
+    const double medianBefore = p.getSnapshot().current.medianFrameTimeMs;
+    p.recordFrameInterval(std::numeric_limits<double>::quiet_NaN());
+    p.recordFrameInterval(-1.0);
+    p.recordFrameInterval(5000.1);
+    CHECK(p.getSampleCount() == before);
+    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, medianBefore, 0.0);
+    CHECK(p.getSnapshot().current.samplesSinceOrderedRecompute == 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +796,12 @@ int main() {
     test_orderedStatistics();
     test_snapshotSynchronisation();
     test_recomputeCadence();
+    test_warmUpOrderedStatisticsAreExact();
+    test_threeSampleMedianRegression();
+    test_orderedStatisticsParity();
+    test_hitchVisibleDuringWarmUp();
+    test_capacityTransitionAndCadence();
+    test_resetClearsOrderedStatistics();
     test_duplicateRecorderPrevention();
     test_resetClearsBaseline();
     test_disabledProfiling();
