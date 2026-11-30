@@ -13,6 +13,8 @@ namespace fleetapex {
 namespace {
 PerformanceHUD* g_attached = nullptr;
 constexpr const char* kHudKey = "fleet-apex-hud";
+/// Stage 4A diagnostic prefix: one grep finds the whole UI chain in the log.
+constexpr const char* kUiLog = "[APEX-UI]";
 } // namespace
 
 PerformanceHUD* PerformanceHUD::create(FleetCore* core) {
@@ -26,12 +28,24 @@ PerformanceHUD* PerformanceHUD::create(FleetCore* core) {
 }
 
 PerformanceHUD* PerformanceHUD::attachTo(cocos2d::CCNode* parent, FleetCore* core) {
-    if (!parent || !core) return nullptr;
-    if (g_attached) return g_attached;
+    if (!parent || !core) {
+        log::error("{} hud: attach refused (parent={} core={})", kUiLog,
+                   parent != nullptr, core != nullptr);
+        return nullptr;
+    }
+    if (g_attached) {
+        log::info("{} hud: attach skipped, a HUD is already attached", kUiLog);
+        return g_attached;
+    }
 
     auto* hud = PerformanceHUD::create(core);
-    if (!hud) return nullptr;
+    if (!hud) {
+        log::error("{} hud: PerformanceHUD::create failed", kUiLog);
+        return nullptr;
+    }
     parent->addChild(hud, 1000);
+    log::info("{} hud: attached to parent {}x{} at z=1000", kUiLog,
+              parent->getContentSize().width, parent->getContentSize().height);
     return hud;
 }
 
@@ -46,6 +60,7 @@ void PerformanceHUD::detach() {
     if (hud->getParent()) {
         hud->removeFromParentAndCleanup(true);
     }
+    log::info("{} hud: detached", kUiLog);
 }
 
 bool PerformanceHUD::init(FleetCore* core) {
@@ -67,6 +82,9 @@ bool PerformanceHUD::init(FleetCore* core) {
     scheduleUpdate();
     applyPreferences();
     refresh();
+
+    log::info("{} hud: built {} rows, panel {:.0f}x{:.0f}px", kUiLog, m_lines.size(),
+              kWidth, panelHeight());
     return true;
 }
 
@@ -135,6 +153,9 @@ float PerformanceHUD::panelHeight() const {
 void PerformanceHUD::onEnter() {
     CCNode::onEnter();
     g_attached = this;
+    // Re-apply on every entry: the window size may differ from the one that was
+    // current when the node was built (scene change, orientation change), and a
+    // preference may have changed while this scene was not running.
     applyPreferences();
 }
 
@@ -148,9 +169,9 @@ void PerformanceHUD::onExit() {
 
 void PerformanceHUD::applyPreferences() {
     const auto& prefs = ui::current();
-    setVisible(prefs.hudVisible);
-    if (!prefs.hudVisible) return;
 
+    // Position is computed even while hidden, so toggling visibility never needs
+    // a second layout pass and a size change cannot leave the panel off-screen.
     const auto winSize = cocos2d::CCDirector::sharedDirector()->getWinSize();
     const float width = kWidth;
     const float height = panelHeight();
@@ -173,6 +194,15 @@ void PerformanceHUD::applyPreferences() {
             break;
     }
     setPosition(origin);
+    setVisible(prefs.hudVisible);
+
+    if (prefs.hudVisible) {
+        log::info("{} hud: visible at ({:.1f},{:.1f}) anchor={} in {:.0f}x{:.0f}", kUiLog,
+                  origin.x, origin.y, ui::anchorName(prefs.hudAnchor),
+                  winSize.width, winSize.height);
+    } else {
+        log::info("{} hud: hidden by saved preference fleet-apex.hud.visible=false", kUiLog);
+    }
 }
 
 void PerformanceHUD::update(float dt) {

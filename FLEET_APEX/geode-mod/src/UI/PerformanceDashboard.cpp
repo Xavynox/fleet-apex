@@ -20,6 +20,9 @@ namespace {
 
 PerformanceDashboard* g_open = nullptr;
 
+/// Stage 4A diagnostic prefix: one grep finds the whole UI chain in the log.
+constexpr const char* kUiLog = "[APEX-UI]";
+
 constexpr float kRowLineInset = 6.f;
 constexpr float kGraphHeight = 84.f;
 constexpr float kScaleColumnWidth = 44.f;
@@ -90,6 +93,7 @@ PerformanceDashboard* PerformanceDashboard::create(FleetCore* core) {
         dashboard->show();
         return dashboard;
     }
+    log::error("{} dashboard: init failed; panel not shown", kUiLog);
     CC_SAFE_DELETE(dashboard);
     return nullptr;
 }
@@ -129,12 +133,16 @@ bool PerformanceDashboard::init(FleetCore* core) {
     m_signature.clear();
     refresh();
     scheduleUpdate();
+
+    log::info("{} dashboard: built {:.0f}x{:.0f} panel, {:.0f}x{:.0f} scroll, {} rows, {} controls",
+              kUiLog, width, height, scrollWidth, scrollHeight, m_rows.size(), m_controls.size());
     return true;
 }
 
 void PerformanceDashboard::onEnter() {
     geode::Popup::onEnter();
     g_open = this;
+    log::info("{} dashboard: opened", kUiLog);
 }
 
 void PerformanceDashboard::onExit() {
@@ -146,6 +154,7 @@ void PerformanceDashboard::onExit() {
 void PerformanceDashboard::onClose(cocos2d::CCObject* sender) {
     // Clear the static handle before the node is removed so nothing can reach a
     // panel that is no longer in the scene graph.
+    log::info("{} dashboard: closed", kUiLog);
     if (g_open == this) g_open = nullptr;
     geode::Popup::onClose(sender);
 }

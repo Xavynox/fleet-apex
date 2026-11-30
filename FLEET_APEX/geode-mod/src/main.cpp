@@ -12,6 +12,28 @@
  *   - The dashboard is opened from an APEX button added to the pause menu.
  *   - Both read FleetCore through public accessors; neither is required for the
  *     engine to measure or analyse.
+ *
+ * ---------------------------------------------------------------------------
+ * STAGE 4A - RUNTIME VISIBILITY
+ * ---------------------------------------------------------------------------
+ * The first runtime test reported that the mod loaded but neither the pause-menu
+ * entry nor the HUD was visible. Three defects were found in this file and are
+ * fixed here:
+ *
+ *   1. HUD visibility defaulted to OFF (`Config::enablePerformanceHUD` is false),
+ *      so a fresh install rendered a hidden node. The presentation default is now
+ *      visible; a saved preference still wins, so a player who turned it off
+ *      keeps it off.
+ *   2. Both UI paths returned early when the engine was not READY, so any engine
+ *      failure silently removed the entire interface. The HUD is now attached and
+ *      the dashboard can now be opened for any live FleetCore: an incomplete
+ *      engine shows UNAVAILABLE values, which is information, not nothing.
+ *   3. The pause entry was attached only from PauseLayer::customSetup. It is now
+ *      attached from PauseLayer::init as well, so a swizzled/short-circuited
+ *      customSetup cannot remove the only way into the dashboard.
+ *
+ * Every stage of the chain now logs one line with the [APEX-UI] prefix. Nothing
+ * is logged per frame.
  */
 
 #include <Geode/DefaultInclude.hpp>
@@ -35,11 +57,26 @@ using namespace fleetapex;
 // Global state
 static std::unique_ptr<FleetCore> g_core = nullptr;
 
+namespace {
+
+/// Stage 4A diagnostic prefix. One grep finds the whole UI chain in the log.
+constexpr const char* kUiLog = "[APEX-UI]";
+
+/// The HUD is the primary interface, so a fresh install must show it. A saved
+/// preference (fleet-apex.hud.visible) still takes precedence once it exists.
+constexpr bool kHudVisibleOnFreshInstall = true;
+
+bool coreReady() {
+    return g_core != nullptr && g_core->isReady();
+}
+
+} // namespace
+
 // Mod lifecycle handlers using Geode's documented pattern
 // Geode v5.11.1 defines: $on_mod(Loaded) - called when mod is loaded
 // Geode v5.11.1 has NO $on_mod(Unload) - use RAII pattern for cleanup
 $on_mod(Loaded) {
-    log::info("FLEET APEX v0.4 loading...");
+    log::info("{} mod: Loaded event entered", kUiLog);
 
     try {
         // Initialize core with v0.4 diagnostic defaults. All optimisations
@@ -61,14 +98,21 @@ $on_mod(Loaded) {
         if (!g_core->initialize()) {
             log::error("FLEET APEX v0.4 failed to initialize");
             g_core.reset();
+            // The interface is now unreachable, so say so loudly rather than
+            // disappearing silently.
+            log::error("{} mod: engine not ready - HUD and dashboard are unavailable", kUiLog);
             return;
         }
 
         // Presentation preferences are stored separately from engine config.
-        // The existing configuration default is used only when nothing has been
-        // saved, so the HUD still starts hidden on a fresh install.
-        ui::loadPreferencesFromMod(config.enablePerformanceHUD);
+        // The HUD starts visible on a fresh install (kHudVisibleOnFreshInstall);
+        // a saved value always wins, so player choices are never reset.
+        ui::loadPreferencesFromMod(kHudVisibleOnFreshInstall);
 
+        log::info("{} mod: engine ready; initial UI state hud={} anchor={} graph={} level={} engine={} rate={}Hz",
+                  kUiLog, ui::current().hudVisible, static_cast<int>(ui::current().hudAnchor),
+                  ui::current().showGraph, ui::current().showLevelDetails,
+                  ui::current().showEngineStatus, ui::current().refreshHz);
         log::info("FLEET APEX v0.4 initialized successfully (diagnostic mode)");
 
     #if defined(ANDROID)
@@ -83,6 +127,7 @@ $on_mod(Loaded) {
 
     } catch (const std::exception& e) {
         log::error("FLEET APEX v0.4 exception during load: {}", e.what());
+        log::error("{} mod: load aborted - UI will not be created", kUiLog);
     }
 }
 
@@ -172,41 +217,51 @@ class $modify(APEXPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
         if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
 
-        if (!g_core || !g_core->isReady()) return true;
+        log::info("{} gameplay: PlayLayer::init reached (core={})", kUiLog, g_core != nullptr);
+        if (!g_core) return true;
 
         try {
-            const int32_t levelId =
-                level ? static_cast<int32_t>(level->m_levelID.value()) : 0;
+            // Engine work needs a ready engine; the interface below does not.
+            if (g_core->isReady()) {
+                const int32_t levelId =
+                    level ? static_cast<int32_t>(level->m_levelID.value()) : 0;
 
-            std::string levelName;
-            if (level) levelName = std::string(level->m_levelName.c_str());
+                std::string levelName;
+                if (level) levelName = std::string(level->m_levelName.c_str());
 
-            g_core->onLevelLoadStarted(levelName, levelId);
+                g_core->onLevelLoadStarted(levelName, levelId);
 
-            if (g_core->getConfig().enableLevelAnalysis && this->m_objects) {
-                const unsigned int objectTotal = this->m_objects->count();
-                for (unsigned int index = 0; index < objectTotal; ++index) {
-                    auto* object =
-                        static_cast<GameObject*>(this->m_objects->objectAtIndex(index));
-                    if (!object) continue;
-                    // `index` identifies this instance inside this level. Using
-                    // m_objectID (the shared object TYPE) as the key would make
-                    // every object of the same type look like a duplicate.
-                    g_core->onObjectAdded(static_cast<int32_t>(index),
-                                          static_cast<int32_t>(object->getPositionX()),
-                                          static_cast<int32_t>(object->getPositionY()),
-                                          static_cast<int32_t>(object->m_objectID));
+                if (g_core->getConfig().enableLevelAnalysis && this->m_objects) {
+                    const unsigned int objectTotal = this->m_objects->count();
+                    for (unsigned int index = 0; index < objectTotal; ++index) {
+                        auto* object =
+                            static_cast<GameObject*>(this->m_objects->objectAtIndex(index));
+                        if (!object) continue;
+                        // `index` identifies this instance inside this level. Using
+                        // m_objectID (the shared object TYPE) as the key would make
+                        // every object of the same type look like a duplicate.
+                        g_core->onObjectAdded(static_cast<int32_t>(index),
+                                              static_cast<int32_t>(object->getPositionX()),
+                                              static_cast<int32_t>(object->getPositionY()),
+                                              static_cast<int32_t>(object->m_objectID));
+                    }
+
+                    log::info("FLEET APEX: session '{}' (id={}) level objects={}",
+                              levelName, levelId, objectTotal);
                 }
 
-                log::info("FLEET APEX: session '{}' (id={}) level objects={}",
-                          levelName, levelId, objectTotal);
+                g_core->onLevelLoadComplete();
+            } else {
+                log::warn("{} gameplay: engine not ready; session analysis skipped for this level", kUiLog);
             }
 
-            g_core->onLevelLoadComplete();
-
             // Compact HUD for this level. One per PlayLayer: attachTo() refuses
-            // to create a second while one is attached.
-            PerformanceHUD::attachTo(this, g_core.get());
+            // to create a second while one is attached. The HUD reports
+            // UNAVAILABLE rather than disappearing when the engine is incomplete,
+            // so a player can always tell the mod is loaded and what it lacks.
+            auto* hud = PerformanceHUD::attachTo(this, g_core.get());
+            log::info("{} gameplay: HUD attach requested -> {} (visible={})", kUiLog,
+                      hud ? "attached" : "not attached", hud != nullptr && hud->isVisible());
         } catch (...) {
             log::warn("FLEET APEX: level session setup failed; analysis skipped for this level");
         }
@@ -215,6 +270,7 @@ class $modify(APEXPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        log::info("{} gameplay: PlayLayer::onQuit (HUD detach)", kUiLog);
         PerformanceHUD::detach();
         if (g_core && g_core->isReady()) {
             try {
@@ -256,41 +312,95 @@ class $modify(APEXPlayLayer, PlayLayer) {
 // ---------------------------------------------------------------------------
 // Pause menu entry point
 // ---------------------------------------------------------------------------
-// PauseLayer::customSetup() is the Layer's own post-setup hook (virtual in GD
-// 2.2081), so adding a button here cannot conflict with the layer's layout code.
+// The APEX entry is attached from two independent hook points:
 //
-// A tag guards against duplicate menus if customSetup() is ever called twice.
+//   PauseLayer::init(bool)       runs before the pause layer is populated.
+//   PauseLayer::customSetup()    the documented post-setup hook.
+//
+// One hook point is not enough in practice: another mod that hooks
+// customSetup() without calling the original suppresses every later hook on it,
+// which would take the only route into the dashboard with it. Both paths call
+// the same idempotent helper, which is guarded by a node tag, so the entry can
+// be created at most once per pause layer.
+//
+// A tag guards against duplicate menus if either hook is ever called twice.
 class $modify(APEXPauseLayer, PauseLayer) {
     static constexpr int kApexMenuTag = 987641;
 
+    bool init(bool unfocused) {
+        if (!PauseLayer::init(unfocused)) return false;
+        ensureApexEntry("init");
+        return true;
+    }
+
     void customSetup() {
         PauseLayer::customSetup();
+        ensureApexEntry("customSetup");
+    }
 
-        if (!g_core || !g_core->isReady()) return;
-        if (this->getChildByTag(kApexMenuTag)) return;
+    /// Create the APEX menu if this pause layer does not already have one.
+    /// Idempotent: called from both hook points.
+    void ensureApexEntry(const char* stage) {
+        if (this->getChildByTag(kApexMenuTag)) {
+            log::info("{} pause {}: APEX entry already attached", kUiLog, stage);
+            return;
+        }
+
+        const auto winSize = CCDirector::sharedDirector()->getWinSize();
+        if (winSize.width <= 0.f || winSize.height <= 0.f) {
+            log::error("{} pause {}: unusable win size {:.1f}x{:.1f}", kUiLog, stage,
+                       winSize.width, winSize.height);
+            return;
+        }
 
         auto* menu = CCMenu::create();
-        if (!menu) return;
+        if (!menu) {
+            log::error("{} pause {}: CCMenu::create returned null", kUiLog, stage);
+            return;
+        }
         menu->setTag(kApexMenuTag);
 
-        auto* sprite = ButtonSprite::create("APEX", "bigFont.fnt", "GJ_button_05.png", 0.55f);
-        if (!sprite) return;
+        auto* sprite = ButtonSprite::create("APEX", "bigFont.fnt", "GJ_button_01.png", 0.6f);
+        if (!sprite) {
+            log::error("{} pause {}: ButtonSprite::create returned null", kUiLog, stage);
+            return;
+        }
         auto* button = CCMenuItemSpriteExtra::create(
             sprite, this, menu_selector(APEXPauseLayer::onOpenApex));
-        if (!button) return;
+        if (!button) {
+            log::error("{} pause {}: CCMenuItemSpriteExtra::create returned null", kUiLog, stage);
+            return;
+        }
 
         menu->addChild(button);
-        // Bottom-left corner: clear of the pause menu's centred button grid, and
-        // reachable on both touch and mouse layouts.
-        menu->setPosition({46.f, 26.f});
-        this->addChild(menu, 100);
+
+        // Top-right corner: outside the pause menu's centred button grid and
+        // outside the top-centre progress bar, so it cannot be covered by the
+        // game's own interface on any aspect ratio.
+        const cocos2d::CCPoint origin(winSize.width - 52.f, winSize.height - 26.f);
+        menu->setPosition(origin);
+        this->addChild(menu, 1000);
+
+        log::info("{} pause {}: APEX entry attached at ({:.1f},{:.1f}) on layer {:.1f}x{:.1f}; button {:.1f}x{:.1f}",
+                  kUiLog, stage, origin.x, origin.y,
+                  this->getContentSize().width, this->getContentSize().height,
+                  button->getContentSize().width, button->getContentSize().height);
     }
 
     void onOpenApex(CCObject* sender) {
         (void)sender;
-        if (!g_core || !g_core->isReady()) return;
-        if (PerformanceDashboard::isOpen()) return;
-        PerformanceDashboard::create(g_core.get());
+        log::info("{} pause: APEX entry activated (core={} ready={})", kUiLog,
+                  g_core != nullptr, coreReady());
+        if (!g_core) {
+            log::error("{} pause: no engine instance; dashboard cannot be created", kUiLog);
+            return;
+        }
+        if (PerformanceDashboard::isOpen()) {
+            log::info("{} dashboard: already open", kUiLog);
+            return;
+        }
+        auto* dashboard = PerformanceDashboard::create(g_core.get());
+        log::info("{} dashboard: create returned {}", kUiLog, dashboard != nullptr ? "a panel" : "null");
     }
 };
 
