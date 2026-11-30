@@ -17,7 +17,10 @@
 #include <Geode/DefaultInclude.hpp>
 
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/binding/GameObject.hpp>
 #include <chrono>
+#include <string>
 
 #include "FleetCore.h"
 #include "PerformanceHUD.h"
@@ -117,7 +120,10 @@ class $modify(CCDirector) {
         // inflated by this hook's own bookkeeping.
         if (g_core && g_core->isReady() && g_core->getConfig().enableProfiling) {
             try {
-                g_core->getProfiler().onFrameObserved();
+                // FleetCore owns the frame-observation entry point: it attributes
+                // the interval to the active level session and drives passive
+                // analysis. Frames outside an active session are ignored there.
+                g_core->onFrameObserved();
             } catch (...) {
                 // A measurement failure must never break the game loop.
                 log::warn("FLEET APEX: frame observation failed; continuing");
@@ -146,6 +152,105 @@ class $modify(CCDirector) {
         // Invoke original method exactly once per intercepted call
         // This preserves original behavior and prevents infinite recursion
         CCDirector::drawScene();
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Level session lifecycle
+// ---------------------------------------------------------------------------
+// Geode 5.11.1 / GD 2.2081 hooks used here:
+//   PlayLayer::init(GJGameLevel*, bool useReplay, bool dontCreateObjects)
+//       A level session begins. The level's objects already exist when the
+//       original returns, so this is the one place they are enumerated.
+//   PlayLayer::onQuit()          the session ends and returns to the menu.
+//   PlayLayer::pauseGame(bool)   gameplay pauses/resumes.
+//   PlayLayer::resume()
+//
+// OWNERSHIP: this hook retains NO Geometry Dash pointer. The object sweep happens
+// inside PlayLayer::init while `this` is guaranteed alive, and only plain values
+// (per-instance index, position, object type id) are handed to FleetCore. Nothing
+// from the game outlives the call, so the analyzer can never hold a dangling
+// object reference across a level transition.
+//
+// SCOPE/LIMITATION: objects are enumerated once, at init. Objects created later by
+// triggers or spawners are not tracked, and no reliable object-removal callback is
+// used, so the analyzer never claims to know about removals. The analyzer reports
+// what it was actually given.
+class $modify(APEXPlayLayer, PlayLayer) {
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+
+        if (!g_core || !g_core->isReady()) return true;
+
+        try {
+            const int32_t levelId =
+                level ? static_cast<int32_t>(level->m_levelID.value()) : 0;
+
+            std::string levelName;
+            if (level) levelName = std::string(level->m_levelName.c_str());
+
+            g_core->onLevelLoadStarted(levelName, levelId);
+
+            if (g_core->getConfig().enableLevelAnalysis && this->m_objects) {
+                const unsigned int objectTotal = this->m_objects->count();
+                for (unsigned int index = 0; index < objectTotal; ++index) {
+                    auto* object =
+                        static_cast<GameObject*>(this->m_objects->objectAtIndex(index));
+                    if (!object) continue;
+                    // `index` identifies this instance inside this level. Using
+                    // m_objectID (the shared object TYPE) as the key would make
+                    // every object of the same type look like a duplicate.
+                    g_core->onObjectAdded(static_cast<int32_t>(index),
+                                          static_cast<int32_t>(object->getPositionX()),
+                                          static_cast<int32_t>(object->getPositionY()),
+                                          static_cast<int32_t>(object->m_objectID));
+                }
+
+                log::info("FLEET APEX: session '{}' (id={}) level objects={}",
+                          levelName, levelId, objectTotal);
+            }
+
+            g_core->onLevelLoadComplete();
+        } catch (...) {
+            log::warn("FLEET APEX: level session setup failed; analysis skipped for this level");
+        }
+
+        return true;
+    }
+
+    void onQuit() {
+        if (g_core && g_core->isReady()) {
+            try {
+                g_core->onLevelExit();
+            } catch (...) {
+                log::warn("FLEET APEX: level session teardown failed");
+            }
+        }
+        PlayLayer::onQuit();
+    }
+
+    void pauseGame(bool paused) {
+        PlayLayer::pauseGame(paused);
+        if (!g_core || !g_core->isReady()) return;
+        try {
+            if (paused) {
+                g_core->onGameplayPaused();
+            } else {
+                g_core->onGameplayResumed();
+            }
+        } catch (...) {
+            log::warn("FLEET APEX: pause transition handling failed");
+        }
+    }
+
+    void resume() {
+        PlayLayer::resume();
+        if (!g_core || !g_core->isReady()) return;
+        try {
+            g_core->onGameplayResumed();
+        } catch (...) {
+            log::warn("FLEET APEX: resume handling failed");
+        }
     }
 };
 
