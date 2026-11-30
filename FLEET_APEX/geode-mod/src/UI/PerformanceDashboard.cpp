@@ -116,7 +116,7 @@ bool PerformanceDashboard::init(FleetCore* core) {
     const float scrollWidth = width - 14.f;
     const float scrollHeight = height - 44.f;
 
-    m_scroll = geode::ScrollLayer::create({scrollWidth, scrollHeight});
+    m_scroll = geode::ScrollLayer::create(cocos2d::CCSize(scrollWidth, scrollHeight));
     if (!m_scroll) return false;
     m_scroll->ignoreAnchorPointForPosition(true);
     m_scroll->setPosition({7.f, 12.f});

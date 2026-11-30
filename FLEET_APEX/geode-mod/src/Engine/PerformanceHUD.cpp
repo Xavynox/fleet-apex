@@ -159,16 +159,17 @@ void PerformanceHUD::applyPreferences() {
     cocos2d::CCPoint origin{ margin, margin };
     switch (prefs.hudAnchor) {
         case ui::HudAnchor::BottomLeft:
-            origin = { margin, margin };
+            origin = cocos2d::CCPoint(margin, margin);
             break;
         case ui::HudAnchor::BottomRight:
-            origin = { winSize.width - width - margin, margin };
+            origin = cocos2d::CCPoint(winSize.width - width - margin, margin);
             break;
         case ui::HudAnchor::TopLeft:
-            origin = { margin, winSize.height - height - margin };
+            origin = cocos2d::CCPoint(margin, winSize.height - height - margin);
             break;
         case ui::HudAnchor::TopRight:
-            origin = { winSize.width - width - margin, winSize.height - height - margin };
+            origin = cocos2d::CCPoint(
+                winSize.width - width - margin, winSize.height - height - margin);
             break;
     }
     setPosition(origin);
