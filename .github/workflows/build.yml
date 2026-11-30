@@ -2,11 +2,15 @@ name: Build FLEET APEX Geode Mod
 
 on:
   push:
-    branches: ['main', 'master', 'build/v0.4-phase1-frame-timing']
+    branches:
+      - 'main'
+      - 'master'
+      - 'build/v0.4-phase1-frame-timing'
+      - 'recovery/**'
   workflow_dispatch:
     inputs:
       target:
-        description: 'Target platform'
+        description: 'Target platform (AllSupported = the four verified targets; iOS is unverified)'
         required: true
         default: 'AllSupported'
         type: choice
@@ -18,126 +22,530 @@ on:
           - MacOS
           - iOS
 
+# Least privilege: the pipeline only reads the repository.
+permissions:
+  contents: read
+
+env:
+  # Single source of truth for the target selection logic used by every job.
+  # Verified targets are the ones with real historical build evidence.
+  SUPPORTED_TARGETS: 'Android64 Android32 Win64 MacOS'
+  # Declared in the dispatch menu for completeness but NEVER treated as supported:
+  # iOS has no recorded successful CI build and mod.json declares no iOS platform.
+  UNVERIFIED_TARGETS: 'iOS'
+  MOD_PATH: './FLEET_APEX/geode-mod'
+
 jobs:
+  # ---------------------------------------------------------------------------
+  # Target selection. One implementation, consumed by every build job, so that
+  # push runs, "AllSupported" runs and single-target runs cannot drift apart.
+  # ---------------------------------------------------------------------------
+  select:
+    name: Resolve target selection
+    runs-on: ubuntu-latest
+    outputs:
+      requested: ${{ steps.resolve.outputs.requested }}
+      full: ${{ steps.resolve.outputs.full }}
+      android64: ${{ steps.resolve.outputs.android64 }}
+      android32: ${{ steps.resolve.outputs.android32 }}
+      win64: ${{ steps.resolve.outputs.win64 }}
+      macos: ${{ steps.resolve.outputs.macos }}
+      ios: ${{ steps.resolve.outputs.ios }}
+    steps:
+      - name: Resolve requested targets
+        id: resolve
+        env:
+          EVENT_INPUT_TARGET: ${{ github.event.inputs.target }}
+        run: |
+          set -euo pipefail
+
+          requested="${EVENT_INPUT_TARGET:-}"
+          if [ -z "$requested" ]; then
+            # Push-triggered run: build the full verified matrix.
+            requested="AllSupported"
+          fi
+
+          # "AllSupported" means the verified matrix only. Unverified targets such
+          # as iOS must be requested explicitly and are never implied.
+          is_selected() {
+            case "$requested" in
+              AllSupported)
+                case " ${SUPPORTED_TARGETS} " in
+                  *" $1 "*) return 0 ;;
+                  *) return 1 ;;
+                esac
+                ;;
+              "$1") return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          for pair in android64:Android64 android32:Android32 win64:Win64 macos:MacOS ios:iOS; do
+            key="${pair%%:*}"
+            platform="${pair##*:}"
+            if is_selected "$platform"; then
+              echo "${key}=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "${key}=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+          echo "requested=${requested}" >> "$GITHUB_OUTPUT"
+          if [ "$requested" = "AllSupported" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "Requested: ${requested}"
+          echo "Supported targets: ${SUPPORTED_TARGETS}"
+          echo "Unverified targets (never counted as supported): ${UNVERIFIED_TARGETS}"
+
+  # ---------------------------------------------------------------------------
+  # Independent engine compilation gate.
+  #
+  # These seven translation units form the Geode-independent "fleet-apex-core"
+  # static library (see CMakeLists.txt APEX_CORE_SOURCES). They are checked with
+  # warnings-as-errors, syntax-only (no object files, no build tree).
+  #
+  # NOTE: this is an engine compilation check only. It is NOT proof that the
+  # Geode mod builds, links, loads, or behaves correctly at runtime.
+  # ---------------------------------------------------------------------------
+  engine-syntax:
+    name: Engine syntax gate (-Werror)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror -fsyntax-only"
+
+      - name: Syntax-check engine translation units
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+
+          # Must stay in sync with APEX_CORE_SOURCES in FLEET_APEX/geode-mod/CMakeLists.txt.
+          TUS=(
+            src/Engine/Profiler.cpp
+            src/Engine/LevelAnalyzer.cpp
+            src/Engine/AdaptiveEngine.cpp
+            src/Engine/BottleneckClassifier.cpp
+            src/Engine/CPULiberationEngine.cpp
+            src/Engine/GPUAssistEngine.cpp
+            src/Engine/FleetCore.cpp
+          )
+
+          EXPECTED=7
+          if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
+            echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
+            exit 1
+          fi
+
+          failed=0
+          passed=0
+          for tu in "${TUS[@]}"; do
+            if [ ! -f "$tu" ]; then
+              echo "::error::missing translation unit: $tu"
+              failed=$((failed + 1))
+              continue
+            fi
+            echo "--- ${tu}"
+            if g++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+                 -Iinclude -Iinclude/Engine "$tu"; then
+              echo "PASS ${tu}"
+              passed=$((passed + 1))
+            else
+              echo "::error::syntax check failed: ${tu}"
+              failed=$((failed + 1))
+            fi
+          done
+
+          {
+            echo "### Engine syntax gate"
+            echo ""
+            echo "| Result | Translation units |"
+            echo "| --- | --- |"
+            echo "| passed | ${passed} |"
+            echo "| failed | ${failed} |"
+            echo ""
+            echo "Scope: syntax-only (-fsyntax-only) engine compilation. No runtime or Geode validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::${failed} engine translation unit(s) failed"
+            exit 1
+          fi
+          echo "All ${passed} engine translation units passed."
+
+  # ---------------------------------------------------------------------------
+  # Verified platform matrix. A job only reports a green build after the
+  # produced .geode artifact has been confirmed to exist.
+  # ---------------------------------------------------------------------------
   build-android64:
     name: Build Android (arm64)
     runs-on: ubuntu-latest
-    if: github.event.inputs.target == 'Android64' || github.event.inputs.target == 'AllSupported' || github.event_name == 'push'
+    needs: select
+    if: needs.select.outputs.android64 == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (Android arm64)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        # Pinned to the exact upstream commit that "@main" resolved to on 2026-11-23.
+        # Upstream publishes no release tag for the current input schema (only v1.0.0).
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: Android64
 
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fleet-apex-v0.4-android64
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          if-no-files-found: error
           retention-days: 30
 
   build-android32:
     name: Build Android (arm32)
     runs-on: ubuntu-latest
-    if: github.event.inputs.target == 'Android32' || github.event.inputs.target == 'AllSupported' || github.event_name == 'push'
+    needs: select
+    if: needs.select.outputs.android32 == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (Android arm32)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: Android32
 
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fleet-apex-v0.4-android32
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          if-no-files-found: error
           retention-days: 30
 
   build-windows:
     name: Build Windows (x64)
     runs-on: windows-latest
-    if: github.event.inputs.target == 'Win64' || github.event.inputs.target == 'AllSupported' || github.event_name == 'push'
+    needs: select
+    if: needs.select.outputs.win64 == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (Windows x64)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: Win64
 
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fleet-apex-v0.4-win64
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          if-no-files-found: error
           retention-days: 30
 
   build-macos:
     name: Build macOS
     runs-on: macos-latest
-    if: github.event.inputs.target == 'MacOS' || github.event.inputs.target == 'AllSupported' || github.event_name == 'push'
+    needs: select
+    if: needs.select.outputs.macos == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (macOS)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: MacOS
 
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fleet-apex-v0.4-macos
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          if-no-files-found: error
           retention-days: 30
 
+  # ---------------------------------------------------------------------------
+  # iOS: UNVERIFIED. Never built successfully in recorded CI history and not
+  # declared in mod.json. Kept available for manual investigation only, and
+  # explicitly excluded from the supported verdict.
+  # ---------------------------------------------------------------------------
   build-ios:
-    name: Build iOS
+    name: Build iOS (UNVERIFIED - unsupported)
     runs-on: macos-latest
-    if: github.event.inputs.target == 'iOS'
+    needs: select
+    if: needs.select.outputs.ios == 'true'
     steps:
+      - name: State iOS support status
+        run: |
+          echo "::warning::iOS is UNVERIFIED and NOT a supported target for this project."
+          echo "::warning::mod.json declares no iOS platform; no successful iOS CI build exists in history."
+          echo "::warning::A success here does not make iOS a supported platform."
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (iOS)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: iOS
 
-      - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT} (UNVERIFIED target)"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
+      - name: Upload Geode mod artifact (unverified target)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-ios
+          name: fleet-apex-v0.4-ios-unverified
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          if-no-files-found: error
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Single source of truth for the workflow verdict. Fails the run when a
+  # required job did not succeed, so a green checkmark cannot hide a gap.
+  # ---------------------------------------------------------------------------
+  classify:
+    name: Classify run result
+    runs-on: ubuntu-latest
+    needs: [select, engine-syntax, build-android64, build-android32, build-windows, build-macos, build-ios]
+    if: always()
+    outputs:
+      classification: ${{ steps.classify.outputs.classification }}
+    steps:
+      - name: Classify
+        id: classify
+        env:
+          REQUESTED: ${{ needs.select.outputs.requested }}
+          FULL: ${{ needs.select.outputs.full }}
+          SEL_A64: ${{ needs.select.outputs.android64 }}
+          SEL_A32: ${{ needs.select.outputs.android32 }}
+          SEL_WIN: ${{ needs.select.outputs.win64 }}
+          SEL_MAC: ${{ needs.select.outputs.macos }}
+          SEL_IOS: ${{ needs.select.outputs.ios }}
+          ENGINE: ${{ needs.engine-syntax.result }}
+          A64: ${{ needs.build-android64.result }}
+          A32: ${{ needs.build-android32.result }}
+          WIN: ${{ needs.build-windows.result }}
+          MAC: ${{ needs.build-macos.result }}
+          IOS: ${{ needs.build-ios.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${REQUESTED:-}" ]; then
+            echo "::error::target selection was not produced (select job did not complete)"
+            echo "classification=FAILED" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          hard_fail=0
+          missing=0
+          supported_selected=0
+          rows=""
+
+          for pair in \
+            "Android64|${SEL_A64:-false}|${A64:-missing}" \
+            "Android32|${SEL_A32:-false}|${A32:-missing}" \
+            "Win64|${SEL_WIN:-false}|${WIN:-missing}" \
+            "MacOS|${SEL_MAC:-false}|${MAC:-missing}" ; do
+            platform="${pair%%|*}"
+            rest="${pair#*|}"
+            selected="${rest%%|*}"
+            result="${rest#*|}"
+            if [ "$selected" = "true" ]; then
+              supported_selected=$((supported_selected + 1))
+              case "$result" in
+                success)
+                  state="BUILT" ;;
+                failure|cancelled|timed_out|startup_failure)
+                  state="FAILED"; hard_fail=$((hard_fail + 1)) ;;
+                skipped)
+                  state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+                *)
+                  state="NOT RUN (${result})"; missing=$((missing + 1)) ;;
+              esac
+            else
+              case "$result" in
+                success)
+                  state="BUILT (not selected)" ;;
+                failure|cancelled|timed_out|startup_failure)
+                  state="FAILED (not selected)"; hard_fail=$((hard_fail + 1)) ;;
+                *)
+                  state="not selected" ;;
+              esac
+            fi
+            rows="${rows}| ${platform} | ${selected} | ${result} | ${state} |"$'\n'
+          done
+
+          case "${ENGINE:-missing}" in
+            success) engine_state="PASSED" ;;
+            skipped) engine_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       engine_state="FAILED (${ENGINE:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          ios_state="not selected"
+          if [ "${SEL_IOS:-false}" = "true" ]; then
+            case "${IOS:-missing}" in
+              success) ios_state="BUILT - UNVERIFIED target (not a supported platform)" ;;
+              skipped) ios_state="NOT RUN (skipped) - UNVERIFIED target" ;;
+              *)       ios_state="FAILED (${IOS:-missing}) - UNVERIFIED target" ;;
+            esac
+          fi
+
+          if [ "$hard_fail" -gt 0 ]; then
+            verdict="FAILED"
+          elif [ "$missing" -gt 0 ]; then
+            verdict="INCOMPLETE"
+          elif [ "$supported_selected" -eq 0 ]; then
+            verdict="UNVERIFIED"
+          elif [ "$FULL" != "true" ]; then
+            verdict="PARTIAL"
+          else
+            verdict="SUCCESS"
+          fi
+
+          {
+            echo "## FLEET APEX CI: ${verdict}"
+            echo ""
+            echo "Commit: \`${{ github.sha }}\`  "
+            echo "Branch: \`${{ github.ref_name }}\`  "
+            echo "Requested: \`${REQUESTED}\`  "
+            echo "Run: ${RUN_URL}"
+            echo ""
+            echo "| Platform | Selected | Job result | Assessment |"
+            echo "| --- | --- | --- | --- |"
+            printf '%s' "$rows"
+            echo ""
+            echo "| Validation | Result |"
+            echo "| --- | --- |"
+            echo "| Engine syntax gate (-Werror) | ${engine_state} |"
+            echo "| iOS (UNVERIFIED) | ${ios_state} |"
+            echo ""
+            echo "SUCCESS = every required job passed.  "
+            echo "PARTIAL = requested target(s) passed but only part of the supported matrix was selected.  "
+            echo "INCOMPLETE = a required job did not run.  "
+            echo "FAILED = a required job failed.  "
+            echo "UNVERIFIED = no supported target was selected."
+            echo ""
+            echo "Compilation is not runtime validation; no device or in-game test was performed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          echo "classification=${verdict}" >> "$GITHUB_OUTPUT"
+          echo "Classification: ${verdict}"
+
+          if [ "$verdict" = "FAILED" ] || [ "$verdict" = "INCOMPLETE" ]; then
+            echo "::error::CI classification ${verdict}: a required job did not succeed"
+            exit 1
+          fi
 
   notify-telegram:
     name: Notify Telegram
     runs-on: ubuntu-latest
-    needs: [build-android64, build-android32, build-windows, build-macos, build-ios]
+    needs: [select, engine-syntax, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
     if: always()
     steps:
       - name: Check Telegram secrets
@@ -163,65 +571,66 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REQUESTED: ${{ needs.select.outputs.requested }}
+          CLASSIFICATION: ${{ needs.classify.outputs.classification }}
+          ENGINE_RESULT: ${{ needs.engine-syntax.result }}
           ANDROID64_RESULT: ${{ needs.build-android64.result }}
           ANDROID32_RESULT: ${{ needs.build-android32.result }}
           WINDOWS_RESULT: ${{ needs.build-windows.result }}
           MACOS_RESULT: ${{ needs.build-macos.result }}
           IOS_RESULT: ${{ needs.build-ios.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          set +e
-          requested="${{ github.event.inputs.target }}"
-          if [ -z "$requested" ]; then requested="push"; fi
+          set -euo pipefail
 
-          is_requested() {
-            case "$requested" in
-              AllSupported|push)
-                case "$1" in
-                  iOS) return 1 ;;
-                  *) return 0 ;;
-                esac
-                ;;
-              "$1") return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-
-          overall="SUCCESS"
-          incomplete="false"
-          for pair in "Android64:$ANDROID64_RESULT" "Android32:$ANDROID32_RESULT" "Win64:$WINDOWS_RESULT" "MacOS:$MACOS_RESULT" "iOS:$IOS_RESULT"; do
-            platform="${pair%%:*}"
-            result="${pair##*:}"
-            if is_requested "$platform"; then
-              if [ "$result" != "success" ]; then
-                if [ "$result" = "skipped" ]; then incomplete="true"; else overall="FAILED"; fi
-              fi
-            else
-              if [ "$result" = "success" ] || [ "$result" = "failure" ]; then
-                overall="PARTIAL"
-              fi
-            fi
-          done
-
-          if [ "$overall" = "SUCCESS" ] && [ "$incomplete" = "true" ]; then
-            overall="INCOMPLETE"
-          fi
+          requested="${REQUESTED:-unknown}"
+          overall="${CLASSIFICATION:-FAILED}"
+          if [ -z "$overall" ]; then overall="FAILED"; fi
 
           artifacts=""
-          [ "$ANDROID64_RESULT" = "success" ] && artifacts="${artifacts}- fleet-apex-v0.4-android64"$'\n'
-          [ "$ANDROID32_RESULT" = "success" ] && artifacts="${artifacts}- fleet-apex-v0.4-android32"$'\n'
-          [ "$WINDOWS_RESULT" = "success" ] && artifacts="${artifacts}- fleet-apex-v0.4-win64"$'\n'
-          [ "$MACOS_RESULT" = "success" ] && artifacts="${artifacts}- fleet-apex-v0.4-macos"$'\n'
-          [ "$IOS_RESULT" = "success" ] && artifacts="${artifacts}- fleet-apex-v0.4-ios"$'\n'
-          [ -z "$artifacts" ] && artifacts="none"
+          if [ "${ANDROID64_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.4-android64"$'\n'
+          fi
+          if [ "${ANDROID32_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.4-android32"$'\n'
+          fi
+          if [ "${WINDOWS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.4-win64"$'\n'
+          fi
+          if [ "${MACOS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.4-macos"$'\n'
+          fi
+          if [ "${IOS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.4-ios-unverified"$'\n'
+          fi
+          if [ -z "$artifacts" ]; then
+            artifacts="none"
+          fi
 
-          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          message="FLEET APEX CI: ${overall}
+          Run ID: ${RUN_ID}
+          Commit: ${COMMIT_SHA}
+          Branch: ${BRANCH_NAME}
+          Requested: ${requested}
+          Android64: ${ANDROID64_RESULT:-not run}
+          Android32: ${ANDROID32_RESULT:-not run}
+          Win64: ${WINDOWS_RESULT:-not run}
+          MacOS: ${MACOS_RESULT:-not run}
+          iOS: ${IOS_RESULT:-not run} (UNVERIFIED)
+          Engine syntax gate: ${ENGINE_RESULT:-not run}
+          Builds:
+          ${artifacts}Run: ${RUN_URL}"
 
-          message="FLEET APEX CI: ${overall}"$'\n'"Commit: ${{ github.sha }}"$'\n'"Branch: ${{ github.ref_name }}"$'\n'"Android64: ${ANDROID64_RESULT}"$'\n'"Android32: ${ANDROID32_RESULT}"$'\n'"Win64: ${WINDOWS_RESULT}"$'\n'"MacOS: ${MACOS_RESULT}"$'\n'"iOS: ${IOS_RESULT}"$'\n'"Artifacts:"$'\n'"${artifacts}"$'\n'"Run: ${run_url}"
-
-          response=$(curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=${message}" \
-            --data-urlencode "disable_web_page_preview=true")
-
-          echo "Telegram API response: $response"
-          echo "$response" | grep -q '"ok":true'
+          if curl -sS --fail -X POST \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${message}" \
+              --data-urlencode "disable_web_page_preview=true" \
+              -o /dev/null ; then
+            echo "Telegram notification sent."
+          else
+            echo "::warning::Telegram notification failed (credentials or API error). Response body suppressed to avoid leaking secrets."
+          fi
