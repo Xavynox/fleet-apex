@@ -54,15 +54,34 @@ set(APEX_CORE_HEADERS
     include/APEXMod.h
 )
 
+# Presentation layer - Geode-independent, so it is unit-tested on the desktop.
+# It only reads the engine through public accessors.
+set(APEX_PRESENTATION_SOURCES
+    src/UI/Presentation.cpp
+    src/UI/UIPreferences.cpp
+    src/UI/EngineView.cpp
+)
+
+set(APEX_PRESENTATION_HEADERS
+    include/UI/Presentation.h
+    include/UI/UIPreferences.h
+    include/UI/EngineView.h
+)
+
 # Mod sources - includes Geode-dependent files
 set(MOD_SOURCES
     src/main.cpp
     src/Engine/PerformanceHUD.cpp
+    src/UI/PerformanceDashboard.cpp
+    src/UI/GeodePreferences.cpp
 )
 
 # Header files for mod
 set(MOD_HEADERS
     include/Engine/PerformanceHUD.h
+    include/UI/PerformanceDashboard.h
+    include/UI/GeodePreferences.h
+    include/UI/UITheme.h
 )
 
 # Add the engine library
@@ -73,10 +92,20 @@ target_include_directories(fleet-apex-core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include/Engine
 )
 
+# Add the presentation library
+add_library(fleet-apex-presentation STATIC ${APEX_PRESENTATION_SOURCES} ${APEX_PRESENTATION_HEADERS})
+
+target_link_libraries(fleet-apex-presentation PUBLIC fleet-apex-core)
+
+target_include_directories(fleet-apex-presentation PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/Engine
+)
+
 # Mod library - Geode mods are shared libraries
 add_library(fleet-apex SHARED ${MOD_SOURCES})
 
-target_link_libraries(fleet-apex PRIVATE fleet-apex-core)
+target_link_libraries(fleet-apex PRIVATE fleet-apex-core fleet-apex-presentation)
 
 # Include the core headers for the main file
 target_include_directories(fleet-apex PRIVATE

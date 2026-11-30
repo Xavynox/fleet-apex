@@ -1,273 +1,224 @@
 #include "PerformanceHUD.h"
-#include "Profiler.h"
-#include "BottleneckClassifier.h"
 
-#include <cstdio>
-#include <string>
+#include "UI/EngineView.h"
+#include "UI/UITheme.h"
+#include "UI/UIPreferences.h"
 
-using namespace geode;
-using namespace cocos2d;
+#include <algorithm>
+
+using namespace geode::prelude;
 
 namespace fleetapex {
 
-PerformanceHUD::PerformanceHUD() = default;
+namespace {
+PerformanceHUD* g_attached = nullptr;
+constexpr const char* kHudKey = "fleet-apex-hud";
+} // namespace
 
-PerformanceHUD::~PerformanceHUD() {
-    destroy();
-}
-
-void PerformanceHUD::scheduleUpdates() {
-    if (!m_initialized) return;
-    auto* director = cocos2d::CCDirector::sharedDirector();
-    if (!director) return;
-    auto* scheduler = director->getScheduler();
-    if (!scheduler) return;
-    
-    // Use the geode scheduler approach - schedule a callback with the node
-    // Since we can't schedule on this (not a CCNode), we'll use a lambda approach
-    // Store the update interval and handle timing in the drawScene hook
-    log::info("FLEET APEX HUD: update scheduling not available in this Geode SDK version");
-}
-
-void PerformanceHUD::unscheduleUpdates() {
-    // No-op for now
-}
-
-bool PerformanceHUD::initialize() {
-    if (m_initialized) return true;
-    
-    if (!m_core) {
-        log::warn("FLEET APEX HUD: no core bound, cannot initialize");
-        return false;
+PerformanceHUD* PerformanceHUD::create(FleetCore* core) {
+    auto* hud = new PerformanceHUD();
+    if (hud && hud->init(core)) {
+        hud->autorelease();
+        return hud;
     }
-    
-    buildUI();
-    m_initialized = true;
-    log::info("FLEET APEX HUD initialized");
+    CC_SAFE_DELETE(hud);
+    return nullptr;
+}
+
+PerformanceHUD* PerformanceHUD::attachTo(cocos2d::CCNode* parent, FleetCore* core) {
+    if (!parent || !core) return nullptr;
+    if (g_attached) return g_attached;
+
+    auto* hud = PerformanceHUD::create(core);
+    if (!hud) return nullptr;
+    parent->addChild(hud, 1000);
+    return hud;
+}
+
+PerformanceHUD* PerformanceHUD::get() {
+    return g_attached;
+}
+
+void PerformanceHUD::detach() {
+    if (!g_attached) return;
+    PerformanceHUD* hud = g_attached;
+    g_attached = nullptr;
+    if (hud->getParent()) {
+        hud->removeFromParentAndCleanup(true);
+    }
+}
+
+bool PerformanceHUD::init(FleetCore* core) {
+    if (!CCNode::init()) return false;
+
+    m_core = core;
+    setID(kHudKey);
+    setAnchorPoint({0.f, 0.f});
+    ignoreAnchorPointForPosition(false);
+
+    // Build once from the current model so the node set is stable from the
+    // first frame on: later refreshes only rewrite strings.
+    ui::EngineView view;
+    if (m_core && m_core->isReady()) {
+        view = ui::makeEngineView(*m_core);
+    }
+    buildNodes(ui::buildHud(view));
+
+    scheduleUpdate();
+    applyPreferences();
+    refresh();
     return true;
 }
 
-void PerformanceHUD::destroy() {
-    if (!m_initialized) return;
-    
-    unscheduleUpdates();
-    
-    // Remove all nodes from parent safely
-    cocos2d::CCNode* nodes[] = {
-        m_background,
-        m_titleLabel,
-        m_fpsLabel,
-        m_frameTimeLabel,
-        m_bottleneckLabel,
-        m_dataStatusLabel,
-        m_logoSprite
-    };
-    
-    for (auto* node : nodes) {
-        if (node && node->getParent()) {
-            node->removeFromParentAndCleanup(true);
+void PerformanceHUD::buildNodes(const ui::HudModel& model) {
+    const float height = panelHeight();
+
+    m_panel = cocos2d::CCLayerColor::create(ui::colorPanel(), kWidth, height);
+    if (m_panel) {
+        m_panel->setPosition({0.f, 0.f});
+        addChild(m_panel, 0);
+    }
+
+    m_title = ui::makeLabel(model.title, 0.40f);
+    if (m_title) {
+        m_title->setColor(ui::colorAccent());
+        m_title->setPosition({kPadding, height - 9.f});
+        addChild(m_title, 2);
+    }
+
+    m_lines.clear();
+    m_lines.reserve(model.lines.size());
+    for (const auto& metric : model.lines) {
+        Line line;
+        line.label = metric.label;
+        line.labelNode = ui::makeLabel(metric.label, 0.33f);
+        line.valueNode = ui::makeRightLabel("", 0.37f);
+        if (line.labelNode) {
+            line.labelNode->setColor(ui::colorDim());
+            addChild(line.labelNode, 2);
+        }
+        if (line.valueNode) {
+            addChild(line.valueNode, 2);
+        }
+        m_lines.push_back(std::move(line));
+    }
+
+    m_footer = ui::makeLabel("V0.4 PASSIVE ANALYSIS", 0.26f);
+    if (m_footer) {
+        m_footer->setColor(ui::colorDim());
+        m_footer->setPosition({kPadding, 7.f});
+        addChild(m_footer, 2);
+    }
+
+    setContentSize({kWidth, height});
+    layoutRows();
+    m_built = true;
+}
+
+void PerformanceHUD::layoutRows() {
+    const float height = panelHeight();
+    for (size_t i = 0; i < m_lines.size(); ++i) {
+        const float y = height - 26.f - static_cast<float>(i) * kRowHeight;
+        if (m_lines[i].labelNode) {
+            m_lines[i].labelNode->setPosition({kPadding, y});
+        }
+        if (m_lines[i].valueNode) {
+            m_lines[i].valueNode->setPosition({kWidth - kPadding, y});
         }
     }
-    
-    m_background = nullptr;
-    m_titleLabel = nullptr;
-    m_fpsLabel = nullptr;
-    m_frameTimeLabel = nullptr;
-    m_bottleneckLabel = nullptr;
-    m_dataStatusLabel = nullptr;
-    m_logoSprite = nullptr;
-    
-    m_initialized = false;
 }
 
-void PerformanceHUD::bindCore(FleetCore* core) {
-    m_core = core;
+float PerformanceHUD::panelHeight() const {
+    return 26.f + kRowHeight * static_cast<float>(m_lines.size()) + 14.f;
 }
 
-void PerformanceHUD::setEnabled(bool enabled) {
-    m_enabled = enabled;
-    if (!enabled) {
-        hide();
-        unscheduleUpdates();
-    } else {
-        scheduleUpdates();
-    }
+void PerformanceHUD::onEnter() {
+    CCNode::onEnter();
+    g_attached = this;
+    applyPreferences();
 }
 
-bool PerformanceHUD::isVisible() const {
-    return m_background && m_background->isVisible();
+void PerformanceHUD::onExit() {
+    // The scene may be going away without an explicit detach(). Drop the global
+    // handle here so nothing can reference a destroyed node.
+    if (g_attached == this) g_attached = nullptr;
+    unscheduleUpdate();
+    CCNode::onExit();
 }
 
-void PerformanceHUD::show() {
-    if (!m_initialized || !m_enabled) return;
-    if (m_background) m_background->setVisible(true);
-    if (m_titleLabel) m_titleLabel->setVisible(true);
-    if (m_fpsLabel) m_fpsLabel->setVisible(true);
-    if (m_frameTimeLabel) m_frameTimeLabel->setVisible(true);
-    if (m_bottleneckLabel) m_bottleneckLabel->setVisible(true);
-    if (m_dataStatusLabel) m_dataStatusLabel->setVisible(true);
-    if (m_logoSprite) m_logoSprite->setVisible(true);
-}
+void PerformanceHUD::applyPreferences() {
+    const auto& prefs = ui::current();
+    setVisible(prefs.hudVisible);
+    if (!prefs.hudVisible) return;
 
-void PerformanceHUD::hide() {
-    if (m_background) m_background->setVisible(false);
-    if (m_titleLabel) m_titleLabel->setVisible(false);
-    if (m_fpsLabel) m_fpsLabel->setVisible(false);
-    if (m_frameTimeLabel) m_frameTimeLabel->setVisible(false);
-    if (m_bottleneckLabel) m_bottleneckLabel->setVisible(false);
-    if (m_dataStatusLabel) m_dataStatusLabel->setVisible(false);
-    if (m_logoSprite) m_logoSprite->setVisible(false);
-}
+    const auto winSize = cocos2d::CCDirector::sharedDirector()->getWinSize();
+    const float width = kWidth;
+    const float height = panelHeight();
+    const float margin = 8.f;
 
-void PerformanceHUD::buildUI() {
-    // Get the running scene safely
-    auto scene = cocos2d::CCDirector::sharedDirector()->getRunningScene();
-    if (!scene) {
-        log::warn("FLEET APEX HUD: no running scene, HUD deferred");
-        return;
+    cocos2d::CCPoint origin{ margin, margin };
+    switch (prefs.hudAnchor) {
+        case ui::HudAnchor::BottomLeft:
+            origin = { margin, margin };
+            break;
+        case ui::HudAnchor::BottomRight:
+            origin = { winSize.width - width - margin, margin };
+            break;
+        case ui::HudAnchor::TopLeft:
+            origin = { margin, winSize.height - height - margin };
+            break;
+        case ui::HudAnchor::TopRight:
+            origin = { winSize.width - width - margin, winSize.height - height - margin };
+            break;
     }
-    
-    const float panelWidth = 200.0f;
-    const float panelHeight = 112.0f;
-    const float x = 10.0f;
-    const float y = 10.0f;
-    
-    // Background panel - dark translucent
-    m_background = cocos2d::CCSprite::create();
-    if (m_background) {
-        auto color = CCLayerColor::create(ccColor4B(10, 14, 20, 200), panelWidth, panelHeight);
-        if (color) {
-            m_background->addChild(color, -1);
-        }
-        scene->addChild(m_background, 1000);
-        m_background->setPosition(CCPoint(x, y));
-        m_background->setZOrder(1000);
-    }
-    
-    // Title
-    m_titleLabel = cocos2d::CCLabelTTF::create("FLEET APEX v0.3", "bigFont.fnt", 13);
-    if (m_titleLabel) {
-        m_titleLabel->setPosition(CCPoint(x + 6.0f, panelHeight - 12.0f));
-        m_titleLabel->setColor(ccColor3B(140, 220, 255));
-        m_background->addChild(m_titleLabel);
-    }
-    
-    // FPS + frame time
-    m_fpsLabel = cocos2d::CCLabelTTF::create("FPS: N/A", "bigFont.fnt", 11);
-    if (m_fpsLabel) {
-        m_fpsLabel->setPosition(CCPoint(x + 6.0f, panelHeight - 28.0f));
-        m_fpsLabel->setColor(ccColor3B(235, 245, 255));
-        m_background->addChild(m_fpsLabel);
-    }
-    
-    // Bottleneck classification
-    m_bottleneckLabel = cocos2d::CCLabelTTF::create("State: N/A", "bigFont.fnt", 11);
-    if (m_bottleneckLabel) {
-        m_bottleneckLabel->setPosition(CCPoint(x + 6.0f, panelHeight - 44.0f));
-        m_bottleneckLabel->setColor(ccColor3B(160, 230, 255));
-        m_background->addChild(m_bottleneckLabel);
-    }
-    
-    // Data status line (honest about what's unavailable)
-    m_dataStatusLabel = cocos2d::CCLabelTTF::create("GPU: N/A", "bigFont.fnt", 10);
-    if (m_dataStatusLabel) {
-        m_dataStatusLabel->setPosition(CCPoint(x + 6.0f, panelHeight - 60.0f));
-        m_dataStatusLabel->setColor(ccColor3B(150, 160, 175));
-        m_background->addChild(m_dataStatusLabel);
-    }
-    
-    // Frame time label
-    m_frameTimeLabel = cocos2d::CCLabelTTF::create("Frame: N/A", "bigFont.fnt", 10);
-    if (m_frameTimeLabel) {
-        m_frameTimeLabel->setPosition(CCPoint(x + 6.0f, panelHeight - 76.0f));
-        m_frameTimeLabel->setColor(ccColor3B(150, 160, 175));
-        m_background->addChild(m_frameTimeLabel);
-    }
-    
-    // Load logo as visual identity element
-    auto* logo = cocos2d::CCSprite::create("logo.png"_spr);
-    if (logo) {
-        m_logoSprite = logo;
-        // Scale logo to a small corner badge
-        auto texSize = m_logoSprite->getContentSize();
-        if (texSize.width > 0 && texSize.height > 0) {
-            float scale = 26.0f / texSize.width;
-            m_logoSprite->setScale(scale);
-        }
-        m_logoSprite->setPosition({panelWidth - 20.0f, panelHeight - 20.0f});
-        m_background->addChild(m_logoSprite);
-    } else {
-        log::warn("FLEET APEX HUD: logo sprite unavailable, continuing without it");
-    }
+    setPosition(origin);
 }
 
 void PerformanceHUD::update(float dt) {
-    if (!m_initialized || !m_enabled || !m_core) return;
-
-    // If HUD nodes are not attached to a scene, try to rebuild UI
-    if (m_background && !m_background->getParent()) {
-        buildUI();
+    // Visibility is re-read every frame so the dashboard can toggle it live.
+    if (isVisible() != ui::current().hudVisible) {
+        applyPreferences();
     }
+    if (!isVisible()) return;
 
-    // Throttle UI refresh to avoid per-frame overhead
-    m_timeSinceLastUpdate += dt;
-    if (m_timeSinceLastUpdate < m_updateInterval) return;
-    m_timeSinceLastUpdate = 0.0f;
-
-    refreshMetrics();
+    const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
+    const float interval = 1.f / static_cast<float>(hz);
+    m_sinceRefresh += dt;
+    if (m_sinceRefresh < interval) return;
+    m_sinceRefresh = 0.f;
+    refresh();
 }
 
+void PerformanceHUD::refresh() {
+    if (!m_built || !m_core) return;
 
+    ui::EngineView view;
+    if (m_core->isReady()) {
+        view = ui::makeEngineView(*m_core);
+    }
+    const auto model = ui::buildHud(view);
 
-void PerformanceHUD::refreshMetrics() {
-    if (!m_core || !m_core->isReady()) {
-        clearMetrics();
-        return;
-    }
-    
-    auto& snapshot = m_core->getProfiler().getSnapshot();
-    auto& engine = m_core->getAdaptiveEngine();
-    
-    char buffer[256];
-    
-    // FPS - only show when we have real measurements
-    if (snapshot.hasValidData && snapshot.frameSamples > 0 && snapshot.current.frameTimeMs > 0) {
-        snprintf(buffer, sizeof(buffer), "FPS: %.1f", snapshot.current.fps);
-        if (m_fpsLabel) m_fpsLabel->setString(buffer);
-    } else {
-        if (m_fpsLabel) m_fpsLabel->setString("FPS: warming up");
-    }
-    
-    // Frame time
-    if (snapshot.frameSamples > 0) {
-        snprintf(buffer, sizeof(buffer), "Frame: %.2f ms (avg %.2f)", 
-                 snapshot.current.frameTimeMs, snapshot.current.averageFrameTimeMs);
-        if (m_frameTimeLabel) m_frameTimeLabel->setString(buffer);
-    } else {
-        if (m_frameTimeLabel) m_frameTimeLabel->setString("Frame: N/A");
-    }
-    
-    // Bottleneck classification with honest confidence
-    auto report = engine.getReport();
-    if (m_bottleneckLabel) {
-        snprintf(buffer, sizeof(buffer), "State: %s", report.bottleneck.c_str());
-        m_bottleneckLabel->setString(buffer);
-    }
-    
-    // Data availability line - explicitly mark unsupported metrics
-    if (m_dataStatusLabel) {
-        snprintf(buffer, sizeof(buffer), "GPU: N/A  CPU: %s  Samples: %zu",
-                 report.hasCpuCallbackTime ? "meas." : "N/A",
-                 report.sampleCount);
-        m_dataStatusLabel->setString(buffer);
-    }
-}
+    const size_t count = std::min(model.lines.size(), m_lines.size());
+    for (size_t i = 0; i < count; ++i) {
+        Line& line = m_lines[i];
+        const auto& metric = model.lines[i];
+        // The line set is fixed, but never write a metric into the wrong row.
+        if (metric.label != line.label) continue;
 
-void PerformanceHUD::clearMetrics() {
-    if (m_fpsLabel) m_fpsLabel->setString("FPS: N/A");
-    if (m_frameTimeLabel) m_frameTimeLabel->setString("Frame: N/A");
-    if (m_bottleneckLabel) m_bottleneckLabel->setString("State: N/A");
-    if (m_dataStatusLabel) m_dataStatusLabel->setString("GPU: N/A  CPU: N/A");
+        if (metric.value != line.value && line.valueNode) {
+            line.valueNode->setString(metric.value.c_str());
+            line.value = metric.value;
+        }
+        if (metric.state != line.state && line.valueNode) {
+            line.valueNode->setColor(ui::stateColor(metric.state));
+            line.state = metric.state;
+        }
+    }
+
+    if (m_title && model.overall != ui::ValueState::Inactive) {
+        m_title->setColor(model.overall == ui::ValueState::Problem ? ui::colorProblem()
+                                                                  : ui::colorAccent());
+    }
 }
 
 } // namespace fleetapex

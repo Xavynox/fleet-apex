@@ -1,0 +1,61 @@
+#include "UI/GeodePreferences.h"
+
+#include <Geode/loader/Mod.hpp>
+
+#include <string>
+
+namespace fleetapex {
+namespace ui {
+
+namespace {
+
+/// Geode saved values. These are NOT Geode "settings": the mod ships no
+/// settings.json, so preferences live in the mod's save container, which is
+/// exactly what a persistence layer should use.
+class GeodePreferenceStore final : public PreferenceStore {
+public:
+    bool getBool(const std::string& key, bool fallback) override {
+        return geode::Mod::get()->getSavedValue<bool>(key, fallback);
+    }
+    void setBool(const std::string& key, bool value) override {
+        geode::Mod::get()->setSavedValue<bool>(key, value);
+    }
+    int getInt(const std::string& key, int fallback) override {
+        // Stored as a string so a malformed value can never abort the load.
+        const std::string stored =
+            geode::Mod::get()->getSavedValue<std::string>(key, std::string());
+        if (stored.empty()) return fallback;
+        try {
+            return std::stoi(stored);
+        } catch (...) {
+            return fallback;
+        }
+    }
+    void setInt(const std::string& key, int value) override {
+        geode::Mod::get()->setSavedValue<std::string>(key, std::to_string(value));
+    }
+};
+
+GeodePreferenceStore& store() {
+    static GeodePreferenceStore instance;
+    return instance;
+}
+
+} // namespace
+
+void loadPreferencesFromMod(bool defaultHudVisible) {
+    const Preferences loaded = loadPreferences(store(), defaultHudVisible);
+    setCurrent(loaded);
+    geode::log::info("FLEET APEX UI preferences: hud={} anchor={} graph={} level={} engine={} rate={}Hz",
+                     loaded.hudVisible, static_cast<int>(loaded.hudAnchor), loaded.showGraph,
+                     loaded.showLevelDetails, loaded.showEngineStatus, loaded.refreshHz);
+}
+
+void persistPreferences(const Preferences& prefs) {
+    const Preferences clean = sanitise(prefs);
+    savePreferences(store(), clean);
+    setCurrent(clean);
+}
+
+} // namespace ui
+} // namespace fleetapex

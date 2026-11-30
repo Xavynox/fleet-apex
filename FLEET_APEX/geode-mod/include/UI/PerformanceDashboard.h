@@ -1,0 +1,131 @@
+/**
+ * FLEET APEX v0.4 - Performance dashboard
+ *
+ * A scrollable, read-only performance panel opened from the in-game pause menu.
+ *
+ * It is a consumer of the engine: it reads FleetCore through public accessors,
+ * builds a presentation model, and renders that model. It never mutates engine
+ * state, never starts an optimisation, and closing it does not disturb the
+ * running session.
+ *
+ * ---------------------------------------------------------------------------
+ * LIFETIME
+ * ---------------------------------------------------------------------------
+ * The panel is a geode::Popup (an FLAlertLayer), so it is owned by its parent
+ * scene by autorelease: it disappears with the scene, cannot outlive the level,
+ * and holds no Geometry Dash object pointer. The only reference kept is the
+ * mod-global FleetCore.
+ *
+ * ---------------------------------------------------------------------------
+ * COST
+ * ---------------------------------------------------------------------------
+ * Nodes are created when the panel opens and only rebuilt when the *structure*
+ * changes (a section is shown/hidden or a note line appears/disappears). A data
+ * refresh rewrites changed strings only, at the configured rate (2/4/8 Hz), and
+ * redraws the graph into a single CCDrawNode. The graph is capped at
+ * kGraphPointBudget points, so drawing work cannot grow with session length.
+ */
+
+#ifndef FLEET_APEX_UI_DASHBOARD_H
+#define FLEET_APEX_UI_DASHBOARD_H
+
+#include <Geode/Geode.hpp>
+
+#include <string>
+#include <vector>
+
+#include "FleetCore.h"
+#include "UI/Presentation.h"
+#include "UI/UIPreferences.h"
+
+namespace fleetapex {
+
+class PerformanceDashboard : public geode::Popup {
+public:
+    /// Create and show the dashboard. Returns nullptr if it could not be built.
+    static PerformanceDashboard* create(FleetCore* core);
+    /// The open dashboard, or nullptr.
+    static PerformanceDashboard* get();
+    static bool isOpen();
+
+protected:
+    /// Clears the static handle even if the scene is destroyed without an
+    /// explicit close, so no dangling panel pointer can survive.
+    ~PerformanceDashboard() override;
+
+    bool init(FleetCore* core);
+    void update(float dt) override;
+    void onEnter() override;
+    void onExit() override;
+    void onClose(cocos2d::CCObject* sender) override;
+
+private:
+    struct Row {
+        std::string label;
+        cocos2d::CCLabelBMFont* labelNode = nullptr;
+        cocos2d::CCLabelBMFont* valueNode = nullptr;
+        std::vector<cocos2d::CCLabelBMFont*> noteNodes;
+    };
+
+    struct Control {
+        std::string id;
+        cocos2d::CCMenu* menu = nullptr;
+        cocos2d::CCMenuItemToggler* toggler = nullptr;
+        cocos2d::CCMenuItemSpriteExtra* button = nullptr;
+        cocos2d::ButtonSprite* buttonSprite = nullptr;
+    };
+
+    struct GraphNodes {
+        cocos2d::CCDrawNode* grid = nullptr;
+        cocos2d::CCDrawNode* data = nullptr;
+        cocos2d::CCLabelBMFont* scaleTop = nullptr;
+        cocos2d::CCLabelBMFont* scaleMid = nullptr;
+        cocos2d::CCLabelBMFont* scaleBottom = nullptr;
+        cocos2d::CCLabelBMFont* caption = nullptr;
+        cocos2d::CCLabelBMFont* empty = nullptr;
+        float width = 0.f;
+        float height = 0.f;
+    };
+
+    FleetCore* m_core = nullptr;
+    geode::ScrollLayer* m_scroll = nullptr;
+    cocos2d::CCNode* m_content = nullptr;
+    cocos2d::CCNode* m_body = nullptr;
+
+    std::string m_signature;
+    std::vector<Row> m_rows;
+    std::vector<Control> m_controls;
+    GraphNodes m_graph;
+
+    float m_sinceRefresh = 0.f;
+    float m_cursor = 0.f;
+    float m_contentHeight = 0.f;
+
+    // --- build / refresh ---------------------------------------------------
+    void rebuild(const ui::DashboardModel& model);
+    void refresh();
+    void refreshRows(const ui::DashboardModel& model);
+    void drawGraph(const ui::GraphModel& graph);
+
+    void addHeader(const std::string& title);
+    void addRow(const ui::Metric& metric);
+    void addGraphBlock(const ui::GraphModel& graph);
+    void addControls();
+    void addFooter(const std::string& text);
+
+    float rowHeight(const ui::Metric& metric) const;
+    float contentWidth() const;
+
+    // --- settings actions --------------------------------------------------
+    void applyPreferences(const ui::Preferences& prefs);
+    void onToggleHud(cocos2d::CCObject* sender);
+    void onToggleGraph(cocos2d::CCObject* sender);
+    void onToggleLevelDetails(cocos2d::CCObject* sender);
+    void onToggleEngineStatus(cocos2d::CCObject* sender);
+    void onCycleAnchor(cocos2d::CCObject* sender);
+    void onCycleRate(cocos2d::CCObject* sender);
+};
+
+} // namespace fleetapex
+
+#endif // FLEET_APEX_UI_DASHBOARD_H

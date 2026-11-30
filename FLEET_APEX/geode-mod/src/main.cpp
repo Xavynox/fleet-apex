@@ -1,22 +1,23 @@
 /**
- * FLEET APEX v0.3 - Geode Mod Entry Point
- * 
- * Configuration Testing Release for Geometry Dash
- * 
- * This is the main entry point for the FLEET APEX Geode mod.
- * It initializes the engine and provides the main loop.
- * 
- * Phase 1 v0.3: Configuration Test Mode
- * 
- * Note: CPU Liberation, GPU Assist, and Automatic Optimization are DISABLED
- * by default per v0.4 requirements. These optimizations should only be
- * enabled in controlled testing environments, not in production gameplay.
- * HUD remains disabled by default.
+ * FLEET APEX v0.4 - Geode Mod Entry Point
+ *
+ * Runtime instrumentation, passive analysis and the user-facing interface.
+ *
+ * CPU Liberation, GPU Assist and Active Auto Optimization remain UNIMPLEMENTED
+ * and disabled; this stage only adds presentation. Nothing in the UI path can
+ * apply an optimisation.
+ *
+ * UI composition:
+ *   - The compact HUD is a child of the PlayLayer, created once per level.
+ *   - The dashboard is opened from an APEX button added to the pause menu.
+ *   - Both read FleetCore through public accessors; neither is required for the
+ *     engine to measure or analyse.
  */
 
 #include <Geode/DefaultInclude.hpp>
 
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/binding/GameObject.hpp>
 #include <chrono>
@@ -24,45 +25,52 @@
 
 #include "FleetCore.h"
 #include "PerformanceHUD.h"
+#include "UI/GeodePreferences.h"
+#include "UI/PerformanceDashboard.h"
 
-using namespace geode;
+using namespace geode::prelude;
 using namespace cocos2d;
 using namespace fleetapex;
 
 // Global state
 static std::unique_ptr<FleetCore> g_core = nullptr;
-static std::unique_ptr<PerformanceHUD> g_hud = nullptr;
 
 // Mod lifecycle handlers using Geode's documented pattern
 // Geode v5.11.1 defines: $on_mod(Loaded) - called when mod is loaded
-// Geode v5.11.1 has NO $on_mod(Unload) - use RAII / RAII pattern for cleanup
+// Geode v5.11.1 has NO $on_mod(Unload) - use RAII pattern for cleanup
 $on_mod(Loaded) {
-    log::info("FLEET APEX v0.3 loading...");
-    
+    log::info("FLEET APEX v0.4 loading...");
+
     try {
-        // Initialize core with v0.4 diagnostic defaults
-        // All optimizations remain disabled by default per v0.4 requirements
+        // Initialize core with v0.4 diagnostic defaults. All optimisations
+        // remain disabled: they are not implemented in this stage.
         auto config = FleetCore::Config();
         config.enableProfiling = true;
         config.enableLevelAnalysis = true;
         config.enableAutoOptimization = false;  // DISABLED by default for v0.4
-        
+
         // v0.4 diagnostic mode: SAFE mode, all optimizations OFF
         config.defaultMode = AdaptiveEngine::PerformanceMode::SAFE;
         config.enableCPULiberation = false;   // DISABLED by default
         config.enableGPUAssist = false;       // DISABLED by default
         config.enableDebugLogging = false;    // Diagnostic output only when needed
-        
+
         g_core = std::make_unique<FleetCore>();
         g_core->setConfig(config);
-        
+
         if (!g_core->initialize()) {
-            log::error("FLEET APEX v0.3 failed to initialize");
+            log::error("FLEET APEX v0.4 failed to initialize");
+            g_core.reset();
             return;
         }
-        
-        log::info("FLEET APEX v0.3 initialized successfully (diagnostic mode)");
-        
+
+        // Presentation preferences are stored separately from engine config.
+        // The existing configuration default is used only when nothing has been
+        // saved, so the HUD still starts hidden on a fresh install.
+        ui::loadPreferencesFromMod(config.enablePerformanceHUD);
+
+        log::info("FLEET APEX v0.4 initialized successfully (diagnostic mode)");
+
     #if defined(ANDROID)
         log::info("Running on Android platform");
     #elif defined(_WIN32)
@@ -72,32 +80,17 @@ $on_mod(Loaded) {
     #elif defined(__APPLE__)
         log::info("Running on macOS platform");
     #endif
-        
-        // Initialize HUD (disabled by default; enable via config if desired)
-        g_hud = std::make_unique<PerformanceHUD>();
-        g_hud->bindCore(g_core.get());
-        if (!g_hud->initialize()) {
-            log::warn("FLEET APEX HUD failed to initialize");
-            g_hud.reset();
-        } else {
-            g_hud->setEnabled(config.enablePerformanceHUD);  // disabled by default
-            g_hud->scheduleUpdates();
-            log::info("FLEET APEX HUD created (enabled={})", config.enablePerformanceHUD);
-        }
-        
+
     } catch (const std::exception& e) {
-        log::error("FLEET APEX v0.3 exception during load: {}", e.what());
+        log::error("FLEET APEX v0.4 exception during load: {}", e.what());
     }
 }
 
-// Geode v5.11.1 has NO $on_mod(Unload) - cleanup via RAII / RAII pattern for cleanup
-// g_core and g_hud unique_ptr destructors handle cleanup automatically
-// when the mod is unloaded by Geode
+// Geode v5.11.1 has NO $on_mod(Unload) - cleanup via RAII pattern for cleanup
+// g_core unique_ptr destructor handles cleanup automatically when unloaded.
 
 // Frame timing hooks - using Geode's $modify hooking system
 // Hook: CCDirector::drawScene() - called every frame by Cocos2d-x
-// See: https://docs.geode-sdk.org/classes/cocos2d/CCDirector/
-// See: https://docs.geode-sdk.org/tutorials/modify/
 
 // Frame-timing state (static, lives for mod lifetime)
 namespace {
@@ -114,7 +107,10 @@ namespace {
 //
 // The Profiler owns the only frame-interval producer (onFrameObserved): this
 // hook keeps no timestamp state of its own, so there is exactly one recorder.
-class $modify(CCDirector) {
+//
+// The UI is deliberately NOT updated here: the HUD schedules its own update and
+// the dashboard schedules its own, so display work is independent of this hook.
+class $modify(APEXDirector, CCDirector) {
     void drawScene() {
         // Observe the frame before doing any other work, so the interval is not
         // inflated by this hook's own bookkeeping.
@@ -142,13 +138,6 @@ class $modify(CCDirector) {
             }
         }
 
-        // Update HUD if enabled (called from drawScene to avoid scheduler issues)
-        if (g_hud && g_hud->isEnabled()) {
-            // We need to pass a dt value - use the frame interval or a fixed value
-            // For now, use a fixed small dt since we're called every frame
-            g_hud->update(1.0f / 60.0f);
-        }
-
         // Invoke original method exactly once per intercepted call
         // This preserves original behavior and prevents infinite recursion
         CCDirector::drawScene();
@@ -171,6 +160,9 @@ class $modify(CCDirector) {
 // (per-instance index, position, object type id) are handed to FleetCore. Nothing
 // from the game outlives the call, so the analyzer can never hold a dangling
 // object reference across a level transition.
+//
+// The HUD is attached as a child of this layer, so it dies with the scene. The
+// global handle is cleared by PerformanceHUD::onExit().
 //
 // SCOPE/LIMITATION: objects are enumerated once, at init. Objects created later by
 // triggers or spawners are not tracked, and no reliable object-removal callback is
@@ -211,6 +203,10 @@ class $modify(APEXPlayLayer, PlayLayer) {
             }
 
             g_core->onLevelLoadComplete();
+
+            // Compact HUD for this level. One per PlayLayer: attachTo() refuses
+            // to create a second while one is attached.
+            PerformanceHUD::attachTo(this, g_core.get());
         } catch (...) {
             log::warn("FLEET APEX: level session setup failed; analysis skipped for this level");
         }
@@ -219,6 +215,7 @@ class $modify(APEXPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
+        PerformanceHUD::detach();
         if (g_core && g_core->isReady()) {
             try {
                 g_core->onLevelExit();
@@ -231,6 +228,8 @@ class $modify(APEXPlayLayer, PlayLayer) {
 
     void pauseGame(bool paused) {
         PlayLayer::pauseGame(paused);
+        // The HUD follows the pause state through the engine; nothing to do here
+        // besides keeping the session machine informed.
         if (!g_core || !g_core->isReady()) return;
         try {
             if (paused) {
@@ -251,6 +250,47 @@ class $modify(APEXPlayLayer, PlayLayer) {
         } catch (...) {
             log::warn("FLEET APEX: resume handling failed");
         }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Pause menu entry point
+// ---------------------------------------------------------------------------
+// PauseLayer::customSetup() is the Layer's own post-setup hook (virtual in GD
+// 2.2081), so adding a button here cannot conflict with the layer's layout code.
+//
+// A tag guards against duplicate menus if customSetup() is ever called twice.
+class $modify(APEXPauseLayer, PauseLayer) {
+    static constexpr int kApexMenuTag = 987641;
+
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        if (!g_core || !g_core->isReady()) return;
+        if (this->getChildByTag(kApexMenuTag)) return;
+
+        auto* menu = CCMenu::create();
+        if (!menu) return;
+        menu->setTag(kApexMenuTag);
+
+        auto* sprite = ButtonSprite::create("APEX", "bigFont.fnt", "GJ_button_05.png", 0.55f);
+        if (!sprite) return;
+        auto* button = CCMenuItemSpriteExtra::create(
+            sprite, this, menu_selector(APEXPauseLayer::onOpenApex));
+        if (!button) return;
+
+        menu->addChild(button);
+        // Bottom-left corner: clear of the pause menu's centred button grid, and
+        // reachable on both touch and mouse layouts.
+        menu->setPosition({46.f, 26.f});
+        this->addChild(menu, 100);
+    }
+
+    void onOpenApex(CCObject* sender) {
+        (void)sender;
+        if (!g_core || !g_core->isReady()) return;
+        if (PerformanceDashboard::isOpen()) return;
+        PerformanceDashboard::create(g_core.get());
     }
 };
 
@@ -275,13 +315,3 @@ public:
 private:
     bool m_frameCallbackRegistered = false;
 };
-
-// For actual Gameplay Dash integration, the following would be implemented:
-// - Hook into object creation functions (requires verified GD object hooks)
-// - Hook into frame timing functions (requires verified Geode hook for GD's main loop)
-//
-// The C++ implementation provides the full diagnostic framework.
-// Actual hooks require reverse engineering / SDK discovery and
-// will be implemented when the Geode SDK is properly available.
-//
-// FrameHooks instance instantiated during mod load.
