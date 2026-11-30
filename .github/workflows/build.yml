@@ -378,23 +378,6 @@ jobs:
             exit 1
           fi
 
-      - name: Surface compiler errors (diagnostic)
-        if: failure()
-        shell: bash
-        working-directory: ${{ env.MOD_PATH }}
-        run: |
-          set -uo pipefail
-          echo "GEODE_SDK=${GEODE_SDK:-unset}"
-          if [ ! -f build/CMakeCache.txt ]; then
-            echo "::error::no build/CMakeCache.txt to re-run"
-            exit 0
-          fi
-          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
-            echo "::error title=compile::$line"
-          done
-          tail -n 30 rebuild.log
-
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -435,23 +418,6 @@ jobs:
             echo "::error::no .geode artifact produced"
             exit 1
           fi
-
-      - name: Surface compiler errors (diagnostic)
-        if: failure()
-        shell: bash
-        working-directory: ${{ env.MOD_PATH }}
-        run: |
-          set -uo pipefail
-          echo "GEODE_SDK=${GEODE_SDK:-unset}"
-          if [ ! -f build/CMakeCache.txt ]; then
-            echo "::error::no build/CMakeCache.txt to re-run"
-            exit 0
-          fi
-          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
-            echo "::error title=compile::$line"
-          done
-          tail -n 30 rebuild.log
 
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -494,23 +460,6 @@ jobs:
             exit 1
           fi
 
-      - name: Surface compiler errors (diagnostic)
-        if: failure()
-        shell: bash
-        working-directory: ${{ env.MOD_PATH }}
-        run: |
-          set -uo pipefail
-          echo "GEODE_SDK=${GEODE_SDK:-unset}"
-          if [ ! -f build/CMakeCache.txt ]; then
-            echo "::error::no build/CMakeCache.txt to re-run"
-            exit 0
-          fi
-          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
-            echo "::error title=compile::$line"
-          done
-          tail -n 30 rebuild.log
-
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -551,23 +500,6 @@ jobs:
             echo "::error::no .geode artifact produced"
             exit 1
           fi
-
-      - name: Surface compiler errors (diagnostic)
-        if: failure()
-        shell: bash
-        working-directory: ${{ env.MOD_PATH }}
-        run: |
-          set -uo pipefail
-          echo "GEODE_SDK=${GEODE_SDK:-unset}"
-          if [ ! -f build/CMakeCache.txt ]; then
-            echo "::error::no build/CMakeCache.txt to re-run"
-            exit 0
-          fi
-          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
-            echo "::error title=compile::$line"
-          done
-          tail -n 30 rebuild.log
 
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
