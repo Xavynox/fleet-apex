@@ -300,16 +300,52 @@ public:
     // --- Verified counter setters ---
     // These are only called by an actual collector. Until then the
     // corresponding metric stays marked unavailable.
-    void setObjectCount(uint64_t count) { m_actualObjectCount = count; m_objectCountValid = true; }
-    void setVisibleObjectCount(uint64_t count) { m_actualVisibleCount = count; m_visibleCountValid = true; }
-    void setParticleCount(uint64_t count) { m_actualParticleCount = count; m_particleCountValid = true; }
+    //
+    // Each setter writes BOTH the internal value and the published snapshot, so a
+    // collector's value is visible immediately instead of only after the next
+    // frame commit. (Previously the published copy was only refreshed inside
+    // commitInterval(), so a count set between frames stayed unreadable - and
+    // marked invalid - until an unrelated frame arrived.)
+    void setObjectCount(uint64_t count) {
+        m_actualObjectCount = count;
+        m_objectCountValid = true;
+        m_snapshot.current.objectCount = count;
+        m_snapshot.current.objectCountValid = true;
+    }
+    void setVisibleObjectCount(uint64_t count) {
+        m_actualVisibleCount = count;
+        m_visibleCountValid = true;
+        m_snapshot.current.visibleObjectCount = count;
+        m_snapshot.current.visibleObjectCountValid = true;
+    }
+    void setParticleCount(uint64_t count) {
+        m_actualParticleCount = count;
+        m_particleCountValid = true;
+        m_snapshot.current.particleCount = count;
+        m_snapshot.current.particleCountValid = true;
+    }
     void setMemoryUsage(uint64_t mb) { m_snapshot.current.memoryUsageMb = mb; m_snapshot.current.memoryValid = true; }
     void setDrawCallCount(uint64_t calls) { m_snapshot.current.drawCalls = calls; m_snapshot.current.drawCallCountValid = true; }
 
     // Explicitly invalidate a counter so a stale value cannot be read as current.
-    void invalidateObjectCount() { m_objectCountValid = false; m_actualObjectCount = 0; }
-    void invalidateVisibleObjectCount() { m_visibleCountValid = false; m_actualVisibleCount = 0; }
-    void invalidateParticleCount() { m_particleCountValid = false; m_actualParticleCount = 0; }
+    void invalidateObjectCount() {
+        m_objectCountValid = false;
+        m_actualObjectCount = 0;
+        m_snapshot.current.objectCount = 0;
+        m_snapshot.current.objectCountValid = false;
+    }
+    void invalidateVisibleObjectCount() {
+        m_visibleCountValid = false;
+        m_actualVisibleCount = 0;
+        m_snapshot.current.visibleObjectCount = 0;
+        m_snapshot.current.visibleObjectCountValid = false;
+    }
+    void invalidateParticleCount() {
+        m_particleCountValid = false;
+        m_actualParticleCount = 0;
+        m_snapshot.current.particleCount = 0;
+        m_snapshot.current.particleCountValid = false;
+    }
     void invalidateMemoryUsage() { m_snapshot.current.memoryValid = false; m_snapshot.current.memoryUsageMb = 0; }
 
     // --- GPU time: intentionally not settable without a validated timer ---
