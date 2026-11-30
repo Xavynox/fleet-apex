@@ -29,8 +29,10 @@
  *      the dashboard can now be opened for any live FleetCore: an incomplete
  *      engine shows UNAVAILABLE values, which is information, not nothing.
  *   3. The pause entry was attached only from PauseLayer::customSetup. It is now
- *      attached from PauseLayer::init as well, so a swizzled/short-circuited
- *      customSetup cannot remove the only way into the dashboard.
+ *      attached from PauseLayer::setupProgressBars as well, so a
+ *      swizzled/short-circuited customSetup cannot remove the only way into the
+ *      dashboard. (`init` is not used: Geode's bindings define it inline on
+ *      Windows, and Geode refuses to hook inline functions.)
  *
  * Every stage of the chain now logs one line with the [APEX-UI] prefix. Nothing
  * is logged per frame.
@@ -314,8 +316,8 @@ class $modify(APEXPlayLayer, PlayLayer) {
 // ---------------------------------------------------------------------------
 // The APEX entry is attached from two independent hook points:
 //
-//   PauseLayer::init(bool)       runs before the pause layer is populated.
-//   PauseLayer::customSetup()    the documented post-setup hook.
+//   PauseLayer::setupProgressBars()   runs while the pause layer is populated.
+//   PauseLayer::customSetup()         the documented post-setup hook.
 //
 // One hook point is not enough in practice: another mod that hooks
 // customSetup() without calling the original suppresses every later hook on it,
@@ -323,14 +325,18 @@ class $modify(APEXPlayLayer, PlayLayer) {
 // the same idempotent helper, which is guarded by a node tag, so the entry can
 // be created at most once per pause layer.
 //
+// PauseLayer::init() deliberately is NOT hooked: Geode's bindings define it as an
+// inline function on Windows, and Geode refuses to hook inline functions with a
+// static_assert, which broke the Windows build. setupProgressBars() has a real
+// address on every supported platform.
+//
 // A tag guards against duplicate menus if either hook is ever called twice.
 class $modify(APEXPauseLayer, PauseLayer) {
     static constexpr int kApexMenuTag = 987641;
 
-    bool init(bool unfocused) {
-        if (!PauseLayer::init(unfocused)) return false;
-        ensureApexEntry("init");
-        return true;
+    void setupProgressBars() {
+        PauseLayer::setupProgressBars();
+        ensureApexEntry("setupProgressBars");
     }
 
     void customSetup() {
