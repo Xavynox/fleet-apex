@@ -1,19 +1,51 @@
 /**
- * FLEET APEX v0.3 - Adaptive Engine Header
- * 
- * Decision and reporting layer.
- * 
- * In v0.3 the engine is OBSERVATIONAL ONLY: it collects and reports
- * diagnostics but never applies gameplay-affecting optimizations.
+ * FLEET APEX v0.4 - Adaptive Engine
+ *
+ * Coordinator of the PASSIVE analysis pipeline.
+ *
+ * ---------------------------------------------------------------------------
+ * OBSERVATION vs ACTUATION
+ * ---------------------------------------------------------------------------
+ * This class performs observation only:
+ *
+ *   Profiler measurements -> validity/freshness check -> BottleneckClassifier
+ *   -> AnalysisResult (diagnostics)
+ *
+ * It never changes runtime settings, never enables CPU Liberation or GPU Assist,
+ * and never mutates rendering or object-processing behaviour. Those are the
+ * ACTIVE optimization layer, which is out of scope here. `shouldOptimize` is
+ * therefore always false and `isOptimized()` always reports false.
+ *
+ * Passive analysis is deliberately independent of `FleetCore::Config
+ * ::enableAutoOptimization`: that flag governs whether optimizations may ever be
+ * *applied*, not whether the pipeline is allowed to *observe*. Analysis is driven
+ * by `update()` (throttled) or `analyze()` (forced).
+ *
+ * ---------------------------------------------------------------------------
+ * COST
+ * ---------------------------------------------------------------------------
+ * `update()` is O(1) when the analysis cadence says "not yet" (a comparison
+ * against the sample counter). When it fires, it performs one snapshot read,
+ * one O(1) classification, one O(1) read of the structural profile, and builds
+ * a short diagnostic string. No level scan, no sorting, no allocation on the
+ * skipped path.
+ *
+ * ---------------------------------------------------------------------------
+ * THREADING
+ * ---------------------------------------------------------------------------
+ * Engine thread only, matching the Profiler and LevelAnalyzer contracts.
  */
 
 #ifndef FLEET_APEX_ADAPTIVE_ENGINE_H
 #define FLEET_APEX_ADAPTIVE_ENGINE_H
 
+#include "BottleneckClassifier.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <vector>
 #include <string>
+#include <vector>
 
 namespace fleetapex {
 
@@ -50,27 +82,85 @@ public:
         bool gpuRatioValid = false;
     };
 
-private:
-    Profiler& m_profiler;
-    LevelAnalyzer& m_analyzer;
-    std::unique_ptr<BottleneckClassifier> m_bottleneckClassifier;
-    std::unique_ptr<CPULiberationEngine> m_cpuLiberation;
-    std::unique_ptr<GPUAssistEngine> m_gpuAssist;
-    
-    PerformanceMode m_mode = PerformanceMode::SAFE;
-    bool m_isOptimized = false;
-    bool m_hasEnoughData = false;
-    RuntimeState m_runtimeState;
-    std::vector<OptimizationDecision> m_pendingDecisions;
-    std::vector<OptimizationDecision> m_decisionHistory;
+    /**
+     * The product of one passive analysis pass.
+     *
+     * Every numeric field is accompanied by the flag that says whether it is
+     * real. A metric that could not be measured is left at its default and its
+     * flag is false - never substituted with a plausible zero.
+     */
+    struct AnalysisResult {
+        /// Session identity this result belongs to. Compare against the current
+        /// generation to detect a result that describes an earlier level.
+        uint64_t sessionGeneration = 0;
+        bool activeSession = false;
 
-public:
+        // --- Frame timing (measured) ---
+        bool hasFrameData = false;
+        size_t sampleCount = 0;
+        double measuredFps = 0.0;
+        bool hasFps = false;
+        double averageFrameTimeMs = 0.0;
+        bool hasAverageFrameTime = false;
+        double frameTimeVariance = 0.0;
+        double stabilityScore = 0.0;
+        /// "stable" | "elevated" | "unstable" | "unknown" | "unavailable"
+        std::string frameTimeCondition;
+
+        // --- Classification (interpreted measured evidence) ---
+        BottleneckClassifier::BottleneckState bottleneck =
+            BottleneckClassifier::BottleneckState::UNKNOWN;
+        bool classificationValid = false;
+        std::string classificationReason;
+        std::string bottleneckName;
+
+        // --- Measurement provenance ---
+        bool orderedStatisticsFresh = false;
+        size_t samplesSinceOrderedRecompute = 0;
+        bool sufficientSamples = false;
+
+        // --- CPU / GPU ---
+        /// True only when an instrumented callback was actually bracketed.
+        bool cpuCallbackMeasured = false;
+        double cpuCallbackMs = 0.0;
+        /// No validated GPU timer exists on any supported platform.
+        bool gpuTimeAvailable = false;
+
+        // --- Structure (level content, NOT a time measurement) ---
+        bool structuralAvailable = false;
+        uint64_t totalObjects = 0;
+        uint64_t staticObjects = 0;
+        uint64_t dynamicObjects = 0;
+        size_t regionCount = 0;
+        /// Sum of the static structural weights. Dimensionless - never ms.
+        double estimatedStructuralCost = 0.0;
+        /// Structural hint from level composition. NOT a measured bottleneck.
+        std::string structuralHint;
+        bool structuralRegionsTruncated = false;
+
+        // --- Diagnostics ---
+        bool hasEnoughData = false;
+        std::string diagnostic;
+        /// Always false: this engine performs observation only.
+        bool shouldOptimize = false;
+    };
+
     explicit AdaptiveEngine(Profiler& profiler, LevelAnalyzer& analyzer);
     ~AdaptiveEngine();
 
     void initialize();
+
+    /// Throttled passive analysis. Cheap to call once per frame.
     void update();
-    
+
+    /// Force a passive analysis pass now (tests, or an explicit diagnostic).
+    const AnalysisResult& analyze();
+
+    /// Start a new session: invalidates all retained analysis state.
+    void beginSession(uint64_t generation);
+    /// End the session: no result survives that could describe a later level.
+    void endSession();
+
     void setPerformanceMode(PerformanceMode mode);
     void setTargetFrameRate(double fps);
 
@@ -78,55 +168,66 @@ public:
     bool isOptimized() const { return m_isOptimized; }
     bool hasEnoughData() const { return m_hasEnoughData; }
 
+    const AnalysisResult& getAnalysis() const { return m_analysis; }
+    bool hasAnalysis() const { return m_hasAnalysis; }
+    uint64_t getAnalysisGeneration() const { return m_analysis.sessionGeneration; }
+
     const std::vector<OptimizationDecision>& getPendingDecisions() const { return m_pendingDecisions; }
     void clearPendingDecisions() { m_pendingDecisions.clear(); }
 
     /**
-     * Diagnostic report.
+     * Diagnostic report (kept for the existing HUD consumer).
      *
      * Every field reflects what was actually measured. Fields that could
      * not be determined are reported as such instead of being filled with
      * plausible-looking defaults.
      */
     struct Report {
-        // Observed bottleneck classification ("Stable", "CPU-bound", ...).
         std::string bottleneck;
-        
-        // Confidence in the classification, 0.0 - 1.0, derived from the
-        // number and consistency of collected samples. Zero means the
-        // classification could not be made.
         double confidence = 0.0;
-        
-        // Whether the classification rests on enough samples to be useful.
         bool hasSufficientData = false;
-        
-        // Number of valid frame samples behind the classification.
         size_t sampleCount = 0;
-        
-        // Measured values. `has*` flags say whether the value is real.
         double measuredFps = 0.0;
         bool hasFps = false;
         double averageFrameTimeMs = 0.0;
         bool hasAverageFrameTime = false;
         double cpuCallbackMs = 0.0;
         bool hasCpuCallbackTime = false;
-        
-        // Explicitly unavailable metrics are reported as such.
         bool gpuTimeAvailable = false;
         bool memoryAvailable = false;
         bool objectCountAvailable = false;
-        
-        // Human-readable summary of what is and is not known.
         std::string status;
         std::string dataAvailability;
-        
-        // v0.3: recommendations are observational only. No optimization
-        // is ever applied by this engine.
         std::string recommendedAction;
         bool shouldOptimize = false;
     };
-    
+
     Report getReport() const;
+
+private:
+    /// Minimum accepted samples between two automatic analysis passes.
+    static constexpr size_t kAnalysisSampleInterval = 10;
+
+    Profiler& m_profiler;
+    LevelAnalyzer& m_analyzer;
+    std::unique_ptr<BottleneckClassifier> m_bottleneckClassifier;
+    std::unique_ptr<CPULiberationEngine> m_cpuLiberation;
+    std::unique_ptr<GPUAssistEngine> m_gpuAssist;
+
+    PerformanceMode m_mode = PerformanceMode::SAFE;
+    bool m_isOptimized = false;
+    bool m_hasEnoughData = false;
+    RuntimeState m_runtimeState;
+    std::vector<OptimizationDecision> m_pendingDecisions;
+    std::vector<OptimizationDecision> m_decisionHistory;
+
+    AnalysisResult m_analysis;
+    bool m_hasAnalysis = false;
+    uint64_t m_sessionGeneration = 0;
+    size_t m_lastAnalyzedSampleCount = 0;
+    uint64_t m_analyzedGeneration = 0;
+
+    void resetAnalysisState();
 };
 
 } // namespace fleetapex
