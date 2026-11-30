@@ -1,12 +1,32 @@
 #include "LevelAnalyzer.h"
+
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace fleetapex {
 
+namespace {
+    /// Per-bucket accumulator used while building the region grid. Kept local so
+    /// no partial region data can leak into the published profile.
+    struct RegionAccumulator {
+        uint64_t count = 0;
+        double cost = 0.0;
+        std::map<LevelAnalyzer::EffectCategory, uint64_t> effects;
+    };
+
+    bool isUsableCoordinate(int32_t v) {
+        return v > -LevelAnalyzer::kMaxCoordinate && v < LevelAnalyzer::kMaxCoordinate;
+    }
+}
+
 LevelAnalyzer::LevelAnalyzer() {
-    m_profile = std::make_unique<LevelProfileImpl>();
-    m_objects.reserve(50000);
+    m_profile = LevelProfile();
+    // Small initial reservation: levels are large, but eagerly reserving for the
+    // worst case would cost several megabytes at mod load for no benefit. Growth
+    // is amortised and happens during level load, never on a frame.
+    m_objects.reserve(256);
+    m_indexById.reserve(256);
 }
 
 LevelAnalyzer::~LevelAnalyzer() = default;
@@ -61,29 +81,52 @@ bool LevelAnalyzer::isObjectStatic(const ObjectInfo& obj) {
 }
 
 double LevelAnalyzer::estimateObjectCost(const ObjectInfo& obj) {
+    // Static structural weighting model. The result is a dimensionless weight,
+    // not a duration: nothing here is measured against a clock.
     double baseCost = 1.0;
-    
+
     if (obj.effectCat == EffectCategory::GLOW) baseCost += 2.0;
     if (obj.effectCat == EffectCategory::PARTICLES) baseCost += 3.0;
     if (obj.effectCat == EffectCategory::BACKGROUND) baseCost += 0.5;
     if (obj.effectCat == EffectCategory::FOREGROUND) baseCost += 1.5;
-    
-    double scaleFactor = obj.scale / 100.0;
+
+    const double scaleFactor = obj.scale / 100.0;
     baseCost *= std::max(0.5, scaleFactor);
-    
+
     return baseCost;
 }
 
 void LevelAnalyzer::beginLevelScan(const std::string& levelName, int32_t levelId) {
-    m_profile = std::make_unique<LevelProfileImpl>();
-    m_profile->levelName = levelName;
-    m_profile->levelId = levelId;
+    const uint64_t generation = m_profile.generation + 1;
+    m_profile = LevelProfile();
+    m_profile.generation = generation;
+    m_profile.levelName = levelName;
+    m_profile.levelId = levelId;
     m_objects.clear();
+    m_indexById.clear();
     m_analyzed = false;
 }
 
-void LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t objectType,
-                               int32_t rotation, int32_t scale, const std::string& metaData) {
+bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t objectType,
+                              int32_t rotation, int32_t scale, const std::string& metaData) {
+    const auto existing = m_indexById.find(objectId);
+    if (existing != m_indexById.end()) {
+        // Repeated notification for an object we already counted: refresh the
+        // mutable properties, never the aggregates. This is the guard that keeps
+        // a duplicated object event from inflating totalObjectCount.
+        ObjectInfo& obj = m_objects[existing->second];
+        obj.x = x;
+        obj.y = y;
+        obj.rotation = rotation;
+        obj.scale = scale;
+        if (!metaData.empty()) obj.metaData = metaData;
+        obj.type = classifyObjectType(objectType);
+        obj.effectCat = analyzeEffects(obj);
+        obj.estimatedCost = estimateObjectCost(obj);
+        if (obj.isStatic) obj.isStatic = isObjectStatic(obj);
+        return false;
+    }
+
     ObjectInfo obj;
     obj.objectId = objectId;
     obj.x = x;
@@ -91,16 +134,26 @@ void LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
     obj.rotation = rotation;
     obj.scale = scale;
     obj.type = classifyObjectType(objectType);
+    // metaData must be assigned before effect analysis, which inspects it.
+    obj.metaData = metaData;
     obj.effectCat = analyzeEffects(obj);
-    obj.metaData = metaData;  // FIX: assign metadata
-    
-    m_objects.push_back(obj);
-    m_profile->totalObjectCount++;
-    m_profile->objectDistribution[obj.type]++;
-    m_profile->effectDistribution[obj.effectCat]++;
+    obj.isStatic = isObjectStatic(obj);
+    obj.estimatedCost = estimateObjectCost(obj);
+
+    m_indexById.emplace(objectId, m_objects.size());
+    m_objects.push_back(std::move(obj));
+
+    m_profile.totalObjectCount = m_objects.size();
+    m_profile.objectDistribution[obj.type]++;
+    m_profile.effectDistribution[obj.effectCat]++;
+    return true;
 }
 
 void LevelAnalyzer::addParticleSystem(int32_t objectId, int32_t x, int32_t y) {
+    if (m_indexById.find(objectId) != m_indexById.end()) {
+        return;  // already counted; do not double-count the same effect source
+    }
+
     ObjectInfo obj;
     obj.objectId = objectId;
     obj.x = x;
@@ -109,94 +162,216 @@ void LevelAnalyzer::addParticleSystem(int32_t objectId, int32_t x, int32_t y) {
     obj.effectCat = EffectCategory::PARTICLES;
     obj.isStatic = false;
     obj.isGameplayCritical = false;
-    
-    m_objects.push_back(obj);
-    m_profile->totalObjectCount++;
-    m_profile->effectDistribution[EffectCategory::PARTICLES]++;
-    m_profile->hasParticleSystems = true;
+    obj.estimatedCost = estimateObjectCost(obj);
+
+    m_indexById.emplace(objectId, m_objects.size());
+    m_objects.push_back(std::move(obj));
+
+    m_profile.totalObjectCount = m_objects.size();
+    m_profile.objectDistribution[ObjectType::OTHER]++;
+    m_profile.effectDistribution[EffectCategory::PARTICLES]++;
+    m_profile.hasParticleSystems = true;
 }
 
 void LevelAnalyzer::markAsStatic(int32_t objectId) {
-    for (auto& obj : m_objects) {
-        if (obj.objectId == objectId) {
-            obj.isStatic = true;
-            m_profile->staticObjectCount++;
-            m_profile->dynamicObjectCount--;
-            return;
-        }
+    const auto it = m_indexById.find(objectId);
+    if (it == m_indexById.end()) {
+        // Unknown object: nothing to mark, and definitely nothing to decrement.
+        return;
     }
-    // Object not found - do not add to staticObjectIds
+
+    ObjectInfo& obj = m_objects[it->second];
+    if (obj.isStatic) {
+        return;  // idempotent: a repeated mark must not count the object twice
+    }
+    obj.isStatic = true;
+    recalcCounters();
 }
 
 void LevelAnalyzer::markAsGameplayCritical(int32_t objectId, bool critical) {
-    for (auto& obj : m_objects) {
-        if (obj.objectId == objectId) {
-            obj.isGameplayCritical = critical;
-            return;
-        }
+    const auto it = m_indexById.find(objectId);
+    if (it == m_indexById.end()) return;
+
+    ObjectInfo& obj = m_objects[it->second];
+    if (obj.isGameplayCritical == critical) return;
+    obj.isGameplayCritical = critical;
+    // A static object that becomes gameplay-critical is dynamic again.
+    obj.isStatic = isObjectStatic(obj);
+    recalcCounters();
+}
+
+void LevelAnalyzer::recalcCounters() {
+    uint64_t staticCount = 0;
+    for (const auto& obj : m_objects) {
+        if (obj.isStatic) ++staticCount;
     }
+    // Derived, never incremented/decremented in place: staticCount can never
+    // exceed the number of objects actually stored, so the subtraction below
+    // cannot underflow an unsigned type.
+    m_profile.totalObjectCount = m_objects.size();
+    m_profile.staticObjectCount = std::min<uint64_t>(staticCount, m_profile.totalObjectCount);
+    m_profile.dynamicObjectCount = m_profile.totalObjectCount - m_profile.staticObjectCount;
 }
 
 void LevelAnalyzer::endLevelScan() {
-    m_profile->dynamicObjectCount = m_profile->totalObjectCount - m_profile->staticObjectCount;
-    
-    m_profile->optimizationCandidates.clear();
-    m_profile->highCostRegions.clear();
-    m_profile->particleHeavyRegions.clear();
-    m_profile->glowHeavyRegions.clear();
-    
-    if (m_profile->effectDistribution[EffectCategory::GLOW] > 10) {
-        m_profile->realtimeGlow = true;
-        m_profile->optimizationCandidates.push_back("glow");
-    }
-    if (m_profile->effectDistribution[EffectCategory::PARTICLES] > 50) {
-        m_profile->hasParticleSystems = true;
-        m_profile->optimizationCandidates.push_back("particles");
-    }
-    if (m_profile->totalObjectCount > 1000) {
-        m_profile->optimizationCandidates.push_back("batching");
-    }
-    
-    if (!m_profile->regions.empty()) {
-        double totalDensity = 0;
-        for (const auto& region : m_profile->regions) {
-            totalDensity += static_cast<double>(region.objectCount);
+    recalcCounters();
+
+    m_profile.optimizationCandidates.clear();
+    m_profile.highCostRegions.clear();
+    m_profile.particleHeavyRegions.clear();
+    m_profile.glowHeavyRegions.clear();
+    m_profile.staticObjectIds.clear();
+
+    for (const auto& obj : m_objects) {
+        if (obj.isStatic && m_profile.staticObjectIds.size() < kMaxRegions) {
+            m_profile.staticObjectIds.push_back(obj.objectId);
         }
-        m_profile->overallDensity = totalDensity / m_profile->regions.size();
     }
-    
-    m_profile->estimatedTotalCost = m_profile->overallDensity * 0.5;
-    
-    if (m_profile->particleHeavyRegions.size() > 3) {
-        m_profile->primaryBottleneck = "particle_rendering";
-    } else if (m_profile->glowHeavyRegions.size() > 3) {
-        m_profile->primaryBottleneck = "glow";
-    } else if (m_profile->overallDensity > 50) {
-        m_profile->primaryBottleneck = "shader_workload";
+
+    const auto glowIt = m_profile.effectDistribution.find(EffectCategory::GLOW);
+    const uint64_t glowCount = glowIt == m_profile.effectDistribution.end() ? 0 : glowIt->second;
+    const auto particleIt = m_profile.effectDistribution.find(EffectCategory::PARTICLES);
+    const uint64_t particleCount =
+        particleIt == m_profile.effectDistribution.end() ? 0 : particleIt->second;
+    const auto controllerIt = m_profile.effectDistribution.find(EffectCategory::CONTROLLER);
+    const uint64_t controllerCount =
+        controllerIt == m_profile.effectDistribution.end() ? 0 : controllerIt->second;
+
+    m_profile.hasParticleSystems = particleCount > 0;
+    m_profile.hasComplexTriggers = controllerCount > 0;
+    m_profile.realtimeGlow = glowCount > 10;
+
+    if (glowCount > 10) m_profile.optimizationCandidates.push_back("glow");
+    if (particleCount > 50) m_profile.optimizationCandidates.push_back("particles");
+    if (m_profile.totalObjectCount > 1000) m_profile.optimizationCandidates.push_back("batching");
+
+    buildRegions();
+
+    // Sum of the per-object structural weights. Explicitly not a duration.
+    double totalCost = 0.0;
+    for (const auto& obj : m_objects) totalCost += obj.estimatedCost;
+    m_profile.estimatedTotalCost = totalCost;
+
+    if (m_profile.particleHeavyRegions.size() > 3) {
+        m_profile.primaryBottleneck = "particle_rendering";
+    } else if (m_profile.glowHeavyRegions.size() > 3) {
+        m_profile.primaryBottleneck = "glow";
+    } else if (m_profile.overallDensity > 50) {
+        m_profile.primaryBottleneck = "shader_workload";
     } else {
-        m_profile->primaryBottleneck = "rendering_operations";
+        m_profile.primaryBottleneck = "rendering_operations";
     }
-    
+
+    m_profile.scanComplete = true;
     m_analyzed = true;
 }
 
-void LevelAnalyzer::updateObjectPosition(int32_t objectId, int32_t newX, int32_t newY) {
-    for (auto& obj : m_objects) {
-        if (obj.objectId == objectId) {
-            obj.x = newX;
-            obj.y = newY;
-            obj.isStatic = false;
-            return;
+void LevelAnalyzer::buildRegions() {
+    m_profile.regions.clear();
+    m_profile.regionsTruncated = false;
+    m_profile.overallDensity = 0.0;
+
+    std::map<std::pair<int32_t, int32_t>, RegionAccumulator> buckets;
+
+    for (const auto& obj : m_objects) {
+        if (!isUsableCoordinate(obj.x) || !isUsableCoordinate(obj.y)) {
+            continue;  // invalid coordinate: excluded from spatial aggregation
         }
+
+        const int32_t gridX = obj.x / kRegionSize;
+        const int32_t gridY = obj.y / kRegionSize;
+        const std::pair<int32_t, int32_t> key(gridY, gridX);
+
+        auto it = buckets.find(key);
+        if (it == buckets.end()) {
+            if (buckets.size() >= kMaxRegions) {
+                m_profile.regionsTruncated = true;
+                continue;
+            }
+            it = buckets.emplace(key, RegionAccumulator()).first;
+        }
+
+        it->second.count += 1;
+        it->second.cost += obj.estimatedCost;
+        it->second.effects[obj.effectCat] += 1;
+    }
+
+    m_profile.regions.reserve(buckets.size());
+    uint64_t bucketedObjects = 0;
+
+    for (const auto& entry : buckets) {
+        const int32_t gridY = entry.first.first;
+        const int32_t gridX = entry.first.second;
+        const RegionAccumulator& acc = entry.second;
+
+        RegionInfo region;
+        region.x = gridX * kRegionSize;
+        region.y = gridY * kRegionSize;
+        region.width = kRegionSize;
+        region.height = kRegionSize;
+        region.objectCount = acc.count;
+        region.avgCost = acc.count == 0 ? 0.0 : acc.cost / static_cast<double>(acc.count);
+
+        // Deterministic dominant effect: std::map iterates keys in order, so the
+        // lowest-valued category wins ties.
+        uint64_t bestCount = 0;
+        for (const auto& effect : acc.effects) {
+            if (effect.second > bestCount) {
+                bestCount = effect.second;
+                region.dominantEffect = effect.first;
+            }
+        }
+
+        const auto findCount = [&acc](EffectCategory cat) -> uint64_t {
+            const auto it = acc.effects.find(cat);
+            return it == acc.effects.end() ? 0 : it->second;
+        };
+        // Documented threshold: a region is "heavy" in an effect when at least a
+        // quarter of its objects carry that effect.
+        region.particleHeavy = findCount(EffectCategory::PARTICLES) * 4 >= acc.count && acc.count > 0;
+        region.glowHeavy = findCount(EffectCategory::GLOW) * 4 >= acc.count && acc.count > 0;
+        region.shaderHeavy = region.particleHeavy || region.glowHeavy;
+
+        if (region.avgCost > kHighCostRegionThreshold) {
+            m_profile.highCostRegions.push_back(region);
+        }
+        if (region.particleHeavy) m_profile.particleHeavyRegions.push_back(region);
+        if (region.glowHeavy) m_profile.glowHeavyRegions.push_back(region);
+
+        bucketedObjects += acc.count;
+        m_profile.regions.push_back(region);
+    }
+
+    if (!m_profile.regions.empty()) {
+        // Mean objects per occupied bucket (objects/region), not a time value.
+        m_profile.overallDensity =
+            static_cast<double>(bucketedObjects) / static_cast<double>(m_profile.regions.size());
+    }
+}
+
+void LevelAnalyzer::updateObjectPosition(int32_t objectId, int32_t newX, int32_t newY) {
+    const auto it = m_indexById.find(objectId);
+    if (it == m_indexById.end()) return;
+
+    ObjectInfo& obj = m_objects[it->second];
+    obj.x = newX;
+    obj.y = newY;
+    // A moved object is no longer treated as static; the counters are derived,
+    // so they remain consistent without any decrement.
+    if (obj.isStatic) {
+        obj.isStatic = false;
+        recalcCounters();
     }
 }
 
 void LevelAnalyzer::invalidateStaticCache(int32_t objectId) {
-    for (auto& obj : m_objects) {
-        if (obj.objectId == objectId) {
-            obj.isStatic = false;
-            return;
-        }
+    const auto it = m_indexById.find(objectId);
+    if (it == m_indexById.end()) return;
+
+    ObjectInfo& obj = m_objects[it->second];
+    if (obj.isStatic) {
+        obj.isStatic = false;
+        recalcCounters();
     }
 }
 
@@ -232,15 +407,18 @@ std::vector<LevelAnalyzer::ObjectInfo> LevelAnalyzer::findByEffectCategory(Effec
 
 std::vector<LevelAnalyzer::RegionInfo> LevelAnalyzer::getHighCostRegions(double threshold) const {
     std::vector<RegionInfo> result;
-    for (const auto& region : m_profile->regions) {
+    for (const auto& region : m_profile.regions) {
         if (region.avgCost > threshold) result.push_back(region);
     }
     return result;
 }
 
 void LevelAnalyzer::clear() {
-    m_profile = std::make_unique<LevelProfileImpl>();
+    const uint64_t generation = m_profile.generation;
+    m_profile = LevelProfile();
+    m_profile.generation = generation;
     m_objects.clear();
+    m_indexById.clear();
     m_analyzed = false;
 }
 

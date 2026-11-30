@@ -1,11 +1,53 @@
+/**
+ * FLEET APEX v0.4 - LevelAnalyzer
+ *
+ * The "understanding" layer: it describes the *structure* of the level that is
+ * currently loaded.
+ *
+ * ---------------------------------------------------------------------------
+ * WHAT THIS SUBSYSTEM DOES AND DOES NOT PRODUCE
+ * ---------------------------------------------------------------------------
+ * Everything below is derived from object identity and object position, i.e.
+ * from level CONTENT. None of it is a measurement of execution time:
+ *
+ *   objectCount             - number of distinct objects reported by the game
+ *   objectDistribution      - histogram over ObjectType
+ *   effectDistribution      - histogram over EffectCategory
+ *   regions / overallDensity- spatial distribution of those objects
+ *   estimatedCost           - a dimensionless STRUCTURAL WEIGHT from the static
+ *                             weighting model in estimateObjectCost()
+ *   primaryBottleneck       - a structural HINT, not a measured bottleneck
+ *
+ * `estimatedTotalCost` is NOT milliseconds, `overallDensity` is NOT GPU time and
+ * `primaryBottleneck` must never be reported as a measured bottleneck. Only the
+ * Profiler measures time; only the BottleneckClassifier interprets measured
+ * evidence. See Profiler::FrameMetrics for the measurement contracts.
+ *
+ * ---------------------------------------------------------------------------
+ * SESSION OWNERSHIP
+ * ---------------------------------------------------------------------------
+ * The analyzer owns level data for exactly one level session. beginLevelScan()
+ * starts a session (discarding all previous data and bumping `generation`),
+ * endLevelScan() finalises the aggregates, and clear() drops everything. A
+ * profile is therefore never shared between levels, and a consumer can detect a
+ * stale structural snapshot by comparing `LevelProfile::generation`.
+ *
+ * ---------------------------------------------------------------------------
+ * THREADING
+ * ---------------------------------------------------------------------------
+ * Not thread-safe, by design: it is mutated from the engine thread during level
+ * load and read from the same thread. Do not share an instance across threads.
+ */
+
 #ifndef FLEET_APEX_LEVEL_ANALYZER_H
 #define FLEET_APEX_LEVEL_ANALYZER_H
 
-#include <memory>
-#include <string>
-#include <vector>
-#include <map>
+#include <cstddef>
 #include <cstdint>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace fleetapex {
 
@@ -43,6 +85,8 @@ public:
         EffectCategory effectCat = EffectCategory::NONE;
         bool isStatic = false;
         bool isGameplayCritical = true;
+        /// Dimensionless structural weight (see estimateObjectCost()). Never a
+        /// time measurement and never a unit of CPU or GPU work.
         double estimatedCost = 0.0;
         int32_t x = 0;
         int32_t y = 0;
@@ -57,6 +101,7 @@ public:
         int32_t width = 0;
         int32_t height = 0;
         uint64_t objectCount = 0;
+        /// Mean structural weight of the objects in this region.
         double avgCost = 0.0;
         EffectCategory dominantEffect = EffectCategory::NONE;
         bool particleHeavy = false;
@@ -64,51 +109,115 @@ public:
         bool shaderHeavy = false;
     };
 
-private:
-    struct LevelProfileImpl {
+    /**
+     * Immutable, self-contained structural profile of one level session.
+     *
+     * Holds no pointers and no references into the analyzer or into Geometry
+     * Dash, so a consumer cannot observe a dangling object after a level ends.
+     * The reference returned by getProfile() is owned by the analyzer and is
+     * only guaranteed to describe the current session until the next mutating
+     * call (beginLevelScan / addObject / markAsStatic / endLevelScan / clear).
+     */
+    struct LevelProfile {
         std::string levelName;
         int32_t levelId = 0;
+
+        /// Analyzer-side session counter. Incremented by beginLevelScan(); lets a
+        /// consumer tell "the profile I classified" from "a newer level's
+        /// profile" without holding a reference.
+        uint64_t generation = 0;
+
         uint64_t totalObjectCount = 0;
+        /// Objects explicitly marked static (see markAsStatic()). Computed from
+        /// ObjectInfo::isStatic, never maintained by blind decrements.
         uint64_t staticObjectCount = 0;
+        /// totalObjectCount - staticObjectCount, always, so it can never wrap.
         uint64_t dynamicObjectCount = 0;
+
         std::map<ObjectType, uint64_t> objectDistribution;
         std::map<EffectCategory, uint64_t> effectDistribution;
+
+        /// Occupied spatial buckets, ordered by (gridY, gridX) for determinism.
         std::vector<RegionInfo> regions;
+
+        /// Mean objects per occupied region (objects/region), not a time value.
         double overallDensity = 0.0;
+        /// Sum of per-object structural weights. Dimensionless.
         double estimatedTotalCost = 0.0;
+
         bool hasComplexTriggers = false;
         bool hasSpawners = false;
         bool hasParticleSystems = false;
         bool realtimeGlow = false;
+
         std::vector<RegionInfo> highCostRegions;
         std::vector<RegionInfo> particleHeavyRegions;
         std::vector<RegionInfo> glowHeavyRegions;
+
         std::vector<int32_t> staticObjectIds;
         std::vector<std::string> optimizationCandidates;
+
+        /// Structural hint derived from level composition only. It is NOT a
+        /// measurement and must never be presented as one.
         std::string primaryBottleneck;
+
+        /// True once endLevelScan() has finalised the aggregates.
+        bool scanComplete = false;
+        /// True when the region grid exceeded kMaxRegions and later objects were
+        /// folded into existing buckets instead of creating new ones.
+        bool regionsTruncated = false;
     };
 
+private:
     static ObjectType classifyObjectType(int32_t objectTypeValue);
     static EffectCategory analyzeEffects(const ObjectInfo& obj);
     static bool isObjectStatic(const ObjectInfo& obj);
     static double estimateObjectCost(const ObjectInfo& obj);
 
-private:
-    std::unique_ptr<LevelProfileImpl> m_profile;
+    /// Derives staticObjectCount/dynamicObjectCount from the per-object flags.
+    /// The only place those counters are written, so they cannot drift or wrap.
+    void recalcCounters();
+
+    /// Builds the spatial region grid from real object coordinates.
+    void buildRegions();
+
+    LevelProfile m_profile;
     std::vector<ObjectInfo> m_objects;
+    /// objectId -> index into m_objects, so a repeated addObject() for the same
+    /// object updates it instead of counting it twice.
+    std::unordered_map<int32_t, size_t> m_indexById;
     bool m_analyzed = false;
-    std::string m_levelInternalName;
 
 public:
+    /// Side length, in level units, of one spatial bucket.
+    static constexpr int32_t kRegionSize = 1000;
+    /// Hard cap on occupied buckets, so region memory is bounded independently
+    /// of level size.
+    static constexpr size_t kMaxRegions = 2048;
+    /// Coordinates at or beyond this magnitude are treated as invalid and are
+    /// excluded from spatial aggregation (they still count as objects).
+    static constexpr int32_t kMaxCoordinate = 10000000;
+    /// Mean structural weight above which a region is reported as high cost.
+    static constexpr double kHighCostRegionThreshold = 2.0;
+
     LevelAnalyzer();
     ~LevelAnalyzer();
 
+    /// Start a new level session: discards previous data, bumps generation.
     void beginLevelScan(const std::string& levelName, int32_t levelId);
-    void addObject(int32_t objectId, int32_t x, int32_t y, int32_t objectType,
-                   int32_t rotation = 0, int32_t scale = 100, const std::string& metaData = "");
+
+    /// Record one object. Returns true when it was newly added, false when the
+    /// objectId was already known (in which case its position is updated and no
+    /// counter is incremented twice).
+    bool addObject(int32_t objectId, int32_t x, int32_t y, int32_t objectType,
+                   int32_t rotation = 0, int32_t scale = 100,
+                   const std::string& metaData = "");
+
     void addParticleSystem(int32_t objectId, int32_t x, int32_t y);
     void markAsStatic(int32_t objectId);
     void markAsGameplayCritical(int32_t objectId, bool critical = true);
+
+    /// Finalise the aggregates (regions, densities, candidates). Idempotent.
     void endLevelScan();
 
     void updateObjectPosition(int32_t objectId, int32_t newX, int32_t newY);
@@ -119,6 +228,15 @@ public:
     std::vector<ObjectInfo> findPotentiallyCullable() const;
     std::vector<ObjectInfo> findByEffectCategory(EffectCategory cat) const;
     std::vector<RegionInfo> getHighCostRegions(double threshold) const;
+
+    /// Current structural profile. Owned by the analyzer; see LevelProfile for
+    /// the lifetime guarantee. Never retain it across a level transition.
+    const LevelProfile& getProfile() const { return m_profile; }
+    /// Monotonic analyzer-side session counter.
+    uint64_t getGeneration() const { return m_profile.generation; }
+    /// True when a scan has been finalised and the profile describes a level.
+    bool hasProfile() const { return m_analyzed && m_profile.scanComplete; }
+    size_t getObjectCount() const { return m_objects.size(); }
 
     void clear();
     void reset();
