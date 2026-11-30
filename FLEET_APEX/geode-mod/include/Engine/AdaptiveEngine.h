@@ -164,6 +164,11 @@ public:
     void setPerformanceMode(PerformanceMode mode);
     void setTargetFrameRate(double fps);
 
+    /// Frame-time target, in milliseconds, that the classifier compares measured
+    /// intervals against. Read-only; exposed so a presentation layer can report
+    /// the real target instead of assuming one.
+    double getTargetFrameTimeMs() const;
+
     const RuntimeState& getRuntimeState() const { return m_runtimeState; }
     bool isOptimized() const { return m_isOptimized; }
     bool hasEnoughData() const { return m_hasEnoughData; }

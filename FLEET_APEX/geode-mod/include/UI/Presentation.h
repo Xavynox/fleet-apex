@@ -1,0 +1,214 @@
+/**
+ * FLEET APEX v0.4 - UI presentation model
+ *
+ * Turns the engine's REAL state into display-ready text. This translation layer
+ * is deliberately free of Geode and Cocos2d so that every presentation rule can
+ * be unit-tested on a desktop compiler against the production engine types.
+ *
+ * ---------------------------------------------------------------------------
+ * HONESTY CONTRACT
+ * ---------------------------------------------------------------------------
+ * Every value here comes from a production data source:
+ *
+ *   FPS / frame intervals / median / P99 / worst  <- Profiler snapshot
+ *   ordered-statistics freshness                  <- Profiler snapshot flags
+ *   level object counts / regions / weights       <- LevelAnalyzer profile
+ *   classification, validity, reason              <- AdaptiveEngine analysis
+ *   session identity                              <- FleetCore session state
+ *
+ * A metric that has no source is rendered with ValueState::Unavailable and an
+ * explicit "UNAVAILABLE"/"NOT IMPLEMENTED" label. Zero samples is a real count
+ * and is reported as a real count, but the derived FPS is NOT reported as 0.
+ *
+ * Nothing in this file computes new measurements. It formats and labels what
+ * the engine already produced; the only arithmetic is converting a reported
+ * millisecond value into a string, and normalising graph points for drawing.
+ *
+ * ---------------------------------------------------------------------------
+ * STRUCTURAL STABILITY
+ * ---------------------------------------------------------------------------
+ * buildDashboard() always emits the same metric labels for the same options,
+ * regardless of whether data exists. That lets the renderer reuse its nodes and
+ * only rewrite strings. Section presence changes only with PresentationOptions,
+ * which the player controls explicitly.
+ */
+
+#ifndef FLEET_APEX_UI_PRESENTATION_H
+#define FLEET_APEX_UI_PRESENTATION_H
+
+#include "Profiler.h"
+#include "LevelAnalyzer.h"
+#include "AdaptiveEngine.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fleetapex {
+namespace ui {
+
+/// How a displayed value should be read. The renderer maps this to colour, and
+/// tests assert it, so an unavailable value can never be styled like a healthy
+/// measurement.
+enum class ValueState {
+    /// A real, measured value.
+    Measured,
+    /// No source produced this metric. The value text says why.
+    Unavailable,
+    /// A cached value that is behind the current window (see note).
+    Stale,
+    /// A measurement is being collected; too few samples to report.
+    Collecting,
+    /// Nothing is being measured in this state (no session, or paused).
+    Inactive,
+    /// Real data that deserves attention but is not a failure.
+    Warning,
+    /// Real data indicating a genuine problem.
+    Problem
+};
+
+/// Machine-readable name (used by tests and logs).
+const char* valueStateName(ValueState state);
+
+struct Metric {
+    std::string label;
+    std::string value;
+    ValueState state = ValueState::Unavailable;
+    /// Optional wrapped explanation lines. Empty when nothing needs saying.
+    std::vector<std::string> noteLines;
+};
+
+struct Section {
+    std::string title;
+    std::vector<Metric> metrics;
+};
+
+/// One frame-interval sample, normalised for drawing.
+struct GraphPoint {
+    /// 0.0 at the top of the scale, 1.0 at the bottom (screen-space friendly).
+    float normalised = 0.0f;
+    /// The real interval this point represents, in milliseconds.
+    float ms = 0.0f;
+    /// Derived from the retained window itself (>= kGraphSpikeFactor x mean).
+    bool spike = false;
+};
+
+struct GraphModel {
+    bool available = false;
+    /// Number of retained samples the graph represents.
+    size_t sampleCount = 0;
+    /// Samples older than the graph budget that were not drawn.
+    size_t droppedSamples = 0;
+    std::vector<GraphPoint> points;
+    double minMs = 0.0;
+    double maxMs = 0.0;
+    /// Top of the drawn scale (>= maxMs, never 0 so labels cannot divide by 0).
+    double scaleMaxMs = 0.0;
+    double meanMs = 0.0;
+    size_t spikeCount = 0;
+    /// Short caption for the graph container (real values only).
+    std::string caption;
+    /// Why the graph is empty, when it is.
+    std::string emptyReason;
+};
+
+/// Compact overlay content. Fixed line set so the HUD can reuse its labels.
+struct HudModel {
+    std::string title;
+    std::vector<Metric> lines;
+    /// Worst state across the lines, for a single status accent.
+    ValueState overall = ValueState::Inactive;
+};
+
+/// Everything the dashboard renders.
+struct DashboardModel {
+    std::string title;
+    std::string context;
+    std::vector<Section> sections;
+    GraphModel graph;
+    bool showGraph = true;
+    /// Planned/unimplemented optimisation features. Always explicitly disabled.
+    Section planned;
+    std::string footer;
+};
+
+/// Read-only view of engine state. Pointers are NOT owned and must outlive the
+/// build call; the resulting models own their strings and never point back into
+/// the engine, so no game object can be retained across a scene transition.
+struct EngineView {
+    const Profiler::PerformanceSnapshot* snapshot = nullptr;
+    const LevelAnalyzer::LevelProfile* profile = nullptr;
+    bool hasProfile = false;
+    const AdaptiveEngine::AnalysisResult* analysis = nullptr;
+    bool hasAnalysis = false;
+
+    /// FleetCore::sessionStateName() value: "none" | "loading" | "active".
+    const char* sessionState = "none";
+    bool paused = false;
+    std::string levelName;
+    std::string levelId;      // "" when not applicable
+    uint64_t sessionGeneration = 0;
+
+    /// Classifier's configured frame-time target in ms. 0 means "not available",
+    /// in which case the dashboard does not invent one.
+    double targetFrameTimeMs = 0.0;
+
+    bool modReady = true;
+    bool profilingEnabled = true;
+    bool levelAnalysisEnabled = true;
+    /// Config flags only. They do not imply an implementation exists.
+    bool autoOptimizationEnabled = false;
+    bool cpuLiberationEnabled = false;
+    bool gpuAssistEnabled = false;
+
+    std::string version;
+    std::string platform;
+};
+
+struct PresentationOptions {
+    bool showGraph = true;
+    bool showLevelDetails = true;
+    bool showEngineStatus = true;
+};
+
+/// Hard cap on graph points derived from retained history. Keeps drawing work
+/// bounded no matter how the profiler window is configured.
+constexpr size_t kGraphPointBudget = 120;
+
+/// A retained interval at or above this multiple of the window mean is drawn as
+/// a spike. Purely a display heuristic derived from the same samples it marks.
+constexpr double kGraphSpikeFactor = 2.0;
+
+/// Graph floor, so a window of very even frames still has a readable scale.
+constexpr double kGraphMinimumScaleMs = 8.0;
+
+// --- Builders --------------------------------------------------------------
+
+HudModel buildHud(const EngineView& view);
+
+DashboardModel buildDashboard(const EngineView& view, const PresentationOptions& options);
+
+GraphModel buildGraph(const Profiler::PerformanceSnapshot& snapshot,
+                      size_t budget = kGraphPointBudget);
+
+/// Greedy word wrap. Deterministic, no allocation growth beyond the lines it
+/// returns, and it never splits a word that already fits.
+std::vector<std::string> wrapText(const std::string& text, size_t maxChars);
+
+// --- Formatting helpers ----------------------------------------------------
+
+/// "16.67" (no unit). Deterministic, locale-independent decimal point.
+std::string formatMs(double ms, int decimals = 2);
+/// "59.9" (no unit).
+std::string formatFps(double fps);
+std::string formatDouble(double value, int decimals);
+/// "12,431" style grouping is deliberately NOT used: raw digits, no locale.
+std::string formatCount(uint64_t value);
+/// "62 %" for a 0..1 ratio, or empty when the ratio is not real.
+std::string formatPercent(double ratio);
+
+} // namespace ui
+} // namespace fleetapex
+
+#endif // FLEET_APEX_UI_PRESENTATION_H

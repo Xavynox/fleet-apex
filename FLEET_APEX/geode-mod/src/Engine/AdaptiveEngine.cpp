@@ -218,6 +218,10 @@ void AdaptiveEngine::setTargetFrameRate(double fps) {
     m_bottleneckClassifier->setTargetFrameTime(fps);
 }
 
+double AdaptiveEngine::getTargetFrameTimeMs() const {
+    return m_bottleneckClassifier->getTargetFrameTime();
+}
+
 AdaptiveEngine::Report AdaptiveEngine::getReport() const {
     Report report;
 

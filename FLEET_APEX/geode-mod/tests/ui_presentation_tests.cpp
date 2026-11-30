@@ -1,0 +1,908 @@
+/**
+ * FLEET APEX v0.4 - UI presentation tests
+ *
+ * Exercises the REAL production presentation layer (src/UI/Presentation.cpp and
+ * src/UI/UIPreferences.cpp) against the REAL engine (Profiler, LevelAnalyzer,
+ * BottleneckClassifier, AdaptiveEngine, FleetCore).
+ *
+ * What this proves: every displayed string and state is derived from engine
+ * data, unavailable values are never rendered as numbers, and preferences
+ * persist and sanitise correctly.
+ *
+ * What this does NOT prove: that Geode renders the nodes, that touch input
+ * works, or that the layout fits a real device. Those are runtime concerns and
+ * are reported as unverified.
+ *
+ * Build and run (from FLEET_APEX/geode-mod):
+ *
+ *   g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+ *       src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+ *       src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+ *       src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+ *       src/Engine/FleetCore.cpp src/UI/Presentation.cpp src/UI/UIPreferences.cpp \
+ *       tests/ui_presentation_tests.cpp -o ui_presentation_tests
+ *   ./ui_presentation_tests
+ */
+
+#include "FleetCore.h"
+#include "UI/Presentation.h"
+#include "UI/UIPreferences.h"
+
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+const char* g_currentTest = "";
+
+void fail(const char* file, int line, const std::string& message) {
+    ++g_failures;
+    std::printf("  FAIL %s:%d [%s] %s\n", file, line, g_currentTest, message.c_str());
+}
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(cond)) fail(__FILE__, __LINE__, "expected: " #cond);           \
+    } while (0)
+
+#define REQUIRE(cond)                                                        \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(cond)) {                                                        \
+            fail(__FILE__, __LINE__, "required: " #cond);                    \
+            return;                                                          \
+        }                                                                    \
+    } while (0)
+
+#define CHECK_EQ_STR(actual, expected)                                       \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        const std::string a_ = (actual);                                      \
+        const std::string e_ = (expected);                                    \
+        if (a_ != e_) {                                                       \
+            fail(__FILE__, __LINE__,                                          \
+                 std::string(#actual) + " expected \"" + e_ + "\", got \"" +  \
+                     a_ + "\"");                                             \
+        }                                                                    \
+    } while (0)
+
+using namespace fleetapex;
+using namespace fleetapex::ui;
+
+/// Deterministic clock: time only moves when the test moves it.
+class FakeClock final : public FrameClock {
+public:
+    TimePoint now() const override { return m_now; }
+    void advance(double ms) {
+        m_now += std::chrono::microseconds(static_cast<long long>(ms * 1000.0));
+    }
+
+private:
+    TimePoint m_now{};
+};
+
+/// Wraps a real FleetCore so tests exercise production lifecycle code.
+struct Harness {
+    FleetCore core;
+    FakeClock clock;
+    bool started = false;
+
+    bool start() {
+        FleetCore::Config config;
+        config.enableProfiling = true;
+        config.enableLevelAnalysis = true;
+        config.enableAutoOptimization = false;
+        config.frameHistorySize = 120;
+        core.setConfig(config);
+        started = core.initialize();
+        if (started) core.getProfiler().setFrameClock(&clock);
+        return started;
+    }
+
+    void beginLevel(const std::string& name, int32_t id) {
+        core.onLevelLoadStarted(name, id);
+    }
+
+    void objects(int count) {
+        for (int i = 0; i < count; ++i) {
+            core.onObjectAdded(i, 100 * i, 200, 1);
+        }
+    }
+
+    void frames(int count, double intervalMs) {
+        for (int i = 0; i < count; ++i) {
+            clock.advance(intervalMs);
+            core.onFrameObserved();
+        }
+    }
+
+    EngineView view() {
+        EngineView v;
+        v.snapshot = &core.getProfiler().getSnapshot();
+        v.profile = &core.getAnalyzer().getProfile();
+        v.hasProfile = core.getAnalyzer().hasProfile();
+        const auto& analysis = core.getAdaptiveEngine().getAnalysis();
+        v.analysis = &analysis;
+        v.hasAnalysis = core.getAdaptiveEngine().hasAnalysis();
+        v.sessionState = FleetCore::sessionStateName(core.getSessionState());
+        v.paused = core.isPaused();
+        v.levelName = core.getSessionLevelName();
+        v.levelId = std::to_string(core.getSessionLevelId());
+        v.sessionGeneration = core.getSessionGeneration();
+        v.targetFrameTimeMs = core.getAdaptiveEngine().getTargetFrameTimeMs();
+        v.profilingEnabled = core.getConfig().enableProfiling;
+        v.levelAnalysisEnabled = core.getConfig().enableLevelAnalysis;
+        v.autoOptimizationEnabled = core.getConfig().enableAutoOptimization;
+        v.cpuLiberationEnabled = core.getConfig().enableCPULiberation;
+        v.gpuAssistEnabled = core.getConfig().enableGPUAssist;
+        return v;
+    }
+};
+
+const Metric* findMetric(const std::vector<Metric>& metrics, const std::string& label) {
+    for (const auto& metric : metrics) {
+        if (metric.label == label) return &metric;
+    }
+    return nullptr;
+}
+
+const Metric* findMetric(const Section& section, const std::string& label) {
+    return findMetric(section.metrics, label);
+}
+
+const Section* findSection(const DashboardModel& model, const std::string& title) {
+    for (const auto& section : model.sections) {
+        if (section.title == title) return &section;
+    }
+    return nullptr;
+}
+
+const Metric* findDashboardMetric(const DashboardModel& model, const std::string& label) {
+    for (const auto& section : model.sections) {
+        if (const auto* metric = findMetric(section, label)) return metric;
+    }
+    if (const auto* metric = findMetric(model.planned, label)) return metric;
+    return nullptr;
+}
+
+const Metric* findHudLine(const HudModel& model, const std::string& label) {
+    return findMetric(model.lines, label);
+}
+
+bool contains(const std::string& haystack, const std::string& needle) {
+    return haystack.find(needle) != std::string::npos;
+}
+
+std::string joinNotes(const Metric& metric) {
+    std::string joined;
+    for (const auto& line : metric.noteLines) {
+        if (!joined.empty()) joined += " ";
+        joined += line;
+    }
+    return joined;
+}
+
+/// In-memory PreferenceStore that records writes, so persistence is testable
+/// without Geode.
+class MemoryStore final : public PreferenceStore {
+public:
+    bool getBool(const std::string& key, bool fallback) override {
+        auto it = m_values.find(key);
+        if (it == m_values.end()) return fallback;
+        return it->second != "0";
+    }
+    void setBool(const std::string& key, bool value) override {
+        m_values[key] = value ? "1" : "0";
+        ++writes;
+    }
+    int getInt(const std::string& key, int fallback) override {
+        auto it = m_values.find(key);
+        if (it == m_values.end()) return fallback;
+        try {
+            return std::stoi(it->second);
+        } catch (...) {
+            return fallback;
+        }
+    }
+    void setInt(const std::string& key, int value) override {
+        m_values[key] = std::to_string(value);
+        ++writes;
+    }
+
+    void put(const std::string& key, const std::string& value) { m_values[key] = value; }
+
+    std::map<std::string, std::string> m_values;
+    int writes = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Test 1 - valid profiler data
+// ---------------------------------------------------------------------------
+void test_validProfilerData() {
+    g_currentTest = "valid profiler data";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Valid", 11);
+    h.objects(4);
+    h.core.onLevelLoadComplete();
+    h.frames(20, 16.67);
+
+    auto view = h.view();
+    REQUIRE(view.snapshot != nullptr);
+
+    const auto hud = buildHud(view);
+    const auto* fps = findHudLine(hud, "FPS");
+    REQUIRE(fps != nullptr);
+    CHECK(fps->state == ValueState::Measured);
+    CHECK_EQ_STR(fps->value, "60.0");
+
+    const auto* frame = findHudLine(hud, "FRAME");
+    REQUIRE(frame != nullptr);
+    CHECK(frame->state == ValueState::Measured);
+    CHECK_EQ_STR(frame->value, "16.67 ms");
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* dashFps = findDashboardMetric(dashboard, "FPS");
+    REQUIRE(dashFps != nullptr);
+    CHECK(dashFps->state == ValueState::Measured);
+
+    const auto* mean = findDashboardMetric(dashboard, "MEAN FRAME TIME");
+    REQUIRE(mean != nullptr);
+    CHECK(mean->state == ValueState::Measured);
+    CHECK(contains(mean->value, "16.6"));
+
+    const auto* median = findDashboardMetric(dashboard, "MEDIAN FRAME TIME");
+    REQUIRE(median != nullptr);
+    CHECK(median->state == ValueState::Measured);
+    CHECK(contains(median->value, "16.67"));
+
+    // 20 observations produce 19 intervals: the first observation only
+    // establishes the timestamp baseline.
+    const auto* samples = findDashboardMetric(dashboard, "FRAME SAMPLES");
+    REQUIRE(samples != nullptr);
+    CHECK_EQ_STR(samples->value, "19");
+}
+
+// ---------------------------------------------------------------------------
+// Test 2 - insufficient data never invents numbers
+// ---------------------------------------------------------------------------
+void test_insufficientData() {
+    g_currentTest = "insufficient data";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Empty", 12);
+    h.core.onLevelLoadComplete();
+
+    auto view = h.view();
+    const auto hud = buildHud(view);
+    const auto* fps = findHudLine(hud, "FPS");
+    REQUIRE(fps != nullptr);
+    CHECK(fps->state == ValueState::Collecting);
+    CHECK_EQ_STR(fps->value, "COLLECTING");
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* dashFps = findDashboardMetric(dashboard, "FPS");
+    REQUIRE(dashFps != nullptr);
+    CHECK(dashFps->state != ValueState::Measured);
+    CHECK(dashFps->value != "0.0");
+
+    const auto* median = findDashboardMetric(dashboard, "MEDIAN FRAME TIME");
+    REQUIRE(median != nullptr);
+    CHECK(median->state == ValueState::Collecting);
+    CHECK_EQ_STR(median->value, "NOT MEASURED");
+
+    // Sample count is a real zero and is reported as a real zero.
+    const auto* samples = findDashboardMetric(dashboard, "FRAME SAMPLES");
+    REQUIRE(samples != nullptr);
+    CHECK_EQ_STR(samples->value, "0");
+    CHECK(samples->state == ValueState::Measured);
+
+    CHECK(!dashboard.graph.available);
+    CHECK(!dashboard.graph.emptyReason.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Test 3 - stale ordered statistics are marked stale
+// ---------------------------------------------------------------------------
+void test_staleOrderedStatistics() {
+    g_currentTest = "stale ordered statistics";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Stale", 13);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+
+    // Fill the window, then commit a few samples that the ordered cache has not
+    // yet seen: the published median/P99/worst are now behind the window.
+    h.frames(120, 16.67);
+    h.frames(5, 16.67);
+
+    auto view = h.view();
+    REQUIRE(view.snapshot != nullptr);
+    REQUIRE(!view.snapshot->current.orderedStatisticsFresh);
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* median = findDashboardMetric(dashboard, "MEDIAN FRAME TIME");
+    REQUIRE(median != nullptr);
+    CHECK(median->state == ValueState::Stale);
+    CHECK(contains(joinNotes(*median), "STALE"));
+    CHECK(contains(joinNotes(*median), "since recompute"));
+
+    const auto* freshness = findDashboardMetric(dashboard, "ORDERED STATS");
+    REQUIRE(freshness != nullptr);
+    CHECK(freshness->state == ValueState::Stale);
+    CHECK(contains(freshness->value, "STALE"));
+
+    const auto hud = buildHud(view);
+    const auto* stats = findHudLine(hud, "STATS");
+    REQUIRE(stats != nullptr);
+    CHECK(stats->state == ValueState::Stale);
+    CHECK_EQ_STR(stats->value, "STALE");
+}
+
+// ---------------------------------------------------------------------------
+// Test 4 - missing CPU timing is unavailable, never zero
+// ---------------------------------------------------------------------------
+void test_missingCpuTiming() {
+    g_currentTest = "missing CPU timing";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("NoCpu", 14);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+    h.frames(15, 16.67);
+
+    auto view = h.view();
+    REQUIRE(view.analysis != nullptr);
+    CHECK(!view.analysis->cpuCallbackMeasured);
+
+    const auto hud = buildHud(view);
+    const auto* cpu = findHudLine(hud, "CPU");
+    REQUIRE(cpu != nullptr);
+    CHECK(cpu->state == ValueState::Unavailable);
+    CHECK_EQ_STR(cpu->value, "NOT INSTRUMENTED");
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* dashCpu = findDashboardMetric(dashboard, "CPU CALLBACK");
+    REQUIRE(dashCpu != nullptr);
+    CHECK(dashCpu->state == ValueState::Unavailable);
+    CHECK_EQ_STR(dashCpu->value, "NOT INSTRUMENTED");
+    CHECK(!contains(dashCpu->value, "0.00"));
+}
+
+// ---------------------------------------------------------------------------
+// Test 5 - missing GPU timing is unavailable
+// ---------------------------------------------------------------------------
+void test_missingGpuTiming() {
+    g_currentTest = "missing GPU timing";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("NoGpu", 15);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+    h.frames(15, 16.67);
+
+    auto view = h.view();
+    const auto hud = buildHud(view);
+    const auto* gpu = findHudLine(hud, "GPU");
+    REQUIRE(gpu != nullptr);
+    CHECK(gpu->state == ValueState::Unavailable);
+    CHECK_EQ_STR(gpu->value, "UNAVAILABLE");
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* dashGpu = findDashboardMetric(dashboard, "GPU TIME");
+    REQUIRE(dashGpu != nullptr);
+    CHECK(dashGpu->state == ValueState::Unavailable);
+    CHECK_EQ_STR(dashGpu->value, "UNAVAILABLE");
+}
+
+// ---------------------------------------------------------------------------
+// Test 6 - level structure values and labels
+// ---------------------------------------------------------------------------
+void test_levelStructure() {
+    g_currentTest = "level structure";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Structured", 16);
+    h.objects(7);
+    h.core.onLevelLoadComplete();
+
+    auto view = h.view();
+    REQUIRE(view.hasProfile);
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* total = findDashboardMetric(dashboard, "LEVEL OBJECTS");
+    REQUIRE(total != nullptr);
+    CHECK_EQ_STR(total->value, "7");
+    CHECK(contains(joinNotes(*total), "not CPU time"));
+
+    const auto* weight = findDashboardMetric(dashboard, "STRUCTURAL WEIGHT");
+    REQUIRE(weight != nullptr);
+    CHECK(weight->state == ValueState::Measured);
+    CHECK(contains(joinNotes(*weight), "dimensionless"));
+
+    const auto* dynamic = findDashboardMetric(dashboard, "DYNAMIC OBJECTS");
+    REQUIRE(dynamic != nullptr);
+    CHECK_EQ_STR(dynamic->value, "7");
+
+    // Hiding level details removes only that section.
+    PresentationOptions options;
+    options.showLevelDetails = false;
+    const auto hidden = buildDashboard(view, options);
+    CHECK(findSection(hidden, "LEVEL ANALYSIS") == nullptr);
+    CHECK(findSection(hidden, "OVERVIEW") != nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Test 7 - every classification state renders with its real name
+// ---------------------------------------------------------------------------
+void test_classificationStates() {
+    g_currentTest = "classification states";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Classify", 17);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+
+    struct Case {
+        BottleneckClassifier::BottleneckState state;
+        bool valid;
+        ValueState expectedUiState;
+    };
+    const Case cases[] = {
+        {BottleneckClassifier::BottleneckState::STABLE, true, ValueState::Measured},
+        {BottleneckClassifier::BottleneckState::CPU_BOUND, true, ValueState::Problem},
+        {BottleneckClassifier::BottleneckState::GPU_BOUND, true, ValueState::Problem},
+        {BottleneckClassifier::BottleneckState::MEMORY_BOUND, true, ValueState::Problem},
+        {BottleneckClassifier::BottleneckState::FRAME_TIME_UNSTABLE, true, ValueState::Warning},
+    };
+
+    for (const auto& testCase : cases) {
+        AdaptiveEngine::AnalysisResult analysis;
+        analysis.bottleneck = testCase.state;
+        analysis.classificationValid = testCase.valid;
+        analysis.bottleneckName = BottleneckClassifier::stateName(testCase.state);
+        analysis.classificationReason = "synthetic reason for the presentation test";
+        analysis.hasFrameData = true;
+        analysis.sampleCount = 40;
+        analysis.sufficientSamples = true;
+        analysis.averageFrameTimeMs = 18.0;
+
+        EngineView view = h.view();
+        view.analysis = &analysis;
+        view.hasAnalysis = true;
+        view.targetFrameTimeMs = 16.67;
+
+        const auto dashboard = buildDashboard(view, PresentationOptions{});
+        const auto* metric = findDashboardMetric(dashboard, "CLASSIFICATION");
+        REQUIRE(metric != nullptr);
+        // The name shown is the classifier's own name for the state.
+        CHECK_EQ_STR(metric->value, BottleneckClassifier::stateName(testCase.state));
+        CHECK(metric->state == testCase.expectedUiState);
+
+        const auto* identified = findDashboardMetric(dashboard, "SOURCE IDENTIFIED");
+        REQUIRE(identified != nullptr);
+        CHECK_EQ_STR(identified->value, "YES");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 8 - UNKNOWN / INSUFFICIENT_DATA are never healthy
+// ---------------------------------------------------------------------------
+void test_unknownIsNotHealthy() {
+    g_currentTest = "unknown state is not healthy";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Unknown", 18);
+    h.objects(1);
+    h.core.onLevelLoadComplete();
+    h.frames(3, 16.67);  // below the classifier minimum
+
+    auto view = h.view();
+    REQUIRE(view.analysis != nullptr);
+    CHECK(view.analysis->bottleneck ==
+          BottleneckClassifier::BottleneckState::INSUFFICIENT_DATA);
+    CHECK(!view.analysis->classificationValid);
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* metric = findDashboardMetric(dashboard, "CLASSIFICATION");
+    REQUIRE(metric != nullptr);
+    CHECK(metric->state != ValueState::Measured);
+    CHECK(metric->state != ValueState::Problem);
+    CHECK(metric->value != "STABLE");
+
+    const auto* identified = findDashboardMetric(dashboard, "SOURCE IDENTIFIED");
+    REQUIRE(identified != nullptr);
+    CHECK_EQ_STR(identified->value, "NO");
+
+    const auto hud = buildHud(view);
+    const auto* state = findHudLine(hud, "STATE");
+    REQUIRE(state != nullptr);
+    CHECK_EQ_STR(state->value, "UNIDENTIFIED");
+    CHECK(state->state == ValueState::Collecting || state->state == ValueState::Warning);
+
+    // A synthetic UNKNOWN with no valid evidence behaves the same way.
+    AdaptiveEngine::AnalysisResult analysis;
+    analysis.bottleneck = BottleneckClassifier::BottleneckState::UNKNOWN;
+    analysis.classificationValid = false;
+    EngineView unknown = h.view();
+    unknown.analysis = &analysis;
+    unknown.hasAnalysis = true;
+    const auto unknownDashboard = buildDashboard(unknown, PresentationOptions{});
+    const auto* unknownMetric = findDashboardMetric(unknownDashboard, "CLASSIFICATION");
+    REQUIRE(unknownMetric != nullptr);
+    CHECK(unknownMetric->state != ValueState::Measured);
+    CHECK(unknownMetric->state != ValueState::Problem);
+}
+
+// ---------------------------------------------------------------------------
+// Test 9 - session transition drops the previous level's information
+// ---------------------------------------------------------------------------
+void test_sessionTransition() {
+    g_currentTest = "session transition";
+    Harness h;
+    REQUIRE(h.start());
+
+    h.beginLevel("First", 21);
+    h.objects(9);
+    h.core.onLevelLoadComplete();
+    h.frames(10, 16.67);
+
+    const uint64_t firstGeneration = h.core.getSessionGeneration();
+    auto first = h.view();
+    const auto firstDashboard = buildDashboard(first, PresentationOptions{});
+    const auto* firstObjects = findDashboardMetric(firstDashboard, "LEVEL OBJECTS");
+    REQUIRE(firstObjects != nullptr);
+    CHECK_EQ_STR(firstObjects->value, "9");
+
+    h.core.onLevelExit();
+    const auto between = h.view();
+    const auto betweenDashboard = buildDashboard(between, PresentationOptions{});
+    const auto* betweenObjects = findDashboardMetric(betweenDashboard, "LEVEL OBJECTS");
+    REQUIRE(betweenObjects != nullptr);
+    CHECK(betweenObjects->state != ValueState::Measured);
+    const auto* session = findDashboardMetric(betweenDashboard, "SESSION");
+    REQUIRE(session != nullptr);
+    CHECK_EQ_STR(session->value, "NONE");
+
+    h.beginLevel("Second", 22);
+    h.objects(3);
+    h.core.onLevelLoadComplete();
+
+    auto second = h.view();
+    CHECK(h.core.getSessionGeneration() == firstGeneration + 1);
+    const auto secondDashboard = buildDashboard(second, PresentationOptions{});
+    const auto* secondObjects = findDashboardMetric(secondDashboard, "LEVEL OBJECTS");
+    REQUIRE(secondObjects != nullptr);
+    CHECK_EQ_STR(secondObjects->value, "3");
+    CHECK(contains(secondDashboard.context, "Second"));
+
+    const auto hud = buildHud(second);
+    const auto* fps = findHudLine(hud, "FPS");
+    REQUIRE(fps != nullptr);
+    CHECK(fps->state == ValueState::Collecting);  // the new session has no samples yet
+}
+
+// ---------------------------------------------------------------------------
+// Test 10 - HUD visibility preference is respected
+// ---------------------------------------------------------------------------
+void test_hudVisibility() {
+    g_currentTest = "HUD visibility";
+    MemoryStore store;
+    Preferences prefs = loadPreferences(store, false);
+    CHECK(!prefs.hudVisible);  // existing config default preserved
+
+    prefs.hudVisible = true;
+    savePreferences(store, prefs);
+    setCurrent(prefs);
+    CHECK(current().hudVisible);
+
+    const Preferences reloaded = loadPreferences(store, false);
+    CHECK(reloaded.hudVisible);
+
+    current().hudVisible = false;
+    savePreferences(store, current());
+    CHECK(!loadPreferences(store, true).hudVisible);
+    CHECK(!loadPreferences(store, false).hudVisible);
+
+    // The default applies only when nothing has been saved.
+    MemoryStore empty;
+    CHECK(!loadPreferences(empty, false).hudVisible);
+    CHECK(loadPreferences(empty, true).hudVisible);
+}
+
+// ---------------------------------------------------------------------------
+// Test 11 - opening the dashboard does not disturb engine state
+// ---------------------------------------------------------------------------
+void test_dashboardDoesNotResetEngine() {
+    g_currentTest = "dashboard does not reset the engine";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Stable", 31);
+    h.objects(5);
+    h.core.onLevelLoadComplete();
+    h.frames(40, 16.67);
+
+    const size_t samplesBefore = h.core.getProfiler().getSnapshot().frameSamples;
+    const uint64_t generationBefore = h.core.getAdaptiveEngine().getAnalysisGeneration();
+    const uint64_t sessionBefore = h.core.getSessionGeneration();
+
+    for (int i = 0; i < 5; ++i) {
+        auto view = h.view();
+        const auto model = buildDashboard(view, PresentationOptions{});
+        (void)model;
+        const auto hud = buildHud(view);
+        (void)hud;
+    }
+
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == samplesBefore);
+    CHECK(h.core.getAdaptiveEngine().getAnalysisGeneration() == generationBefore);
+    CHECK(h.core.getSessionGeneration() == sessionBefore);
+    CHECK(h.core.hasActiveSession());
+}
+
+// ---------------------------------------------------------------------------
+// Test 12 - optimisation features are visibly unavailable
+// ---------------------------------------------------------------------------
+void test_optimisationFeaturesUnavailable() {
+    g_currentTest = "optimisation features unavailable";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Flags", 41);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+    h.frames(12, 16.67);
+
+    auto view = h.view();
+    // Even with the configuration flags set, nothing may look implemented.
+    view.cpuLiberationEnabled = true;
+    view.gpuAssistEnabled = true;
+    view.autoOptimizationEnabled = true;
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    for (const char* label : {"CPU LIBERATION", "GPU ASSIST", "ACTIVE AUTO OPTIMISATION"}) {
+        const auto* metric = findMetric(dashboard.planned, label);
+        REQUIRE(metric != nullptr);
+        CHECK_EQ_STR(metric->value, "NOT IMPLEMENTED");
+        CHECK(metric->state == ValueState::Unavailable);
+    }
+    CHECK_EQ_STR(dashboard.planned.title, "OPTIMISATION (NOT IMPLEMENTED)");
+
+    const auto* flag = findMetric(dashboard.planned, "CPU LIBERATION FLAG");
+    REQUIRE(flag != nullptr);
+    CHECK_EQ_STR(flag->value, "SET");  // reported as configuration, not capability
+    CHECK_EQ_STR(joinNotes(*flag), "stored configuration only");
+}
+
+// ---------------------------------------------------------------------------
+// Test 13 - configuration persistence and sanitising
+// ---------------------------------------------------------------------------
+void test_preferencePersistence() {
+    g_currentTest = "preference persistence";
+    MemoryStore store;
+
+    Preferences prefs;
+    prefs.hudVisible = true;
+    prefs.hudAnchor = HudAnchor::TopRight;
+    prefs.showGraph = false;
+    prefs.showLevelDetails = false;
+    prefs.showEngineStatus = true;
+    prefs.refreshHz = 8;
+    savePreferences(store, prefs);
+
+    const Preferences loaded = loadPreferences(store, false);
+    CHECK(loaded.hudVisible);
+    CHECK(loaded.hudAnchor == HudAnchor::TopRight);
+    CHECK(!loaded.showGraph);
+    CHECK(!loaded.showLevelDetails);
+    CHECK(loaded.showEngineStatus);
+    CHECK(loaded.refreshHz == 8);
+
+    // Corruption is clamped, never trusted.
+    MemoryStore corrupt;
+    corrupt.put(kKeyHudAnchor, "99");
+    corrupt.put(kKeyRefreshHz, "1000");
+    const Preferences clamped = loadPreferences(corrupt, false);
+    CHECK(clamped.hudAnchor == HudAnchor::BottomLeft);
+    CHECK(clamped.refreshHz == kMaxRefreshHz);
+
+    MemoryStore corruptLow;
+    corruptLow.put(kKeyRefreshHz, "-5");
+    CHECK(loadPreferences(corruptLow, false).refreshHz == kMinRefreshHz);
+
+    MemoryStore corruptMid;
+    corruptMid.put(kKeyRefreshHz, "60");
+    CHECK(loadPreferences(corruptMid, false).refreshHz == kMaxRefreshHz);
+
+    // Cycling controls stay inside their option sets.
+    CHECK(nextRefreshRate(2) == 4);
+    CHECK(nextRefreshRate(4) == 8);
+    CHECK(nextRefreshRate(8) == 2);
+    CHECK(nextRefreshRate(37) == 4);
+
+    CHECK(nextAnchor(HudAnchor::BottomLeft) == HudAnchor::BottomRight);
+    CHECK(nextAnchor(HudAnchor::TopRight) == HudAnchor::BottomLeft);
+}
+
+// ---------------------------------------------------------------------------
+// Test 14 - empty / incomplete snapshots are safe empties
+// ---------------------------------------------------------------------------
+void test_emptySnapshots() {
+    g_currentTest = "empty snapshots";
+    EngineView view;  // every pointer null
+
+    const auto hud = buildHud(view);
+    CHECK(!hud.lines.empty());
+    for (const auto& line : hud.lines) {
+        CHECK(line.state == ValueState::Inactive || line.state == ValueState::Collecting ||
+              line.state == ValueState::Unavailable);
+        CHECK(line.value != "0");
+    }
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    CHECK(!dashboard.sections.empty());
+    CHECK(!dashboard.graph.available);
+    for (const auto& section : dashboard.sections) {
+        CHECK(!section.metrics.empty());
+        for (const auto& metric : section.metrics) {
+            CHECK(!metric.value.empty());
+            CHECK(metric.state != ValueState::Problem);
+        }
+    }
+
+    // Sections can be removed without breaking the rest of the model.
+    PresentationOptions options;
+    options.showGraph = false;
+    options.showLevelDetails = false;
+    options.showEngineStatus = false;
+    const auto minimal = buildDashboard(view, options);
+    CHECK(findSection(minimal, "LEVEL ANALYSIS") == nullptr);
+    CHECK(findSection(minimal, "ENGINE STATUS") == nullptr);
+    CHECK(!minimal.showGraph);
+    CHECK(findSection(minimal, "OVERVIEW") != nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Test 15 - long-running display stays bounded
+// ---------------------------------------------------------------------------
+void test_longRunningBounded() {
+    g_currentTest = "long-running display bounded";
+    Profiler profiler;
+    FakeClock clock;
+    profiler.setFrameClock(&clock);
+    profiler.setHistorySize(120);
+
+    for (int i = 0; i < 50000; ++i) {
+        clock.advance(16.0 + static_cast<double>(i % 5));
+        profiler.onFrameObserved();
+    }
+
+    const auto& snapshot = profiler.getSnapshot();
+    CHECK(snapshot.frameHistory.size() <= 120);
+
+    const auto graph = buildGraph(snapshot);
+    REQUIRE(graph.available);
+    CHECK(graph.points.size() <= kGraphPointBudget);
+    CHECK(graph.sampleCount == graph.points.size());
+    CHECK(graph.droppedSamples == 0);
+
+    const auto narrow = buildGraph(snapshot, 30);
+    REQUIRE(narrow.available);
+    CHECK(narrow.points.size() == 30);
+    CHECK(narrow.droppedSamples == 90);
+
+    // Every point carries a real interval, and the scale always covers the peak.
+    for (const auto& point : graph.points) {
+        CHECK(point.ms > 0.0f);
+        CHECK(point.normalised >= 0.0f);
+        CHECK(point.normalised <= 1.0f);
+    }
+    CHECK(graph.scaleMaxMs >= graph.maxMs);
+
+    // An empty window is an explicit empty state, not a flat zero line.
+    Profiler empty;
+    const auto emptyGraph = buildGraph(empty.getSnapshot());
+    CHECK(!emptyGraph.available);
+    CHECK(emptyGraph.points.empty());
+    CHECK(!emptyGraph.emptyReason.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Formatting and wrapping
+// ---------------------------------------------------------------------------
+void test_formattingHelpers() {
+    g_currentTest = "formatting helpers";
+    CHECK_EQ_STR(formatMs(16.6667), "16.67");
+    CHECK_EQ_STR(formatFps(59.94), "59.9");
+    CHECK_EQ_STR(formatCount(0), "0");
+    CHECK_EQ_STR(formatCount(123456), "123456");
+    CHECK_EQ_STR(formatPercent(0.62), "62 %");
+    CHECK_EQ_STR(formatPercent(1.7), "100 %");
+    CHECK_EQ_STR(formatDouble(std::nan(""), 2), "UNAVAILABLE");
+
+    const auto lines = wrapText("the source of the frame-time behaviour is not identified", 24);
+    REQUIRE(!lines.empty());
+    for (const auto& line : lines) {
+        CHECK(line.size() <= 24);
+    }
+    std::string joined;
+    for (const auto& line : lines) joined += line + " ";
+    CHECK(contains(joined, "identified"));
+
+    const auto longWord = wrapText("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 10);
+    REQUIRE(longWord.size() >= 3);
+    for (const auto& line : longWord) CHECK(line.size() <= 10);
+}
+
+// ---------------------------------------------------------------------------
+// Pause policy is visible in the presentation
+// ---------------------------------------------------------------------------
+void test_pausePresentation() {
+    g_currentTest = "pause presentation";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Paused", 51);
+    h.objects(3);
+    h.core.onLevelLoadComplete();
+    h.frames(20, 16.67);
+
+    h.core.onGameplayPaused();
+    auto view = h.view();
+    CHECK(view.paused);
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* session = findDashboardMetric(dashboard, "SESSION");
+    REQUIRE(session != nullptr);
+    CHECK_EQ_STR(session->value, "PAUSED");
+    CHECK(session->state == ValueState::Inactive);
+
+    // The pause discarded the window: the dashboard must not show the old numbers.
+    const auto* samples = findDashboardMetric(dashboard, "FRAME SAMPLES");
+    REQUIRE(samples != nullptr);
+    CHECK_EQ_STR(samples->value, "0");
+
+    h.core.onGameplayResumed();
+    auto resumed = h.view();
+    const auto resumedDashboard = buildDashboard(resumed, PresentationOptions{});
+    const auto* resumedSession = findDashboardMetric(resumedDashboard, "SESSION");
+    REQUIRE(resumedSession != nullptr);
+    CHECK_EQ_STR(resumedSession->value, "ACTIVE");
+}
+
+} // namespace
+
+int main() {
+    std::printf("FLEET APEX UI presentation tests\n");
+
+    test_validProfilerData();
+    test_insufficientData();
+    test_staleOrderedStatistics();
+    test_missingCpuTiming();
+    test_missingGpuTiming();
+    test_levelStructure();
+    test_classificationStates();
+    test_unknownIsNotHealthy();
+    test_sessionTransition();
+    test_hudVisibility();
+    test_dashboardDoesNotResetEngine();
+    test_optimisationFeaturesUnavailable();
+    test_preferencePersistence();
+    test_emptySnapshots();
+    test_longRunningBounded();
+    test_formattingHelpers();
+    test_pausePresentation();
+
+    std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
+    if (g_failures != 0) {
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+    std::printf("RESULT: PASSED\n");
+    return 0;
+}
