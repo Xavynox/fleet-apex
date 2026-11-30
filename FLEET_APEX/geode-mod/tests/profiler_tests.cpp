@@ -1,0 +1,583 @@
+/**
+ * FLEET APEX v0.4 - Profiler determinism / correctness tests
+ *
+ * These tests exercise the REAL production implementation
+ * (src/Engine/Profiler.cpp). No reimplementation, no sleeping, no real clock:
+ * all timestamps are synthetic and injected through the FrameClock seam.
+ *
+ * Build and run (from FLEET_APEX/geode-mod):
+ *
+ *   g++ -std=c++17 -Wall -Wextra -Werror \
+ *       -Iinclude -Iinclude/Engine \
+ *       src/Engine/Profiler.cpp tests/profiler_tests.cpp -o profiler_tests
+ *   ./profiler_tests
+ *
+ * Exit code 0 means every assertion held.
+ */
+
+#include "Profiler.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <string>
+
+namespace {
+
+int g_checks = 0;
+int g_failures = 0;
+const char* g_currentTest = "";
+
+void fail(const char* file, int line, const std::string& message) {
+    ++g_failures;
+    std::printf("  FAIL %s:%d [%s] %s\n", file, line, g_currentTest, message.c_str());
+}
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        if (!(cond)) fail(__FILE__, __LINE__, "expected: " #cond);           \
+    } while (0)
+
+#define CHECK_NEAR(actual, expected, tol)                                    \
+    do {                                                                     \
+        ++g_checks;                                                          \
+        const double a_ = (actual);                                          \
+        const double e_ = (expected);                                        \
+        const double t_ = (tol);                                             \
+        if (!(std::fabs(a_ - e_) <= t_)) {                                   \
+            char buf_[256];                                                  \
+            std::snprintf(buf_, sizeof(buf_),                                \
+                "expected %s ~= %.9f (tol %.9f), got %.9f",                  \
+                #actual, e_, t_, a_);                                        \
+            fail(__FILE__, __LINE__, buf_);                                  \
+        }                                                                    \
+    } while (0)
+
+/// Deterministic clock. Timestamps only move when the test moves them.
+class FakeClock final : public fleetapex::FrameClock {
+public:
+    TimePoint now() const override { return m_now; }
+
+    void advanceMs(double ms) {
+        m_now += std::chrono::duration_cast<TimePoint::duration>(
+            std::chrono::duration<double, std::milli>(ms));
+    }
+
+    void rewindMs(double ms) { advanceMs(-ms); }
+
+private:
+    TimePoint m_now{};
+};
+
+constexpr double kTol = 1e-6;
+constexpr double kLooseTol = 1e-3;
+
+// ---------------------------------------------------------------------------
+// 1. First timestamp initialization
+// ---------------------------------------------------------------------------
+void test_firstTimestampIsBaseline() {
+    g_currentTest = "first timestamp is baseline";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    const double recorded = p.onFrameObserved();
+
+    CHECK_NEAR(recorded, 0.0, 0.0);
+    CHECK(p.getSampleCount() == 0);
+    CHECK(!p.hasValidData());
+    CHECK(p.getSnapshot().frameHistory.empty());
+    CHECK(!p.getSnapshot().current.fpsValid);
+    // No measurement, so no fabricated statistics.
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 0.0, 0.0);
+    CHECK_NEAR(p.getSnapshot().current.frameTimeMs, 0.0, 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Two consecutive frame observations
+// ---------------------------------------------------------------------------
+void test_twoConsecutiveObservations() {
+    g_currentTest = "two consecutive observations";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    p.onFrameObserved();       // baseline
+    clock.advanceMs(16.0);
+    const double recorded = p.onFrameObserved();
+
+    CHECK_NEAR(recorded, 16.0, kTol);
+    CHECK(p.getSampleCount() == 1);          // one interval from two observations
+    CHECK(p.hasValidData());
+    CHECK_NEAR(p.getSnapshot().current.frameTimeMs, 16.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.fps, 62.5, kLooseTol);
+    CHECK(p.getSnapshot().current.fpsValid);
+    CHECK(p.getSnapshot().frameHistory.size() == 1);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Constant 60 FPS synthetic intervals
+// ---------------------------------------------------------------------------
+void test_constant60Fps() {
+    g_currentTest = "constant 60 fps";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    p.onFrameObserved();
+    for (int i = 0; i < 60; ++i) {
+        clock.advanceMs(1000.0 / 60.0);
+        p.onFrameObserved();
+    }
+
+    CHECK(p.getSampleCount() == 60);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 1000.0 / 60.0, kLooseTol);
+    CHECK_NEAR(p.getSnapshot().current.fps, 60.0, kLooseTol);
+    CHECK_NEAR(p.getAverageFrameTime(), 1000.0 / 60.0, kLooseTol);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Constant 120 FPS synthetic intervals
+// ---------------------------------------------------------------------------
+void test_constant120Fps() {
+    g_currentTest = "constant 120 fps";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    p.onFrameObserved();
+    for (int i = 0; i < 100; ++i) {
+        clock.advanceMs(1000.0 / 120.0);
+        p.onFrameObserved();
+    }
+
+    CHECK(p.getSampleCount() == 100);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 1000.0 / 120.0, kLooseTol);
+    CHECK_NEAR(p.getSnapshot().current.fps, 120.0, kLooseTol);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Variable frame intervals
+// ---------------------------------------------------------------------------
+void test_variableIntervals() {
+    g_currentTest = "variable intervals";
+    fleetapex::Profiler p;
+
+    p.recordFrameInterval(10.0);
+    p.recordFrameInterval(20.0);
+    p.recordFrameInterval(30.0);
+
+    CHECK(p.getSampleCount() == 3);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 20.0, kTol);
+    CHECK_NEAR(p.getAverageFrameTime(), 20.0, kTol);
+    CHECK_NEAR(p.getMinFrameTime(), 10.0, kTol);
+    CHECK_NEAR(p.getMaxFrameTime(), 30.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.fps, 1000.0 / 30.0, kLooseTol);
+}
+
+// ---------------------------------------------------------------------------
+// 6/7. Invalid timestamps and zero intervals
+// ---------------------------------------------------------------------------
+void test_invalidAndZeroIntervals() {
+    g_currentTest = "invalid and zero intervals";
+    fleetapex::Profiler p;
+
+    p.recordFrameInterval(10.0);
+    CHECK(p.getSampleCount() == 1);
+
+    p.recordFrameInterval(std::numeric_limits<double>::quiet_NaN());
+    p.recordFrameInterval(std::numeric_limits<double>::infinity());
+    p.recordFrameInterval(-std::numeric_limits<double>::infinity());
+    p.recordFrameInterval(-1.0);
+    p.recordFrameInterval(0.0);
+    p.recordFrameInterval(5000.1);   // above the documented sanity bound
+
+    CHECK(p.getSampleCount() == 1);
+    CHECK(p.getSnapshot().frameHistory.size() == 1);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 10.0, kTol);
+
+    // A frozen clock produces a zero-length interval -> rejected.
+    FakeClock clock;
+    fleetapex::Profiler q;
+    q.setFrameClock(&clock);
+    q.onFrameObserved();
+    CHECK_NEAR(q.onFrameObserved(), 0.0, 0.0);   // same timestamp, zero delta
+    CHECK(q.getSampleCount() == 0);
+    CHECK(!q.hasValidData());
+
+    // A backwards clock jump must be rejected AND must not poison the baseline.
+    clock.advanceMs(16.0);
+    CHECK_NEAR(q.onFrameObserved(), 16.0, kTol);
+    clock.rewindMs(100.0);
+    CHECK_NEAR(q.onFrameObserved(), 0.0, 0.0);   // negative delta rejected
+    clock.advanceMs(16.0);
+    CHECK_NEAR(q.onFrameObserved(), 16.0, kTol); // recovery is immediate
+    CHECK(q.getSampleCount() == 2);
+
+    // Callback durations are validated too.
+    fleetapex::Profiler r;
+    r.recordCallbackDuration(std::numeric_limits<double>::quiet_NaN());
+    CHECK(!r.getSnapshot().current.cpuTimeValid);
+    r.recordCallbackDuration(-3.0);
+    CHECK(!r.getSnapshot().current.cpuTimeValid);
+}
+
+// ---------------------------------------------------------------------------
+// 8. History capacity enforcement
+// ---------------------------------------------------------------------------
+void test_historyCapacity() {
+    g_currentTest = "history capacity";
+    fleetapex::Profiler p;
+    p.setHistorySize(5);
+    CHECK(p.getHistorySize() == 5);
+
+    for (int i = 1; i <= 10; ++i) {
+        p.recordFrameInterval(static_cast<double>(i));
+    }
+
+    CHECK(p.getSampleCount() == 5);
+    CHECK(p.getSnapshot().frameHistory.size() == 5);
+    // Oldest-first retention: 1..5 evicted, 6..10 retained.
+    const auto& h = p.getSnapshot().frameHistory;
+    for (size_t i = 0; i < h.size(); ++i) {
+        CHECK_NEAR(h[i], static_cast<double>(6 + i), kTol);
+    }
+    CHECK_NEAR(p.getMinFrameTime(), 6.0, kTol);
+    CHECK_NEAR(p.getMaxFrameTime(), 10.0, kTol);
+
+    // Capacity is never exceeded no matter how many samples arrive.
+    for (int i = 0; i < 1000; ++i) p.recordFrameInterval(7.0);
+    CHECK(p.getSampleCount() == 5);
+    CHECK(p.getSnapshot().frameHistory.size() == 5);
+
+    // A degenerate capacity is clamped, never zero.
+    p.setHistorySize(0);
+    CHECK(p.getHistorySize() == 1);
+    CHECK(p.getSnapshot().frameHistory.size() == 1);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Frame sample count accuracy (no off-by-one)
+// ---------------------------------------------------------------------------
+void test_sampleCountAccuracy() {
+    g_currentTest = "sample count accuracy";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    // n observations produce exactly n-1 intervals.
+    for (int n = 1; n <= 20; ++n) {
+        clock.advanceMs(1.0);
+        p.onFrameObserved();
+        CHECK(p.getSampleCount() == static_cast<size_t>(n - 1));
+        CHECK(p.getSnapshot().frameHistory.size() == p.getSampleCount());
+    }
+
+    // recordFrameInterval commits exactly one sample per accepted value.
+    fleetapex::Profiler q;
+    for (int i = 0; i < 7; ++i) {
+        q.recordFrameInterval(5.0);
+        CHECK(q.getSampleCount() == static_cast<size_t>(i + 1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Average frame interval
+// ---------------------------------------------------------------------------
+void test_averageFrameInterval() {
+    g_currentTest = "average frame interval";
+    fleetapex::Profiler p;
+    p.setHistorySize(4);
+
+    p.recordFrameInterval(10.0);
+    p.recordFrameInterval(20.0);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 15.0, kTol);
+
+    p.recordFrameInterval(30.0);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 20.0, kTol);
+
+    // Rolling window: eviction must update the mean, not keep a stale sum.
+    p.recordFrameInterval(40.0);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 25.0, kTol);
+    p.recordFrameInterval(50.0);   // 10.0 evicted -> {20,30,40,50}
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 35.0, kTol);
+
+    // Variance is the population variance of the retained window.
+    // values 20,30,40,50 -> mean 35, variance ((225+25+25+225)/4) = 125
+    CHECK_NEAR(p.getSnapshot().current.frameTimeVariance, 125.0, kLooseTol);
+}
+
+// ---------------------------------------------------------------------------
+// 11. FPS calculation
+// ---------------------------------------------------------------------------
+void test_fpsCalculation() {
+    g_currentTest = "fps calculation";
+    fleetapex::Profiler p;
+
+    CHECK(!p.getSnapshot().current.fpsValid);
+
+    p.recordFrameInterval(16.6666667);
+    CHECK_NEAR(p.getSnapshot().current.fps, 60.0, kLooseTol);
+    CHECK(p.getSnapshot().current.fpsValid);
+
+    p.recordFrameInterval(33.3333333);
+    CHECK_NEAR(p.getSnapshot().current.fps, 30.0, kLooseTol);
+
+    // FPS always describes the newest interval, never the window mean.
+    p.recordFrameInterval(8.0);
+    CHECK_NEAR(p.getSnapshot().current.fps, 125.0, kLooseTol);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Percentiles and ordered statistics
+// ---------------------------------------------------------------------------
+void test_orderedStatistics() {
+    g_currentTest = "ordered statistics";
+    fleetapex::Profiler p;
+    p.setHistorySize(30);
+
+    // Capacity 30, exactly 30 samples -> recompute lands on this boundary.
+    for (int i = 1; i <= 30; ++i) {
+        p.recordFrameInterval(static_cast<double>(i));
+    }
+
+    const auto& c = p.getSnapshot().current;
+    CHECK_NEAR(c.averageFrameTimeMs, 15.5, kTol);
+    CHECK_NEAR(c.medianFrameTimeMs, 15.5, kTol);       // mean of two middles
+    CHECK_NEAR(c.worstFrameTimeMs, 30.0, kTol);
+    // P99 nearest rank: ceil(0.99 * 30) - 1 = index 29 -> 30
+    CHECK_NEAR(c.p99FrameTimeMs, 30.0, kTol);
+    CHECK(c.spikeCount == 0);   // default threshold is 33.3 ms
+
+    // Odd-sized window: true middle element.
+    fleetapex::Profiler q;
+    q.setHistorySize(5);
+    for (int i = 1; i <= 5; ++i) q.recordFrameInterval(static_cast<double>(i));
+    CHECK_NEAR(q.getSnapshot().current.medianFrameTimeMs, 3.0, kTol);
+
+    // Spikes respect the configured threshold.
+    fleetapex::Profiler r;
+    r.setSpikeThreshold(20.0);
+    for (int i = 0; i < 40; ++i) r.recordFrameInterval(i < 10 ? 10.0 : 50.0);
+    CHECK(r.getSnapshot().current.spikeCount == 30);
+    CHECK(r.getSnapshot().recentSpikeIndex == 39);
+}
+
+// ---------------------------------------------------------------------------
+// 13. Snapshot / history synchronisation
+// ---------------------------------------------------------------------------
+void test_snapshotSynchronisation() {
+    g_currentTest = "snapshot synchronisation";
+    fleetapex::Profiler p;
+    p.setHistorySize(3);
+
+    const double values[] = {12.0, 13.0, 14.0, 15.0, 16.0};
+    for (double v : values) {
+        p.recordFrameInterval(v);
+        // The published history is updated on every committed sample, so it can
+        // never disagree with the statistics derived from the same store.
+        const auto& h = p.getSnapshot().frameHistory;
+        CHECK(h.size() == p.getSampleCount());
+        CHECK(!h.empty());
+        CHECK_NEAR(h.back(), v, kTol);
+    }
+
+    // After eviction the published window matches the retained window exactly.
+    const auto& h = p.getSnapshot().frameHistory;
+    CHECK(h.size() == 3);
+    CHECK_NEAR(h[0], 14.0, kTol);
+    CHECK_NEAR(h[1], 15.0, kTol);
+    CHECK_NEAR(h[2], 16.0, kTol);
+    CHECK_NEAR(p.getAverageFrameTime(), p.getSnapshot().current.averageFrameTimeMs, kTol);
+}
+
+// ---------------------------------------------------------------------------
+// 14. Recompute cadence
+// ---------------------------------------------------------------------------
+void test_recomputeCadence() {
+    g_currentTest = "recompute cadence";
+    fleetapex::Profiler p;
+    p.setHistorySize(120);
+
+    // Two samples => small-window path, always exact.
+    p.recordFrameInterval(100.0);
+    p.recordFrameInterval(100.0);
+    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 100.0, kTol);
+
+    // 27 further samples bring the window to 29 with the cadence (30) unmet, so
+    // the ordered statistics are intentionally stale but the window is intact.
+    for (int i = 0; i < 27; ++i) p.recordFrameInterval(1.0);
+    CHECK(p.getSampleCount() == 29);
+    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 100.0, kTol);
+
+    // The exact O(1) statistics are never stale.
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, (200.0 + 27.0) / 29.0, kTol);
+
+    // Sample 30 completes the cadence window -> ordered stats refresh.
+    p.recordFrameInterval(1.0);
+    CHECK(p.getSampleCount() == 30);
+    CHECK_NEAR(p.getSnapshot().current.medianFrameTimeMs, 1.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.worstFrameTimeMs, 100.0, kTol);
+
+    // The cadence is capped by capacity: a 4-sample window recomputes every 4
+    // samples rather than waiting 30 commits it can never accumulate.
+    fleetapex::Profiler capped;
+    capped.setHistorySize(4);
+    for (int i = 0; i < 4; ++i) capped.recordFrameInterval(static_cast<double>(i + 1));
+    CHECK(capped.getSampleCount() == 4);
+    CHECK_NEAR(capped.getSnapshot().current.medianFrameTimeMs, 2.5, kTol);
+}
+
+// ---------------------------------------------------------------------------
+// 15. Duplicate recorder prevention
+// ---------------------------------------------------------------------------
+void test_duplicateRecorderPrevention() {
+    g_currentTest = "duplicate recorder prevention";
+
+    // A: intervals measured externally, committed through recordFrameInterval.
+    fleetapex::Profiler external;
+    for (int i = 0; i < 40; ++i) external.recordFrameInterval(16.5);
+
+    // B: the same intervals derived from an injected clock by the authoritative
+    // producer. Both funnel through one sink, so statistics must be identical.
+    FakeClock clock;
+    fleetapex::Profiler observed;
+    observed.setFrameClock(&clock);
+    observed.onFrameObserved();
+    for (int i = 0; i < 40; ++i) {
+        clock.advanceMs(16.5);
+        observed.onFrameObserved();
+    }
+
+    CHECK(external.getSampleCount() == observed.getSampleCount());
+    CHECK_NEAR(external.getSnapshot().current.averageFrameTimeMs,
+               observed.getSnapshot().current.averageFrameTimeMs, kTol);
+    CHECK_NEAR(external.getSnapshot().current.fps,
+               observed.getSnapshot().current.fps, kLooseTol);
+    CHECK_NEAR(external.getSnapshot().current.medianFrameTimeMs,
+               observed.getSnapshot().current.medianFrameTimeMs, kTol);
+
+    // beginFrame()/endFrame() measure CPU callback duration ONLY. They must not
+    // be able to add frame-interval samples or create competing statistics.
+    fleetapex::Profiler durationOnly;
+    durationOnly.setFrameClock(&clock);
+    durationOnly.beginFrame();
+    clock.advanceMs(5.0);
+    durationOnly.endFrame();
+
+    CHECK(durationOnly.getSampleCount() == 0);
+    CHECK(durationOnly.getSnapshot().frameHistory.empty());
+    CHECK(!durationOnly.hasValidData());
+    CHECK(durationOnly.getSnapshot().current.cpuTimeValid);
+    CHECK_NEAR(durationOnly.getSnapshot().current.cpuTimeMs, 5.0, kTol);
+    CHECK_NEAR(durationOnly.getSnapshot().current.frameTimeMs, 0.0, 0.0);
+    CHECK(!durationOnly.getSnapshot().current.fpsValid);
+
+    // endFrame() without a matching beginFrame() is a no-op.
+    fleetapex::Profiler orphan;
+    orphan.setFrameClock(&clock);
+    clock.advanceMs(9.0);
+    orphan.endFrame();
+    CHECK(!orphan.getSnapshot().current.cpuTimeValid);
+    CHECK(orphan.getSampleCount() == 0);
+
+    // The two metrics stay separate in the metrics map as well.
+    auto map = durationOnly.getMetricsMap();
+    CHECK_NEAR(map["frame_time_ms"], 0.0, 0.0);
+    CHECK_NEAR(map["cpu_time_ms"], 5.0, kTol);
+}
+
+// ---------------------------------------------------------------------------
+// 16. Session boundary resets the timestamp baseline
+// ---------------------------------------------------------------------------
+void test_resetClearsBaseline() {
+    g_currentTest = "reset clears baseline";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    p.onFrameObserved();
+    clock.advanceMs(16.0);
+    p.onFrameObserved();
+    CHECK(p.getSampleCount() == 1);
+
+    p.resetFrameStatistics();
+    CHECK(p.getSampleCount() == 0);
+    CHECK(p.getSnapshot().frameHistory.empty());
+    CHECK(!p.hasValidData());
+    CHECK(!p.getSnapshot().current.fpsValid);
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 0.0, 0.0);
+
+    // A long gap across the boundary must not be recorded as one huge frame.
+    clock.advanceMs(2500.0);
+    CHECK_NEAR(p.onFrameObserved(), 0.0, 0.0);
+    CHECK(p.getSampleCount() == 0);
+
+    // The next real frame is measured from the new baseline.
+    clock.advanceMs(16.0);
+    CHECK_NEAR(p.onFrameObserved(), 16.0, kTol);
+    CHECK(p.getSampleCount() == 1);
+    // The injected clock survives the reset.
+    CHECK(&p.frameClock() == static_cast<const fleetapex::FrameClock*>(&clock));
+}
+
+// ---------------------------------------------------------------------------
+// 17. Disabled profiling records nothing
+// ---------------------------------------------------------------------------
+void test_disabledProfiling() {
+    g_currentTest = "disabled profiling";
+    FakeClock clock;
+    fleetapex::Profiler p;
+    p.setFrameClock(&clock);
+
+    p.setProfilingEnabled(false);
+    p.onFrameObserved();
+    clock.advanceMs(16.0);
+    CHECK_NEAR(p.onFrameObserved(), 0.0, 0.0);
+    p.recordFrameInterval(16.0);
+    CHECK(p.getSampleCount() == 0);
+    CHECK(p.getSnapshot().frameHistory.empty());
+
+    // While profiling was disabled no timestamp was sampled, so re-enabling
+    // makes the next observation the new baseline rather than reporting the
+    // disabled interval as a frame interval.
+    p.setProfilingEnabled(true);
+    clock.advanceMs(16.0);
+    CHECK_NEAR(p.onFrameObserved(), 0.0, 0.0);
+    clock.advanceMs(16.0);
+    CHECK_NEAR(p.onFrameObserved(), 16.0, kTol);
+    CHECK(p.getSampleCount() == 1);
+}
+
+} // namespace
+
+int main() {
+    std::printf("FLEET APEX profiler tests\n");
+
+    test_firstTimestampIsBaseline();
+    test_twoConsecutiveObservations();
+    test_constant60Fps();
+    test_constant120Fps();
+    test_variableIntervals();
+    test_invalidAndZeroIntervals();
+    test_historyCapacity();
+    test_sampleCountAccuracy();
+    test_averageFrameInterval();
+    test_fpsCalculation();
+    test_orderedStatistics();
+    test_snapshotSynchronisation();
+    test_recomputeCadence();
+    test_duplicateRecorderPrevention();
+    test_resetClearsBaseline();
+    test_disabledProfiling();
+
+    std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
+    if (g_failures != 0) {
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+    std::printf("RESULT: PASSED\n");
+    return 0;
+}

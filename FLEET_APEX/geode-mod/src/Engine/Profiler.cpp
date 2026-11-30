@@ -6,11 +6,26 @@
 
 namespace fleetapex {
 
+namespace {
+    // Default production clock. Function-local static: thread-safe
+    // initialisation, no dynamic allocation, no static-init-order dependency.
+    const SteadyFrameClock& defaultFrameClock() {
+        static const SteadyFrameClock clock;
+        return clock;
+    }
+
+    bool isAcceptableInterval(double ms) {
+        // Non-finite is checked first: NaN compares false against both
+        // bounds below, so a plain range check would let NaN through.
+        if (!std::isfinite(ms)) return false;
+        return ms > Profiler::kMinIntervalMs && ms <= Profiler::kMaxIntervalMs;
+    }
+}
+
 Profiler::Profiler() {
+    m_frameHistory.reserve(m_historySize);
     m_snapshot.frameHistory.reserve(m_historySize);
-    m_frameStart = std::chrono::steady_clock::now();
-    m_initialized = true;
-    m_hasFirstFrame = false;
+    m_sortedScratch.reserve(m_historySize);
     m_snapshot.hasValidData = false;
     m_snapshot.frameSamples = 0;
     m_snapshot.current.cpuTimeValid = false;
@@ -20,66 +35,135 @@ Profiler::Profiler() {
     m_snapshot.current.particleCountValid = false;
     m_snapshot.current.frameTimeMs = 0.0;
     m_snapshot.current.fps = 0.0;
+    m_snapshot.current.fpsValid = false;
 }
 
-void Profiler::beginFrame() {
-    if (!m_profilingEnabled) return;
-    m_frameStart = std::chrono::steady_clock::now();
+const FrameClock& Profiler::frameClock() const {
+    return m_clock ? *m_clock : defaultFrameClock();
 }
 
-void Profiler::endFrame() {
-    if (!m_profilingEnabled) return;
-    
-    auto now = std::chrono::steady_clock::now();
-    auto duration = std::chrono::duration<double, std::milli>(now - m_frameStart).count();
-    
-    auto& frame = m_snapshot.current;
-    
-    // Frame interval is time between successive endFrame() / beginFrame() pairs
-    // It is NOT total display time or GPU work duration
-    frame.frameTimeMs = duration;
-    frame.fps = (duration > 0 && duration < 5000.0) ? (1000.0 / duration) : 0.0;
-    
-    // Only treat as valid when duration is reasonable (not zero, not extreme)
-    if (duration > 0 && duration < 5000.0) {
-        m_snapshot.hasValidData = true;
-        m_snapshot.frameSamples = m_frameHistory.size() + 1;
+// ---------------------------------------------------------------------------
+// Authoritative frame-interval path
+// ---------------------------------------------------------------------------
+
+double Profiler::onFrameObserved() {
+    if (!m_profilingEnabled) return 0.0;
+
+    const FrameClock::TimePoint now = frameClock().now();
+
+    // First observation establishes the baseline: no interval exists yet.
+    if (!m_hasLastTimestamp) {
+        m_lastTimestamp = now;
+        m_hasLastTimestamp = true;
+        return 0.0;
     }
-    
-    m_frameHistory.push_back(duration);
+
+    const double intervalMs =
+        std::chrono::duration<double, std::milli>(now - m_lastTimestamp).count();
+
+    // Always advance the baseline, even for a rejected delta. Otherwise a
+    // single backwards clock jump would corrupt every later interval by
+    // measuring from a stale timestamp.
+    m_lastTimestamp = now;
+
+    if (!isAcceptableInterval(intervalMs)) return 0.0;
+
+    commitInterval(intervalMs);
+    return intervalMs;
+}
+
+void Profiler::recordFrameInterval(double frameTimeMs) {
+    if (!m_profilingEnabled) return;
+    if (!isAcceptableInterval(frameTimeMs)) return;
+    commitInterval(frameTimeMs);
+}
+
+void Profiler::evictOldest() {
+    if (m_frameHistory.empty()) return;
+
+    const double evicted = m_frameHistory.front();
+    m_sampleSum -= evicted;
+    m_sampleSumSq -= evicted * evicted;
+    if (evicted > m_spikeThresholdMs && m_windowSpikeCount > 0) {
+        --m_windowSpikeCount;
+    }
+    // Contiguous memmove of at most m_historySize doubles: no allocation, no
+    // sorting. Chosen over a ring buffer to keep the sample store in
+    // observation order for a single-pass snapshot synchronisation.
+    m_frameHistory.erase(m_frameHistory.begin());
+}
+
+void Profiler::commitInterval(double frameTimeMs) {
+    // --- Bounded insert ---------------------------------------------------
+    m_frameHistory.push_back(frameTimeMs);
+    m_sampleSum += frameTimeMs;
+    m_sampleSumSq += frameTimeMs * frameTimeMs;
+    if (frameTimeMs > m_spikeThresholdMs) {
+        ++m_windowSpikeCount;
+    }
+
     if (m_frameHistory.size() > m_historySize) {
-        m_frameHistory.erase(m_frameHistory.begin());
+        evictOldest();
     }
-    
-    // Update rolling statistics at bounded cadence (every 30 frames) to avoid
-    // full-window sort overhead on every frame
-    m_framesSinceRecompute++;
-    if (m_framesSinceRecompute >= kRecomputeInterval || m_frameHistory.size() >= 2) {
-        m_cachedAverage = getAverageFrameTime();
-        m_cachedMedian = getMedianFrameTime();
-        m_cachedWorst = getMaxFrameTime();
-        m_cachedP99 = getP99FrameTime();
-        m_cachedVariance = getFrameTimeVariance();
-        m_framesSinceRecompute = 0;
+
+    auto& frame = m_snapshot.current;
+    frame.frameTimeMs = frameTimeMs;
+    frame.fps = 1000.0 / frameTimeMs;   // interval is validated > 0
+    frame.fpsValid = true;
+
+    m_snapshot.hasValidData = true;
+    // frameSamples is the number of retained valid samples. The sample was
+    // already committed above, so this is the window size - never size + 1.
+    m_snapshot.frameSamples = m_frameHistory.size();
+
+    // --- Exact O(1) statistics -------------------------------------------
+    const double n = static_cast<double>(m_frameHistory.size());
+    const double mean = m_sampleSum / n;
+    frame.averageFrameTimeMs = mean;
+
+    double variance = (m_sampleSumSq / n) - (mean * mean);
+    if (variance < 0.0) variance = 0.0;   // guard against float cancellation
+    frame.frameTimeVariance = variance;
+
+    // --- Bounded-cadence statistics --------------------------------------
+    // Small windows are always exact. Otherwise the window is reordered once
+    // per cadence, never on every frame. The cadence is capped by the window
+    // capacity so a full window traversal always includes a recompute - without
+    // that cap a small-capacity window could fill up entirely while reporting
+    // ordered statistics derived from only its first two samples.
+    const size_t cadence = std::min(kRecomputeInterval, m_historySize);
+    ++m_samplesSinceRecompute;
+    if (m_frameHistory.size() <= 2) {
+        recomputeOrderedStatistics();
+    } else if (m_samplesSinceRecompute >= cadence) {
+        recomputeOrderedStatistics();
+        m_samplesSinceRecompute = 0;
     }
-    
-    if (!m_frameHistory.empty()) {
-        frame.medianFrameTimeMs = m_cachedMedian;
-        frame.worstFrameTimeMs = m_cachedWorst;
-        frame.frameTimeVariance = m_cachedVariance;
-        
-        m_snapshot.frameHistory = m_frameHistory;
-        
-        if (duration > m_spikeThresholdMs) {
-            m_snapshot.recentSpikeIndex = static_cast<int>(m_frameHistory.size()) - 1;
-            m_spikeCount++;
-        }
+
+    frame.medianFrameTimeMs = m_cachedMedian;
+    frame.worstFrameTimeMs = m_cachedWorst;
+    frame.p99FrameTimeMs = m_cachedP99;
+    // Exact: maintained incrementally on insert and eviction.
+    frame.spikeCount = m_windowSpikeCount;
+
+    if (frameTimeMs > m_spikeThresholdMs) {
+        m_snapshot.recentSpikeIndex = static_cast<int>(m_frameHistory.size()) - 1;
+        m_spikeCount++;
     }
-    
+
+    // --- Snapshot synchronisation ----------------------------------------
+    // Copied on every committed sample so the published history can never
+    // disagree with the statistics computed from it. Capacity was reserved in
+    // the constructor, so this reuses storage and does not allocate.
+    m_snapshot.frameHistory = m_frameHistory;
+
     frame.objectCount = m_actualObjectCount;
+    frame.objectCountValid = m_objectCountValid;
     frame.visibleObjectCount = m_actualVisibleCount;
+    frame.visibleObjectCountValid = m_visibleCountValid;
     frame.particleCount = m_actualParticleCount;
-    
+    frame.particleCountValid = m_particleCountValid;
+
     // GPU time is not measured — explicitly false
     frame.gpuTimeMs = 0.0;
     frame.gpuTimeValid = false;
@@ -88,17 +172,79 @@ void Profiler::endFrame() {
     frame.memoryValid = false;
 }
 
+void Profiler::recomputeOrderedStatistics() {
+    const size_t count = m_frameHistory.size();
+    if (count == 0) {
+        clearOrderedStatistics();
+        return;
+    }
+
+    m_sortedScratch.assign(m_frameHistory.begin(), m_frameHistory.end());
+    std::sort(m_sortedScratch.begin(), m_sortedScratch.end());
+
+    // Median: mean of the two middle values for an even-sized window.
+    if (count % 2 == 1) {
+        m_cachedMedian = m_sortedScratch[count / 2];
+    } else {
+        m_cachedMedian = 0.5 * (m_sortedScratch[count / 2 - 1] + m_sortedScratch[count / 2]);
+    }
+
+    // P99 by nearest rank: ceil(0.99 * n) - 1, clamped into range.
+    size_t p99Idx = static_cast<size_t>(std::ceil(0.99 * static_cast<double>(count)));
+    if (p99Idx > 0) p99Idx -= 1;
+    if (p99Idx >= count) p99Idx = count - 1;
+    m_cachedP99 = m_sortedScratch[p99Idx];
+
+    m_cachedWorst = m_sortedScratch.back();
+}
+
+void Profiler::clearOrderedStatistics() {
+    m_cachedMedian = 0.0;
+    m_cachedP99 = 0.0;
+    m_cachedWorst = 0.0;
+    m_samplesSinceRecompute = 0;
+}
+
+// ---------------------------------------------------------------------------
+// CPU callback duration (never writes frame-interval history)
+// ---------------------------------------------------------------------------
+
+void Profiler::beginFrame() {
+    if (!m_profilingEnabled) return;
+    m_callbackStart = frameClock().now();
+    m_hasCallbackStart = true;
+}
+
+void Profiler::endFrame() {
+    if (!m_profilingEnabled) return;
+    if (!m_hasCallbackStart) return;
+
+    const FrameClock::TimePoint now = frameClock().now();
+    const double durationMs =
+        std::chrono::duration<double, std::milli>(now - m_callbackStart).count();
+
+    m_hasCallbackStart = false;
+
+    if (!std::isfinite(durationMs) || durationMs < 0.0) return;
+    recordCallbackDuration(durationMs);
+}
+
 void Profiler::recordCallbackDuration(double ms) {
     // This records the CPU-side time spent inside a particular instrumented
     // callback function (e.g., GameScene update). It is NOT total frame time
     // and NOT GPU execution time.
+    if (!std::isfinite(ms) || ms < 0.0) return;
     m_snapshot.current.cpuTimeMs = ms;
     m_snapshot.current.cpuTimeValid = true;
 }
 
+// ---------------------------------------------------------------------------
+// Classification
+// ---------------------------------------------------------------------------
+
 Profiler::BottleneckType Profiler::classifyBottleneck() {
     auto& current = m_snapshot.current;
-    
+
     // Only classify when genuine observations exist
     if (!m_snapshot.hasValidData || m_frameHistory.size() < 5) {
         m_snapshot.bottleneck = BottleneckType::UNKNOWN;
@@ -106,7 +252,7 @@ Profiler::BottleneckType Profiler::classifyBottleneck() {
         m_snapshot.historicalAvg = current;
         return m_snapshot.bottleneck;
     }
-    
+
     if (current.fps < 30.0) {
         double cpuRatio = 0.0;
         double gpuRatio = 0.0;
@@ -114,7 +260,7 @@ Profiler::BottleneckType Profiler::classifyBottleneck() {
             cpuRatio = current.cpuTimeMs / current.frameTimeMs;
             gpuRatio = current.gpuTimeMs / current.frameTimeMs;
         }
-        
+
         // Only label CPU-bound when we have valid CPU evidence
         if (cpuRatio > 0.7 && current.cpuTimeValid) {
             m_snapshot.bottleneck = BottleneckType::CPU_BOUND;
@@ -140,7 +286,7 @@ Profiler::BottleneckType Profiler::classifyBottleneck() {
         m_snapshot.bottleneck = BottleneckType::STABLE;
         m_snapshot.confidence = 0.7;
     }
-    
+
     m_snapshot.historicalAvg = current;
     return m_snapshot.bottleneck;
 }
@@ -156,6 +302,24 @@ std::string Profiler::getBottleneckDescription() const {
         case BottleneckType::UNKNOWN: return "Unknown / insufficient data";
         default: return "Unknown";
     }
+}
+
+// ---------------------------------------------------------------------------
+// Statistics accessors
+// ---------------------------------------------------------------------------
+
+double Profiler::getAverageFrameTime() const {
+    if (m_frameHistory.empty()) return 0.0;
+    return m_sampleSum / static_cast<double>(m_frameHistory.size());
+}
+
+double Profiler::getFrameTimeVariance() const {
+    if (m_frameHistory.empty()) return 0.0;
+    const double n = static_cast<double>(m_frameHistory.size());
+    const double mean = m_sampleSum / n;
+    double variance = (m_sampleSumSq / n) - (mean * mean);
+    if (variance < 0.0) variance = 0.0;
+    return variance;
 }
 
 double Profiler::getMinFrameTime() const {
@@ -178,34 +342,66 @@ int Profiler::countSpikes(double thresholdMs) const {
     return count;
 }
 
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
+
 void Profiler::resetFrameStatistics() {
     m_frameHistory.clear();
+    m_sortedScratch.clear();
+    m_sampleSum = 0.0;
+    m_sampleSumSq = 0.0;
+
+    m_snapshot.frameHistory.clear();
     m_snapshot.current = FrameMetrics();
-    m_snapshot.current.cpuTimeValid = false;
-    m_snapshot.current.gpuTimeValid = false;
-    m_snapshot.current.memoryValid = false;
-    m_snapshot.current.objectCountValid = false;
-    m_snapshot.current.particleCountValid = false;
     m_snapshot.frameSamples = 0;
     m_snapshot.hasValidData = false;
     m_snapshot.recentSpikeIndex = -1;
     m_snapshot.bottleneck = BottleneckType::UNKNOWN;
     m_snapshot.confidence = 0.0;
     m_snapshot.historicalAvg = FrameMetrics();
-    m_cachedAverage = 0.0;
-    m_cachedMedian = 0.0;
-    m_cachedWorst = 0.0;
-    m_cachedP99 = 0.0;
-    m_cachedVariance = 0.0;
+
+    clearOrderedStatistics();
+
     m_spikeCount = 0;
-    // Keep m_historySize and profiling settings intact
+    m_windowSpikeCount = 0;
+
+    // Drop the timestamp baseline: the next observation starts a new window and
+    // must not report the gap across the session boundary as a frame interval.
+    m_hasLastTimestamp = false;
+    m_hasCallbackStart = false;
+
+    // Keep m_historySize, m_clock and profiling settings intact.
 }
 
 void Profiler::setHistorySize(size_t size) {
+    if (size < 1) size = 1;   // a zero-capacity window is meaningless
     m_historySize = size;
-    if (m_frameHistory.size() > size) {
-        m_frameHistory.erase(m_frameHistory.begin(), m_frameHistory.begin() + (m_frameHistory.size() - size));
+
+    while (m_frameHistory.size() > m_historySize) {
+        evictOldest();
     }
+
+    // Keep published history in step with the (possibly trimmed) store.
+    m_snapshot.frameHistory = m_frameHistory;
+    m_snapshot.frameSamples = m_frameHistory.size();
+    if (m_frameHistory.empty()) {
+        m_snapshot.hasValidData = false;
+        clearOrderedStatistics();
+    } else {
+        recomputeOrderedStatistics();
+        m_samplesSinceRecompute = 0;
+    }
+}
+
+void Profiler::setSpikeThreshold(double ms) {
+    m_spikeThresholdMs = ms;
+    // Reclassify the retained window against the new threshold.
+    m_windowSpikeCount = 0;
+    for (double v : m_frameHistory) {
+        if (v > m_spikeThresholdMs) ++m_windowSpikeCount;
+    }
+    m_snapshot.current.spikeCount = m_windowSpikeCount;
 }
 
 void Profiler::reset() {
@@ -215,13 +411,18 @@ void Profiler::reset() {
     m_actualObjectCount = 0;
     m_actualVisibleCount = 0;
     m_actualParticleCount = 0;
+    m_objectCountValid = false;
+    m_visibleCountValid = false;
+    m_particleCountValid = false;
 }
 
 std::map<std::string, double> Profiler::getMetricsMap() const {
     std::map<std::string, double> metrics;
     auto& c = m_snapshot.current;
     metrics["fps"] = c.fps;
-    metrics["frame_time_ms"] = (c.cpuTimeValid ? c.cpuTimeMs : 0.0);  // CPU time is callback duration, not total frame time
+    // Frame interval and CPU callback duration are distinct measurements and
+    // must never be substituted for one another.
+    metrics["frame_time_ms"] = c.frameTimeMs;
     metrics["cpu_time_ms"] = c.cpuTimeValid ? c.cpuTimeMs : 0.0;
     metrics["gpu_time_ms"] = c.gpuTimeValid ? c.gpuTimeMs : 0.0;  // Always unavailable
     metrics["objects"] = c.objectCountValid ? static_cast<double>(c.objectCount) : 0.0;
@@ -232,66 +433,9 @@ std::map<std::string, double> Profiler::getMetricsMap() const {
     metrics["frame_time_variance"] = c.frameTimeVariance;
     metrics["worst_frame_time"] = c.worstFrameTimeMs;
     metrics["median_frame_time"] = c.medianFrameTimeMs;
+    metrics["p99_frame_time"] = c.p99FrameTimeMs;
     metrics["frame_samples"] = static_cast<double>(m_snapshot.frameSamples);
     return metrics;
 }
 
-void Profiler::recordFrameInterval(double frameTimeMs) {
-    if (!m_profilingEnabled) return;
-
-    // Reject invalid intervals
-    if (frameTimeMs <= 0.0 || frameTimeMs > 5000.0) return;
-
-    // Store interval in history
-    m_frameHistory.push_back(frameTimeMs);
-    if (m_frameHistory.size() > m_historySize) {
-        m_frameHistory.erase(m_frameHistory.begin());
-    }
-
-    auto& frame = m_snapshot.current;
-    frame.frameTimeMs = frameTimeMs;
-    frame.fps = (frameTimeMs > 0.0 && frameTimeMs < 5000.0) ? (1000.0 / frameTimeMs) : 0.0;
-
-    // First call: treat as initialization, do not mark valid data yet
-    if (m_frameHistory.size() == 1) {
-        m_hasFirstFrame = true;
-        return;
-    }
-
-    m_snapshot.hasValidData = true;
-    m_snapshot.frameSamples = m_frameHistory.size();
-
-    // Update rolling statistics from retained window
-    if (m_frameHistory.size() >= 2) {
-        auto sortedHistory = m_frameHistory;
-        std::sort(sortedHistory.begin(), sortedHistory.end());
-
-        frame.medianFrameTimeMs = sortedHistory[sortedHistory.size() / 2];
-        frame.worstFrameTimeMs = sortedHistory.back();
-
-        double sum = std::accumulate(m_frameHistory.begin(), m_frameHistory.end(), 0.0);
-        double mean = sum / m_frameHistory.size();
-        frame.averageFrameTimeMs = mean;
-
-        double variance = 0.0;
-        for (double v : m_frameHistory) {
-            variance += (v - mean) * (v - mean);
-        }
-        frame.frameTimeVariance = variance / m_frameHistory.size();
-
-        // P99: value at 99th percentile of sorted history
-        size_t p99Idx = static_cast<size_t>(sortedHistory.size() * 0.99);
-        if (p99Idx >= sortedHistory.size()) p99Idx = sortedHistory.size() - 1;
-        frame.p99FrameTimeMs = sortedHistory[p99Idx];
-
-        // Spike count: frames exceeding threshold
-        frame.spikeCount = 0;
-        for (double v : m_frameHistory) {
-            if (v > m_spikeThresholdMs) frame.spikeCount++;
-        }
-    }
-}
-
 } // namespace fleetapex
-// v0.3 profiler fix: clarifyBottleneck returns BottleneckType, resolves undefined symbol
-// Rebuild trigger

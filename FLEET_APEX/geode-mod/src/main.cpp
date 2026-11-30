@@ -99,34 +99,35 @@ $on_mod(Loaded) {
 // Frame-timing state (static, lives for mod lifetime)
 namespace {
     bool s_frameHookRegistered = false;
-    std::chrono::steady_clock::time_point s_lastFrameTime;
-    bool s_hasFirstFrame = false;
     long long s_lastLogMs = 0;
 }
 
-// Hook CCDirector::drawScene() to record per-frame callback intervals
+// Hook CCDirector::drawScene() to observe one frame per call.
+//
+// MEASUREMENT POINT: the entry of CCDirector::drawScene(), the per-frame
+// Cocos2d-x callback. The interval derived here is the elapsed time between two
+// consecutive frame observations. It is NOT the duration of this hook, and NOT
+// GPU execution time.
+//
+// The Profiler owns the only frame-interval producer (onFrameObserved): this
+// hook keeps no timestamp state of its own, so there is exactly one recorder.
 class $modify(CCDirector) {
-    // Hook drawScene() - called every frame by Cocos2d-x
-    // This is a per-frame callback; we record timestamps and compute intervals
-    // without measuring the hook's own execution duration as frame time.
     void drawScene() {
-        // Record monotonic timestamp at entry
-        auto now = std::chrono::steady_clock::now();
-
-        // If we have a previous frame, compute interval
-        if (s_hasFirstFrame) {
-            auto interval = std::chrono::duration<double, std::milli>(now - s_lastFrameTime).count();
-
-            // Record externally measured frame-callback interval via dedicated API
-            // This is NOT beginFrame()/endFrame() - it records frame interval, not callback duration
-            if (g_core && g_core->isReady() && g_core->getConfig().enableProfiling) {
-                g_core->getProfiler().recordFrameInterval(interval);
+        // Observe the frame before doing any other work, so the interval is not
+        // inflated by this hook's own bookkeeping.
+        if (g_core && g_core->isReady() && g_core->getConfig().enableProfiling) {
+            try {
+                g_core->getProfiler().onFrameObserved();
+            } catch (...) {
+                // A measurement failure must never break the game loop.
+                log::warn("FLEET APEX: frame observation failed; continuing");
             }
 
             // Rate-limited diagnostic logging (at most once per second)
-            if (g_core && g_core->getConfig().enableDebugLogging) {
-                auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-                if (nowMs - s_lastLogMs >= 1000) {
+            if (g_core->getConfig().enableDebugLogging) {
+                auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (s_lastLogMs == 0 || nowMs - s_lastLogMs >= 1000) {
                     s_lastLogMs = nowMs;
                     auto& snap = g_core->getProfiler().getSnapshot();
                     log::info("FLEET APEX: FPS={:.1f} frame={:.2f}ms samples={} valid={}",
@@ -134,10 +135,6 @@ class $modify(CCDirector) {
                 }
             }
         }
-
-        // Update timestamp for next frame
-        s_lastFrameTime = now;
-        s_hasFirstFrame = true;
 
         // Update HUD if enabled (called from drawScene to avoid scheduler issues)
         if (g_hud && g_hud->isEnabled()) {
