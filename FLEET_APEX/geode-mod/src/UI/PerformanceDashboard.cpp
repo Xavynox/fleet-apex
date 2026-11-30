@@ -391,7 +391,7 @@ void PerformanceDashboard::addControls() {
         control.menu = cocos2d::CCMenu::create();
         if (control.menu) {
             control.menu->setPosition({contentWidth() - 24.f, -(m_cursor + 9.f)});
-            control.toggler = cocos2d::CCMenuItemToggler::createWithStandardSprites(this, callback, 0.7f);
+            control.toggler = CCMenuItemToggler::createWithStandardSprites(this, callback, 0.7f);
             if (control.toggler) {
                 control.toggler->toggle(on);
                 control.menu->addChild(control.toggler);
@@ -416,10 +416,10 @@ void PerformanceDashboard::addControls() {
         control.menu = cocos2d::CCMenu::create();
         if (control.menu) {
             control.buttonSprite =
-                cocos2d::ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 0.45f);
+                ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 0.45f);
             if (control.buttonSprite) {
                 control.button =
-                    cocos2d::CCMenuItemSpriteExtra::create(control.buttonSprite, this, callback);
+                    CCMenuItemSpriteExtra::create(control.buttonSprite, this, callback);
                 if (control.button) {
                     const float halfWidth =
                         control.buttonSprite->getContentSize().width * 0.45f * 0.5f;

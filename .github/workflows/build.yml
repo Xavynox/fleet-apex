@@ -389,8 +389,8 @@ jobs:
             echo "::error::no build/CMakeCache.txt to re-run"
             exit 0
           fi
-          cmake --build build --parallel 1 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 8 | while IFS= read -r line; do
+          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
+          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
             echo "::error title=compile::$line"
           done
           tail -n 30 rebuild.log
@@ -447,8 +447,8 @@ jobs:
             echo "::error::no build/CMakeCache.txt to re-run"
             exit 0
           fi
-          cmake --build build --parallel 1 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 8 | while IFS= read -r line; do
+          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
+          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
             echo "::error title=compile::$line"
           done
           tail -n 30 rebuild.log
@@ -505,8 +505,8 @@ jobs:
             echo "::error::no build/CMakeCache.txt to re-run"
             exit 0
           fi
-          cmake --build build --parallel 1 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 8 | while IFS= read -r line; do
+          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
+          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
             echo "::error title=compile::$line"
           done
           tail -n 30 rebuild.log
@@ -563,8 +563,8 @@ jobs:
             echo "::error::no build/CMakeCache.txt to re-run"
             exit 0
           fi
-          cmake --build build --parallel 1 > rebuild.log 2>&1 || true
-          grep -E "error:" rebuild.log | head -n 8 | while IFS= read -r line; do
+          cmake --build build --parallel 1 -- -k 0 > rebuild.log 2>&1 || true
+          grep -E "error:" rebuild.log | head -n 10 | while IFS= read -r line; do
             echo "::error title=compile::$line"
           done
           tail -n 30 rebuild.log

@@ -70,9 +70,9 @@ private:
     struct Control {
         std::string id;
         cocos2d::CCMenu* menu = nullptr;
-        cocos2d::CCMenuItemToggler* toggler = nullptr;
-        cocos2d::CCMenuItemSpriteExtra* button = nullptr;
-        cocos2d::ButtonSprite* buttonSprite = nullptr;
+        CCMenuItemToggler* toggler = nullptr;
+        CCMenuItemSpriteExtra* button = nullptr;
+        ButtonSprite* buttonSprite = nullptr;
     };
 
     struct GraphNodes {
