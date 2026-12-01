@@ -314,6 +314,202 @@ class $modify(APEXPlayLayer, PlayLayer) {
 };
 
 // ---------------------------------------------------------------------------
+// Draggable APEX entry
+// ---------------------------------------------------------------------------
+namespace {
+
+/// Above CCMenu's -128: a touch that starts on the entry reaches the entry
+/// before the pause menu's own buttons, so dragging cannot also press them.
+constexpr int kApexTouchPriority = -500;
+
+/**
+ * The pause-menu APEX entry: a button that can be dragged, not only tapped.
+ *
+ * A CCMenuItemSpriteExtra cannot do this on its own. CCMenu hands an item a
+ * touch and activates it on release, with no notion of movement, so every drag
+ * would also open the dashboard - and its own touch handling is invisible from
+ * outside. This layer owns the touch instead:
+ *
+ *   - it claims a touch only when the touch begins inside the button, so the
+ *     rest of the pause menu keeps working unchanged;
+ *   - it moves only after the movement threshold, so a tap that wobbles still
+ *     opens the dashboard;
+ *   - it swallows the release after a drag, so a drag never opens the panel;
+ *   - it keeps the button inside the window and clear of the pause menu's own
+ *     control column, and stores the result as a fraction of the screen.
+ */
+class ApexEntryButton : public cocos2d::CCLayer {
+public:
+    static ApexEntryButton* create(ButtonSprite* sprite, cocos2d::CCObject* target,
+                                   cocos2d::SEL_MenuHandler handler) {
+        auto* node = new ApexEntryButton();
+        if (node && node->init(sprite, target, handler)) {
+            node->autorelease();
+            return node;
+        }
+        CC_SAFE_DELETE(node);
+        return nullptr;
+    }
+
+    bool init(ButtonSprite* sprite, cocos2d::CCObject* target,
+              cocos2d::SEL_MenuHandler handler) {
+        if (!cocos2d::CCLayer::init()) return false;
+        if (!sprite) return false;
+
+        m_sprite = sprite;
+        m_target = target;
+        m_handler = handler;
+
+        // The sprite's scaled bounding box is the button: ButtonSprite's content
+        // size already reflects the scale it was created with, so this is the
+        // true on-screen size regardless of how it scales itself.
+        const cocos2d::CCSize size = sprite->boundingBox().size;
+        setContentSize(size);
+        // Anchor (0, 0) with the node position at the button's lower-left corner.
+        // CCLayer ignores its anchor point for positioning, so an anchor-based
+        // placement would put the sprite and the hit area half a button up and
+        // to the right; anchoring at zero makes both agree whether or not the
+        // anchor is ignored, and keeps convertTouchToNodeSpace exact.
+        setAnchorPoint({0.f, 0.f});
+        sprite->setAnchorPoint({0.5f, 0.5f});
+        sprite->setPosition({size.width * 0.5f, size.height * 0.5f});
+        addChild(sprite, 0);
+        return true;
+    }
+
+    void onEnter() override {
+        cocos2d::CCLayer::onEnter();
+        // Registered directly rather than through CCLayer::setTouchEnabled so
+        // this node never also installs a standard delegate: exactly one touch
+        // listener, at a known priority.
+        if (auto* dispatcher = touchDispatcher()) {
+            dispatcher->addTargetedDelegate(this, kApexTouchPriority, true);
+        } else {
+            log::error("{} pause: no touch dispatcher; APEX entry cannot be dragged", kUiLog);
+        }
+    }
+
+    void onExit() override {
+        if (auto* dispatcher = touchDispatcher()) {
+            dispatcher->removeDelegate(this);
+        }
+        m_tracking = false;
+        m_dragging = false;
+        cocos2d::CCLayer::onExit();
+    }
+
+    bool ccTouchBegan(cocos2d::CCTouch* touch, cocos2d::CCEvent* event) override {
+        (void)event;
+        if (!touch || !isVisible() || !m_sprite) return false;
+
+        const cocos2d::CCPoint local = convertTouchToNodeSpace(touch);
+        const cocos2d::CCSize size = getContentSize();
+        if (!cocos2d::CCRect(0.f, 0.f, size.width, size.height).containsPoint(local)) {
+            return false;   // not on the button: leave the touch to the pause menu
+        }
+
+        m_tracking = true;
+        m_dragging = false;
+        m_touchStart = touch->getLocation();
+        m_centreStart = centre();
+        return true;        // claimed, so nothing underneath reacts to it either
+    }
+
+    void ccTouchMoved(cocos2d::CCTouch* touch, cocos2d::CCEvent* event) override {
+        (void)event;
+        if (!m_tracking || !touch) return;
+
+        const cocos2d::CCSize winSize = cocos2d::CCDirector::sharedDirector()->getWinSize();
+        const ui::DragUpdate update = ui::updateApexDrag(
+            {m_centreStart.x, m_centreStart.y}, {m_touchStart.x, m_touchStart.y},
+            {touch->getLocation().x, touch->getLocation().y}, m_dragging, winSize.width,
+            winSize.height, buttonSize(), ui::kApexEdgeMargin);
+
+        if (update.dragging && !m_dragging) {
+            m_dragging = true;
+            log::info("{} pause: APEX entry drag started", kUiLog);
+        }
+        if (update.dragging) {
+            setCentre({update.centre.x, update.centre.y});
+        }
+    }
+
+    void ccTouchEnded(cocos2d::CCTouch* touch, cocos2d::CCEvent* event) override {
+        (void)touch;
+        (void)event;
+        if (!m_tracking) return;
+        m_tracking = false;
+
+        if (m_dragging) {
+            // Released after moving: store the drop position and do NOT open the
+            // dashboard. The fractions keep it in place across restarts and
+            // resolutions.
+            m_dragging = false;
+            const cocos2d::CCSize winSize = cocos2d::CCDirector::sharedDirector()->getWinSize();
+            const cocos2d::CCPoint dropped = centre();
+            ui::persistApexButtonCentre({dropped.x, dropped.y}, winSize.width, winSize.height);
+            log::info("{} pause: APEX entry dropped at ({:.1f},{:.1f}) in {:.0f}x{:.0f}", kUiLog,
+                      dropped.x, dropped.y, winSize.width, winSize.height);
+            return;
+        }
+
+        if (m_target && m_handler) {
+            (m_target->*m_handler)(nullptr);
+        }
+    }
+
+    void ccTouchCancelled(cocos2d::CCTouch* touch, cocos2d::CCEvent* event) override {
+        (void)touch;
+        (void)event;
+        // The system took the touch away; like a drag, it must not activate.
+        m_tracking = false;
+        m_dragging = false;
+    }
+
+    /// Place the entry from the saved fraction of the screen, or from the
+    /// shipped top-right default on a fresh install.
+    void applyStoredPosition(float winWidth, float winHeight) {
+        const ui::Point placed = ui::loadApexButtonCentre(winWidth, winHeight, buttonSize());
+        setCentre({placed.x, placed.y});
+    }
+
+    /// Centre of the button in the parent's coordinates. The node itself is
+    /// positioned by its lower-left corner (anchor 0), so every placement rule
+    /// works on the centre and this is the only conversion.
+    cocos2d::CCPoint centre() const {
+        const cocos2d::CCSize size = getContentSize();
+        const cocos2d::CCPoint position = getPosition();
+        return {position.x + size.width * 0.5f, position.y + size.height * 0.5f};
+    }
+
+    void setCentre(const cocos2d::CCPoint& centrePoint) {
+        const cocos2d::CCSize size = getContentSize();
+        setPosition({centrePoint.x - size.width * 0.5f, centrePoint.y - size.height * 0.5f});
+    }
+
+private:
+    static cocos2d::CCTouchDispatcher* touchDispatcher() {
+        auto* director = cocos2d::CCDirector::sharedDirector();
+        return director ? director->getTouchDispatcher() : nullptr;
+    }
+
+    ui::Size buttonSize() const {
+        const cocos2d::CCSize size = getContentSize();
+        return {size.width, size.height};
+    }
+
+    ButtonSprite* m_sprite = nullptr;
+    cocos2d::CCObject* m_target = nullptr;
+    cocos2d::SEL_MenuHandler m_handler = nullptr;
+    cocos2d::CCPoint m_touchStart{};
+    cocos2d::CCPoint m_centreStart{};
+    bool m_tracking = false;
+    bool m_dragging = false;
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
 // Pause menu entry point
 // ---------------------------------------------------------------------------
 // The APEX entry is attached from PauseLayer::customSetup(), the documented
@@ -379,38 +575,36 @@ class $modify(APEXPauseLayer, PauseLayer) {
             return;
         }
 
-        auto* menu = CCMenu::create();
-        if (!menu) {
-            log::error("{} pause {}: CCMenu::create returned null", kUiLog, stage);
-            return;
-        }
-        menu->setTag(kApexMenuTag);
-
         auto* sprite = ButtonSprite::create("APEX", "bigFont.fnt", "GJ_button_01.png", 0.6f);
         if (!sprite) {
             log::error("{} pause {}: ButtonSprite::create returned null", kUiLog, stage);
             return;
         }
-        auto* button = CCMenuItemSpriteExtra::create(
-            sprite, this, menu_selector(APEXPauseLayer::onOpenApex));
-        if (!button) {
-            log::error("{} pause {}: CCMenuItemSpriteExtra::create returned null", kUiLog, stage);
+
+        // A draggable entry, not a CCMenu item: the menu would activate the item
+        // on release whatever the finger did, so a drag would also open the
+        // dashboard. The entry claims its own touch instead (see
+        // ApexEntryButton) and activates the same handler on a genuine tap.
+        auto* entry = ApexEntryButton::create(sprite, this,
+                                              menu_selector(APEXPauseLayer::onOpenApex));
+        if (!entry) {
+            log::error("{} pause {}: APEX entry could not be created", kUiLog, stage);
             return;
         }
+        entry->setTag(kApexMenuTag);
+        // Top-right on a fresh install; the player's saved position afterwards.
+        // Both are re-derived for this window size, so a different resolution or
+        // aspect ratio cannot leave the button off-screen.
+        entry->applyStoredPosition(winSize.width, winSize.height);
+        this->addChild(entry, 1000);
 
-        menu->addChild(button);
-
-        // Top-right corner: outside the pause menu's centred button grid and
-        // outside the top-centre progress bar, so it cannot be covered by the
-        // game's own interface on any aspect ratio.
-        const cocos2d::CCPoint origin(winSize.width - 52.f, winSize.height - 26.f);
-        menu->setPosition(origin);
-        this->addChild(menu, 1000);
-
-        log::info("{} pause {}: APEX entry attached at ({:.1f},{:.1f}) on layer {:.1f}x{:.1f}; button {:.1f}x{:.1f}",
-                  kUiLog, stage, origin.x, origin.y,
+        const cocos2d::CCPoint centre = entry->centre();
+        const cocos2d::CCSize buttonSize = entry->getContentSize();
+        log::info("{} pause {}: APEX entry attached at ({:.1f},{:.1f}) on layer {:.1f}x{:.1f}; "
+                  "button {:.1f}x{:.1f}, draggable",
+                  kUiLog, stage, centre.x, centre.y,
                   this->getContentSize().width, this->getContentSize().height,
-                  button->getContentSize().width, button->getContentSize().height);
+                  buttonSize.width, buttonSize.height);
     }
 
     void onOpenApex(CCObject* sender) {

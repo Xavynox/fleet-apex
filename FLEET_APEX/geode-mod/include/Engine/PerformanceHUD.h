@@ -70,6 +70,13 @@ public:
     /// Re-read preferences (visibility, anchor, refresh rate) and apply them.
     void applyPreferences();
 
+    /// Transient suppression for a modal panel (the dashboard). The saved
+    /// `fleet-apex.hud.visible` preference is NOT touched: the HUD is hidden
+    /// while a modal is open and restored from the preference when it closes.
+    /// Static, so the state survives the HUD being rebuilt or re-attached.
+    static void setModalSuppressed(bool suppressed);
+    static bool isModalSuppressed();
+
     FleetCore* core() const { return m_core; }
 
 private:
@@ -93,6 +100,9 @@ private:
 
     float m_sinceRefresh = 0.f;
     bool m_built = false;
+    /// Whether the modal suppression was already logged, so hiding once does
+    /// not repeat a line on every preference re-apply.
+    bool m_suppressionLogged = false;
 
     void buildNodes(const ui::HudModel& model);
     void layoutRows();

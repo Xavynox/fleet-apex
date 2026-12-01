@@ -1,6 +1,7 @@
 #include "PerformanceHUD.h"
 
 #include "UI/EngineView.h"
+#include "UI/UIInteraction.h"
 #include "UI/UITheme.h"
 #include "UI/UIPreferences.h"
 
@@ -15,7 +16,24 @@ PerformanceHUD* g_attached = nullptr;
 constexpr const char* kHudKey = "fleet-apex-hud";
 /// Stage 4A diagnostic prefix: one grep finds the whole UI chain in the log.
 constexpr const char* kUiLog = "[APEX-UI]";
+
+/// Modal (dashboard) suppression. A file-scope flag, not a member, so a HUD
+/// rebuilt or re-attached while the dashboard is open inherits it: the panel
+/// must never pop back into view behind an open popup.
+bool g_modalSuppressed = false;
 } // namespace
+
+void PerformanceHUD::setModalSuppressed(bool suppressed) {
+    if (g_modalSuppressed == suppressed) return;
+    g_modalSuppressed = suppressed;
+    log::info("{} hud: modal suppression {} (saved preference untouched, visible={})", kUiLog,
+              suppressed ? "on" : "off", ui::current().hudVisible);
+    if (g_attached) g_attached->applyPreferences();
+}
+
+bool PerformanceHUD::isModalSuppressed() {
+    return g_modalSuppressed;
+}
 
 PerformanceHUD* PerformanceHUD::create(FleetCore* core) {
     auto* hud = new PerformanceHUD();
@@ -200,20 +218,33 @@ void PerformanceHUD::applyPreferences() {
             break;
     }
     setPosition(origin);
-    setVisible(prefs.hudVisible);
 
-    if (prefs.hudVisible) {
+    // Visibility is a function of the saved preference AND the transient modal
+    // state. The preference itself is never overwritten by suppression, so
+    // closing the dashboard restores exactly what the player chose.
+    const bool visible = ui::hudShouldBeVisible(prefs.hudVisible, g_modalSuppressed);
+    setVisible(visible);
+
+    if (visible) {
         log::info("{} hud: visible at ({:.1f},{:.1f}) anchor={} in {:.0f}x{:.0f}", kUiLog,
                   origin.x, origin.y, ui::anchorName(prefs.hudAnchor),
                   winSize.width, winSize.height);
+        m_suppressionLogged = false;
+    } else if (g_modalSuppressed) {
+        if (!m_suppressionLogged) {
+            m_suppressionLogged = true;
+            log::info("{} hud: hidden for the open dashboard; preference stays {}", kUiLog,
+                      prefs.hudVisible ? "visible" : "hidden");
+        }
     } else {
         log::info("{} hud: hidden by saved preference fleet-apex.hud.visible=false", kUiLog);
     }
 }
 
 void PerformanceHUD::update(float dt) {
-    // Visibility is re-read every frame so the dashboard can toggle it live.
-    if (isVisible() != ui::current().hudVisible) {
+    // Visibility is re-read every frame so the dashboard can toggle it live and
+    // so suppression is released the moment the popup closes.
+    if (isVisible() != ui::hudShouldBeVisible(ui::current().hudVisible, g_modalSuppressed)) {
         applyPreferences();
     }
     if (!isVisible()) return;

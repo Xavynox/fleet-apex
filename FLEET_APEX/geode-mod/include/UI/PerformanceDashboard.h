@@ -36,6 +36,7 @@
 
 #include "FleetCore.h"
 #include "UI/Presentation.h"
+#include "UI/UIInteraction.h"
 #include "UI/UIPreferences.h"
 
 namespace fleetapex {
@@ -87,6 +88,10 @@ private:
         float height = 0.f;
     };
 
+    /// Why the node tree is being rebuilt. Only a structural or preference
+    /// change reaches rebuild(); the scroll position is preserved either way.
+    enum class RebuildReason { Initial, Model, Preference };
+
     FleetCore* m_core = nullptr;
     geode::ScrollLayer* m_scroll = nullptr;
     cocos2d::CCNode* m_content = nullptr;
@@ -97,7 +102,12 @@ private:
     /// content, so the add* helpers can lay out downwards with negative Y.
     cocos2d::CCNode* m_layout = nullptr;
 
-    std::string m_signature;
+    /// Per-component model signature. Held as separate fields so a rebuild can
+    /// say which component changed instead of just that something did.
+    ui::DashboardSignature m_signature;
+    RebuildReason m_pendingReason = RebuildReason::Initial;
+    /// Whether this panel is currently suppressing the gameplay HUD.
+    bool m_hudSuppressed = false;
     std::vector<Row> m_rows;
     std::vector<Control> m_controls;
     GraphNodes m_graph;
@@ -107,7 +117,9 @@ private:
     float m_contentHeight = 0.f;
 
     // --- build / refresh ---------------------------------------------------
-    void rebuild(const ui::DashboardModel& model);
+    void rebuild(const ui::DashboardModel& model, RebuildReason reason,
+                 const ui::DashboardSignature& previous, const std::string& changedFields);
+    ui::DashboardSignature signatureOf(const ui::DashboardModel& model) const;
     void refresh();
     void refreshRows(const ui::DashboardModel& model);
     void drawGraph(const ui::GraphModel& graph);

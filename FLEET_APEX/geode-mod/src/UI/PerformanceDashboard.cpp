@@ -27,6 +27,13 @@ constexpr float kRowLineInset = 6.f;
 constexpr float kGraphHeight = 84.f;
 constexpr float kScaleColumnWidth = 44.f;
 
+/// Requested scale of a cycle button (HUD POSITION / REFRESH RATE).
+constexpr float kCycleScale = 0.45f;
+/// Smallest scale a cycle button may be squeezed to before it is reported.
+constexpr float kMinCycleScale = 0.30f;
+/// Clear space between a control's label and its button.
+constexpr float kControlGap = 8.f;
+
 cocos2d::ccColor4F toColor4F(cocos2d::ccColor4B color) {
     return {static_cast<float>(color.r) / 255.f, static_cast<float>(color.g) / 255.f,
             static_cast<float>(color.b) / 255.f, static_cast<float>(color.a) / 255.f};
@@ -45,39 +52,15 @@ void forEachMetric(const ui::DashboardModel& model, Callback callback) {
     for (const auto& metric : model.planned.metrics) callback(metric);
 }
 
-std::string signatureOf(const ui::DashboardModel& model) {
-    std::string signature;
-    signature.reserve(4096);
-    signature += model.title;
-    signature += '|';
-    signature += model.context;
-    signature += '|';
-    signature += model.footer;
-    signature += '|';
-    signature += model.showGraph ? 'G' : 'g';
-    for (const auto& section : model.sections) {
-        signature += section.title;
-        signature += '|';
-        for (const auto& metric : section.metrics) {
-            signature += metric.label;
-            signature += ':';
-            signature += static_cast<char>('0' + (metric.noteLines.size() % 10));
-            signature += ';';
-        }
+/// Append "label:noteLineCount;" for a metric list. Note-line count is what
+/// changes the layout, so it is what the signature tracks.
+void appendMetrics(std::string& out, const std::vector<ui::Metric>& metrics) {
+    for (const auto& metric : metrics) {
+        out += metric.label;
+        out += ':';
+        out += std::to_string(metric.noteLines.size());
+        out += ';';
     }
-    signature += model.planned.title;
-    signature += '|';
-    for (const auto& metric : model.planned.metrics) {
-        signature += metric.label;
-        signature += ':';
-        signature += static_cast<char>('0' + (metric.noteLines.size() % 10));
-        signature += ';';
-    }
-    signature += '|';
-    signature += std::to_string(static_cast<int>(ui::current().hudAnchor));
-    signature += std::to_string(ui::current().refreshHz);
-    signature += ui::current().hudVisible ? 'H' : 'h';
-    return signature;
 }
 
 } // namespace
@@ -130,7 +113,8 @@ bool PerformanceDashboard::init(FleetCore* core) {
     if (!m_content) return false;
     m_content->setAnchorPoint({0.f, 0.f});
 
-    m_signature.clear();
+    m_signature = ui::DashboardSignature();
+    m_pendingReason = RebuildReason::Initial;
     refresh();
     scheduleUpdate();
 
@@ -142,12 +126,24 @@ bool PerformanceDashboard::init(FleetCore* core) {
 void PerformanceDashboard::onEnter() {
     geode::Popup::onEnter();
     g_open = this;
-    log::info("{} dashboard: opened", kUiLog);
+
+    // Suppress the gameplay HUD while this modal is up. It is a transient
+    // state: ui::current().hudVisible - what the player saved - is never
+    // modified here, so closing the panel restores it exactly.
+    m_hudSuppressed = true;
+    PerformanceHUD::setModalSuppressed(true);
+
+    log::info("{} dashboard: opened (HUD suppressed, saved preference {})", kUiLog,
+              ui::current().hudVisible ? "visible" : "hidden");
 }
 
 void PerformanceDashboard::onExit() {
     unscheduleUpdate();
     if (g_open == this) g_open = nullptr;
+    if (m_hudSuppressed) {
+        m_hudSuppressed = false;
+        PerformanceHUD::setModalSuppressed(false);
+    }
     geode::Popup::onExit();
 }
 
@@ -156,6 +152,12 @@ void PerformanceDashboard::onClose(cocos2d::CCObject* sender) {
     // panel that is no longer in the scene graph.
     log::info("{} dashboard: closed", kUiLog);
     if (g_open == this) g_open = nullptr;
+    // Release the HUD before the node leaves the scene, so the overlay is back
+    // the moment the popup closes rather than on the next update tick.
+    if (m_hudSuppressed) {
+        m_hudSuppressed = false;
+        PerformanceHUD::setModalSuppressed(false);
+    }
     geode::Popup::onClose(sender);
 }
 
@@ -189,21 +191,69 @@ void PerformanceDashboard::refresh() {
     options.showEngineStatus = ui::current().showEngineStatus;
 
     const auto model = ui::buildDashboard(view, options);
-    const std::string signature = signatureOf(model);
+    const auto signature = signatureOf(model);
     if (signature != m_signature) {
+        // Structural change. The scroll offset survives it; the diagnostic
+        // names the component so a future position reset is traceable.
+        const auto previous = m_signature;
+        const std::string changed = signature.changedFields(previous);
+        const RebuildReason reason = m_pendingReason;
+        m_pendingReason = RebuildReason::Model;
         m_signature = signature;
-        rebuild(model);
+        rebuild(model, reason, previous, changed);
         return;
     }
     refreshRows(model);
     drawGraph(model.graph);
 }
 
+ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardModel& model) const {
+    ui::DashboardSignature signature;
+    signature.title = model.title;
+    signature.context = model.context;
+    signature.footer = model.footer;
+
+    std::string structure;
+    for (const auto& section : model.sections) {
+        structure += section.title;
+        structure += '|';
+        appendMetrics(structure, section.metrics);
+    }
+    signature.structure = structure;
+
+    std::string planned = model.planned.title;
+    planned += '|';
+    appendMetrics(planned, model.planned.metrics);
+    signature.planned = planned;
+
+    signature.graph = model.showGraph ? "on" : "off";
+    signature.controls = std::to_string(static_cast<int>(ui::current().hudAnchor)) + "/" +
+                         std::to_string(ui::current().refreshHz) + "/" +
+                         (ui::current().hudVisible ? "H" : "h");
+    return signature;
+}
+
 // ---------------------------------------------------------------------------
 // Construction of the node tree
 // ---------------------------------------------------------------------------
 
-void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
+void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReason reason,
+                                   const ui::DashboardSignature& previous,
+                                   const std::string& changedFields) {
+    // ---- 1. Where is the player now? --------------------------------------
+    // Captured before any node is replaced. The content layer's y *is* the
+    // scroll position (anchor (0,0); 0 is the bottom, viewport - contentHeight
+    // the top). The previous implementation called moveToTop() here, which is
+    // exactly what threw the player back to OVERVIEW whenever the model changed
+    // structure while they were reading the lower sections.
+    const float viewportHeight = m_scroll ? m_scroll->getContentSize().height : 0.f;
+    const float previousContentHeight = m_content ? m_content->getContentSize().height : 0.f;
+    const float previousOffset =
+        (m_content && previousContentHeight > 0.f)
+            ? ui::scrollFromTopFromContentY(m_content->getPositionY(), previousContentHeight,
+                                            viewportHeight)
+            : 0.f;
+
     if (m_body) {
         // m_layout is a child of m_body and is removed with that subtree.
         m_body->removeFromParentAndCleanup(true);
@@ -268,8 +318,8 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
 
     // -----------------------------------------------------------------------
     // Stage 4A geometry, applied *before* the scroll layer touches its content
-    // layer: setContentLayerSize() and moveToTop() both call the content
-    // layer's setPosition(), and that is the call that culls.
+    // layer: setContentLayerSize() and the scroll restore below both reach the
+    // content layer's setPosition(), and that is the call that culls.
     //
     // Reference space is the content layer. Its anchor is (0, 0), so content
     // y == 0 is the bottom of the content and y == m_contentHeight its top.
@@ -309,9 +359,18 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     m_layout->setPosition({0.f, m_contentHeight});
 
     m_content->setContentSize({contentWidth(), m_contentHeight});
+
+    // ---- 2. Put the player back where they were ---------------------------
+    // moveToTop() is deliberately NOT called any more: the captured offset is
+    // clamped against the new content height (shorter content pulls it in) and
+    // converted back to a content-layer y. Only the initial build starts at the
+    // top, because its captured offset is 0.
+    float restoredOffset = previousOffset;
     if (m_scroll) {
         m_scroll->setContentLayerSize({contentWidth(), m_contentHeight});
-        m_scroll->moveToTop();
+        restoredOffset = ui::clampScrollFromTop(previousOffset, m_contentHeight, viewportHeight);
+        m_content->setPositionY(
+            ui::contentYFromScrollFromTop(restoredOffset, m_contentHeight, viewportHeight));
     }
 
     refreshRows(model);
@@ -320,9 +379,24 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     // Stage 4A diagnostics: one line per structural rebuild, never per frame.
     size_t metricCount = 0;
     forEachMetric(model, [&](const ui::Metric&) { ++metricCount; });
+    const char* reasonName = reason == RebuildReason::Preference ? "preference"
+                            : reason == RebuildReason::Initial    ? "initial"
+                                                                  : "model";
     log::info("{} dashboard: rebuilt - {} sections, {} metrics, {} rows, {} controls, graph {}",
               kUiLog, model.sections.size(), metricCount, m_rows.size(), m_controls.size(),
               model.showGraph ? "on" : "off");
+    // Rate-limited by construction: one line per structural rebuild, and a
+    // rebuild happens only when the signature actually changed (or the player
+    // moved a preference). Never per frame.
+    log::info("{} dashboard: rebuild reason={} changed [{}] scroll {:.0f} -> {:.0f} (max {:.0f}), "
+              "content h {:.0f} -> {:.0f}",
+              kUiLog, reasonName, changedFields.empty() ? "none" : changedFields.c_str(),
+              previousOffset, restoredOffset, ui::scrollRange(m_contentHeight, viewportHeight),
+              previousContentHeight, m_contentHeight);
+    if (reason != RebuildReason::Initial) {
+        log::info("{} dashboard: signature was [{}]", kUiLog, previous.summary());
+        log::info("{} dashboard: signature now [{}]", kUiLog, m_signature.summary());
+    }
     log::info("{} dashboard: layout - viewport {:.0f}x{:.0f}, content h {:.0f} at y {:.0f}, "
               "body y {:.0f} size {:.0f}x{:.0f} visible {}, layout y {:.0f}",
               kUiLog, m_scroll ? m_scroll->getContentSize().width : 0.f,
@@ -484,28 +558,48 @@ void PerformanceDashboard::addControls() {
 
     auto addCycle = [this](const char* label, const std::string& value,
                            cocos2d::SEL_MenuHandler callback) {
+        float labelWidth = 0.f;
         auto* text = ui::makeLabel(label, 0.33f);
         if (text) {
             text->setColor(ui::colorText());
             text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
             m_layout->addChild(text, 2);
+            labelWidth = text->getContentSize().width * text->getScale();
         }
 
         Control control;
         control.id = label;
         control.menu = cocos2d::CCMenu::create();
         if (control.menu) {
+            // Built at natural size and scaled here, so the width used for the
+            // layout is exactly what is drawn. The old code created the sprite
+            // at scale 0.45 and then multiplied its content size by 0.45 *again*
+            // to place it; ButtonSprite's content size already accounts for the
+            // scale it was created with, so the button was placed ~55% too far
+            // right and its label ran over the popup's right border.
             control.buttonSprite =
-                ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 0.45f);
+                ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 1.f);
             if (control.buttonSprite) {
+                const float rawWidth = control.buttonSprite->getContentSize().width;
+                const auto layout =
+                    ui::layoutCycleControl(contentWidth(), kRowLineInset, labelWidth, rawWidth,
+                                           kCycleScale, kControlGap, kMinCycleScale);
+                control.buttonSprite->setScale(layout.scale);
                 control.button =
                     CCMenuItemSpriteExtra::create(control.buttonSprite, this, callback);
                 if (control.button) {
-                    const float halfWidth =
-                        control.buttonSprite->getContentSize().width * 0.45f * 0.5f;
-                    control.menu->setPosition({contentWidth() - kRowLineInset - halfWidth,
-                                               -(m_cursor + 9.f)});
+                    control.menu->setPosition({layout.centreX, -(m_cursor + 9.f)});
                     control.menu->addChild(control.button);
+                    if (!layout.requestedScale) {
+                        log::info("{} dashboard: '{}' button scaled to {:.2f} to fit {:.0f}px "
+                                  "content (right edge {:.1f})",
+                                  kUiLog, label, layout.scale, contentWidth(), layout.rightEdge);
+                    }
+                    if (layout.overlapsLabel) {
+                        log::warn("{} dashboard: '{}' button is tight against its label at "
+                                  "{:.0f}px content width",
+                                  kUiLog, label, contentWidth());
+                    }
                 }
             }
             m_layout->addChild(control.menu, 4);
@@ -635,8 +729,10 @@ void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
         hud->applyPreferences();
     }
 
-    // Structure or control captions may have changed: force a rebuild.
-    m_signature.clear();
+    // Structure or control captions may have changed: force a rebuild. The
+    // scroll offset is preserved by rebuild(); only the reason is recorded.
+    m_pendingReason = RebuildReason::Preference;
+    m_signature = ui::DashboardSignature();
     m_sinceRefresh = 0.f;
     refresh();
 }

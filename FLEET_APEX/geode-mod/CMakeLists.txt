@@ -60,12 +60,14 @@ set(APEX_PRESENTATION_SOURCES
     src/UI/Presentation.cpp
     src/UI/UIPreferences.cpp
     src/UI/EngineView.cpp
+    src/UI/UIInteraction.cpp
 )
 
 set(APEX_PRESENTATION_HEADERS
     include/UI/Presentation.h
     include/UI/UIPreferences.h
     include/UI/EngineView.h
+    include/UI/UIInteraction.h
 )
 
 # Mod sources - includes Geode-dependent files

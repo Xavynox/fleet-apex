@@ -339,6 +339,31 @@ jobs:
             echo "Scope: presentation logic only. No Geode rendering, layout or device test."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      - name: Build and run UI interaction tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Drag threshold and clamping, APEX position persistence across window
+          # sizes, scroll-offset preservation across a dashboard rebuild, the
+          # rebuild signature diff, the six-control layout, and transient HUD
+          # suppression. No Geode, no device: pure geometry and derived values.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/UI/UIInteraction.cpp \
+            tests/ui_interaction_tests.cpp \
+            -o "${RUNNER_TEMP}/ui_interaction_tests"
+          "${RUNNER_TEMP}/ui_interaction_tests"
+          {
+            echo ""
+            echo "### UI interaction tests"
+            echo ""
+            echo "PASSED - APEX drag threshold/clamping/persistence, dashboard scroll"
+            echo "preservation and clamping, rebuild signature diff, control fit at"
+            echo "multiple widths, HUD modal suppression."
+            echo ""
+            echo "Scope: interaction geometry only. Touch delivery, ScrollLayer behaviour"
+            echo "on a device and the rendered popup are NOT covered and not claimed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
   # ---------------------------------------------------------------------------
   # Verified platform matrix. A job only reports a green build after the
   # produced .geode artifact has been confirmed to exist.

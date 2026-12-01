@@ -9,6 +9,7 @@
 #ifndef FLEET_APEX_UI_GEODE_PREFERENCES_H
 #define FLEET_APEX_UI_GEODE_PREFERENCES_H
 
+#include "UI/UIInteraction.h"
 #include "UI/UIPreferences.h"
 
 namespace fleetapex {
@@ -21,6 +22,15 @@ void loadPreferencesFromMod(bool defaultHudVisible);
 
 /// Persist preferences, then make them current. Sanitises first.
 void persistPreferences(const Preferences& prefs);
+
+/// Position of the pause-menu APEX entry for the current window. Returns the
+/// shipped top-right placement when nothing has been saved, and always a
+/// position that is inside the window and clear of the pause menu's controls.
+Point loadApexButtonCentre(float windowWidth, float windowHeight, Size button);
+
+/// Persist the APEX entry centre as a fraction of the window, so it survives a
+/// restart and follows a different resolution or aspect ratio.
+void persistApexButtonCentre(const Point& centre, float windowWidth, float windowHeight);
 
 } // namespace ui
 } // namespace fleetapex

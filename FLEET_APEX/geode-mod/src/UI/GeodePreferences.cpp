@@ -57,5 +57,16 @@ void persistPreferences(const Preferences& prefs) {
     setCurrent(clean);
 }
 
+Point loadApexButtonCentre(float windowWidth, float windowHeight, Size button) {
+    const Point centre = loadApexCentre(store(), windowWidth, windowHeight, button);
+    geode::log::info("FLEET APEX UI: APEX entry position for {:.0f}x{:.0f} -> ({:.1f},{:.1f})",
+              windowWidth, windowHeight, centre.x, centre.y);
+    return centre;
+}
+
+void persistApexButtonCentre(const Point& centre, float windowWidth, float windowHeight) {
+    saveApexCentre(store(), centre, windowWidth, windowHeight);
+}
+
 } // namespace ui
 } // namespace fleetapex
