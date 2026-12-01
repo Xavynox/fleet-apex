@@ -476,9 +476,11 @@ public:
     /// Centre of the button in the parent's coordinates. The node itself is
     /// positioned by its lower-left corner (anchor 0), so every placement rule
     /// works on the centre and this is the only conversion.
-    cocos2d::CCPoint centre() const {
+    /// Not const: cocos2d-x 2.2 declares CCNode::getPosition() as a
+    /// non-const member (`virtual const CCPoint& getPosition()`).
+    cocos2d::CCPoint centre() {
         const cocos2d::CCSize size = getContentSize();
-        const cocos2d::CCPoint position = getPosition();
+        const cocos2d::CCPoint& position = getPosition();
         return {position.x + size.width * 0.5f, position.y + size.height * 0.5f};
     }
 
