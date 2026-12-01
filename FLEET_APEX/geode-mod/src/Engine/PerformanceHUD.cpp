@@ -89,7 +89,13 @@ bool PerformanceHUD::init(FleetCore* core) {
 }
 
 void PerformanceHUD::buildNodes(const ui::HudModel& model) {
-    const float height = panelHeight();
+    // Size the panel for the rows this model actually contains. panelHeight()
+    // reads m_lines, which is still empty here (the rows are built below), so
+    // calling it at this point produced a 40px panel under a full-size row
+    // block: the background and the title collapsed to the bottom of the HUD
+    // while the rows floated outside it.
+    const float height =
+        26.f + kRowHeight * static_cast<float>(model.lines.size()) + 14.f;
 
     m_panel = cocos2d::CCLayerColor::create(ui::colorPanel(), kWidth, height);
     if (m_panel) {
