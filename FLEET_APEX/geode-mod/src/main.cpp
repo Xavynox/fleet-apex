@@ -28,11 +28,13 @@
  *      failure silently removed the entire interface. The HUD is now attached and
  *      the dashboard can now be opened for any live FleetCore: an incomplete
  *      engine shows UNAVAILABLE values, which is information, not nothing.
- *   3. The pause entry was attached only from PauseLayer::customSetup. It is now
- *      attached from PauseLayer::setupProgressBars as well, so a
- *      swizzled/short-circuited customSetup cannot remove the only way into the
- *      dashboard. (`init` is not used: Geode's bindings define it inline on
- *      Windows, and Geode refuses to hook inline functions.)
+ *   3. The pause entry is attached from PauseLayer::customSetup. A second hook on
+ *      PauseLayer::setupProgressBars was added by that revision and has been
+ *      REMOVED again: it corrupted PauseLayer::create on Android arm64 and made
+ *      every pause crash with SIGILL. See the pause menu section below for the
+ *      byte-level evidence. (PauseLayer::init is not hooked either: Geode's
+ *      bindings define it inline on Windows and Geode refuses to hook inline
+ *      functions.)
  *
  * Every stage of the chain now logs one line with the [APEX-UI] prefix. Nothing
  * is logged per frame.
@@ -314,30 +316,42 @@ class $modify(APEXPlayLayer, PlayLayer) {
 // ---------------------------------------------------------------------------
 // Pause menu entry point
 // ---------------------------------------------------------------------------
-// The APEX entry is attached from two independent hook points:
+// The APEX entry is attached from PauseLayer::customSetup(), the documented
+// post-setup hook, and from nothing else.
 //
-//   PauseLayer::setupProgressBars()   runs while the pause layer is populated.
-//   PauseLayer::customSetup()         the documented post-setup hook.
+// STAGE 4A CRASH - 2026-12-01 03:54:18, Android 13 arm64-v8a
+// ---------------------------------------------------------
+// The previous revision also hooked PauseLayer::setupProgressBars() as a second
+// entry point. That hook crashed the game every time the pause menu was created:
 //
-// One hook point is not enough in practice: another mod that hooks
-// customSetup() without calling the original suppresses every later hook on it,
-// which would take the only route into the dashboard with it. Both paths call
-// the same idempotent helper, which is guarded by a node tag, so the entry can
-// be created at most once per pause layer.
+//   SIGILL at libcocos2dcpp.so + 0x6c6bd4  =  PauseLayer::create(bool) + 0x4
+//   bytes around pc: 00 02 1F D6 | 78 76 64 5F | [74 00 00 00] | F3 53 01 A9
+//
+// `00 02 1F D6` decodes as `br x16`, the last instruction of the inline-hook
+// stub that was installed for setupProgressBars(). In that stub the 8 bytes
+// after `br x16` are its target pointer - and in the Android arm64 image those
+// 8 bytes are the first 8 bytes of PauseLayer::create: setupProgressBars() is a
+// tail-call thunk there, 8 bytes long, sitting directly in front of create().
+// Patching 16 bytes at its entry therefore overwrote create()'s prologue with
+// the stub's pointer. Every later pause called the damaged create(), executed
+// the pointer's bytes, and died on the illegal instruction at create + 0x4
+// (`74 00 00 00`), which is why the crash reported no faulty mod: the game's own
+// function had been altered.
+//
+// This is a hook-length hazard, not a Cocos2d ownership problem - it requires a
+// function shorter than the patch, which is why it appeared on arm64 only and
+// only once that second hook was added. customSetup() has a full-size body and
+// was already hooked in the revision that opened the pause menu without
+// crashing, so it is the single entry point.
 //
 // PauseLayer::init() deliberately is NOT hooked: Geode's bindings define it as an
 // inline function on Windows, and Geode refuses to hook inline functions with a
-// static_assert, which broke the Windows build. setupProgressBars() has a real
-// address on every supported platform.
+// static_assert, which broke the Windows build.
 //
-// A tag guards against duplicate menus if either hook is ever called twice.
+// A node tag guards against duplicate menus if customSetup() is ever called
+// twice for the same layer.
 class $modify(APEXPauseLayer, PauseLayer) {
     static constexpr int kApexMenuTag = 987641;
-
-    void setupProgressBars() {
-        PauseLayer::setupProgressBars();
-        ensureApexEntry("setupProgressBars");
-    }
 
     void customSetup() {
         PauseLayer::customSetup();
@@ -345,14 +359,20 @@ class $modify(APEXPauseLayer, PauseLayer) {
     }
 
     /// Create the APEX menu if this pause layer does not already have one.
-    /// Idempotent: called from both hook points.
+    /// Idempotent: the tag makes a second call a no-op.
     void ensureApexEntry(const char* stage) {
         if (this->getChildByTag(kApexMenuTag)) {
             log::info("{} pause {}: APEX entry already attached", kUiLog, stage);
             return;
         }
 
-        const auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto* director = CCDirector::sharedDirector();
+        if (!director) {
+            log::error("{} pause {}: no director; APEX entry not created", kUiLog, stage);
+            return;
+        }
+
+        const auto winSize = director->getWinSize();
         if (winSize.width <= 0.f || winSize.height <= 0.f) {
             log::error("{} pause {}: unusable win size {:.1f}x{:.1f}", kUiLog, stage,
                        winSize.width, winSize.height);
