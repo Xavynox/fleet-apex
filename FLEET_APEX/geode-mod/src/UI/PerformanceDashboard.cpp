@@ -214,7 +214,9 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
 
     m_body = cocos2d::CCNode::create();
     if (!m_body) return;
-    m_body->setAnchorPoint({0.f, 0.f});
+    // Stage 4A: the body must carry its own rectangle before the scroll layer
+    // positions its content. See the layout block at the end of rebuild().
+    m_body->setAnchorPoint({0.f, 1.f});
     m_content->addChild(m_body, 1);
 
     m_cursor = 0.f;
@@ -249,17 +251,56 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     addFooter(model.footer);
 
     m_contentHeight = m_cursor + 10.f;
+
+    // -----------------------------------------------------------------------
+    // Stage 4A: the body is sized, anchored and positioned *before* the scroll
+    // layer touches its content layer, because that is what decides whether the
+    // body is drawn at all.
+    //
+    // geode::ScrollLayer puts its children inside a GenericContentLayer, whose
+    // setPosition() (called by moveToTop() and by every scroll step) both sets
+    // the layer's Y and then culls the content layer's direct children with:
+    //
+    //     childTop    = y + (1 - anchor.y) * scaledContentSize.height
+    //     childBottom = y - anchor.y * scaledContentSize.height
+    //     visible     = childTop > 0 && childBottom < viewportHeight
+    //
+    // With a zero-sized body anchored at (0, 0) and sitting on the content top
+    // (y == viewportHeight after moveToTop()), childTop and childBottom both
+    // equal viewportHeight, so the second test is `viewportHeight <
+    // viewportHeight` and every content of the dashboard was switched off in a
+    // single call - the popup, its title and its close button stayed visible
+    // because they are not in the scroll layer. Sizing the body to the content
+    // and anchoring it at its top edge makes childBottom strictly inside the
+    // viewport, so the cull keeps it. Children are laid out downward from 0,
+    // which is why the body's origin is its top edge.
+    // -----------------------------------------------------------------------
+    m_body->setContentSize({contentWidth(), m_contentHeight});
+    m_body->setAnchorPoint({0.f, 1.f});
+    m_body->setPosition({0.f, m_contentHeight});
+
     m_content->setContentSize({contentWidth(), m_contentHeight});
     if (m_scroll) {
         m_scroll->setContentLayerSize({contentWidth(), m_contentHeight});
         m_scroll->moveToTop();
     }
-    // Children were laid out downward from 0; lift the body so the first block
-    // sits at the top of the content layer.
-    m_body->setPositionY(m_contentHeight);
 
     refreshRows(model);
     drawGraph(model.graph);
+
+    // Stage 4A diagnostics: one line per structural rebuild, never per frame.
+    size_t metricCount = 0;
+    forEachMetric(model, [&](const ui::Metric&) { ++metricCount; });
+    log::info("{} dashboard: rebuilt - {} sections, {} metrics, {} rows, {} controls, graph {}",
+              kUiLog, model.sections.size(), metricCount, m_rows.size(), m_controls.size(),
+              model.showGraph ? "on" : "off");
+    log::info("{} dashboard: layout - viewport {:.0f}x{:.0f}, content h {:.0f} at y {:.0f}, "
+              "body y {:.0f} size {:.0f}x{:.0f} visible {}",
+              kUiLog, m_scroll ? m_scroll->getContentSize().width : 0.f,
+              m_scroll ? m_scroll->getContentSize().height : 0.f,
+              m_content->getContentSize().height, m_content->getPositionY(),
+              m_body->getPositionY(), m_body->getContentSize().width,
+              m_body->getContentSize().height, m_body->isVisible() ? "yes" : "no");
 }
 
 void PerformanceDashboard::addHeader(const std::string& title) {
