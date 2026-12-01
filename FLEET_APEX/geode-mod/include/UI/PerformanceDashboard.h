@@ -90,7 +90,12 @@ private:
     FleetCore* m_core = nullptr;
     geode::ScrollLayer* m_scroll = nullptr;
     cocos2d::CCNode* m_content = nullptr;
+    /// Cull shim: the only direct child of the scroll content layer, carrying
+    /// the full content rectangle. Its origin is the bottom of the content.
     cocos2d::CCNode* m_body = nullptr;
+    /// Layout space: child of m_body whose origin sits on the top edge of the
+    /// content, so the add* helpers can lay out downwards with negative Y.
+    cocos2d::CCNode* m_layout = nullptr;
 
     std::string m_signature;
     std::vector<Row> m_rows;

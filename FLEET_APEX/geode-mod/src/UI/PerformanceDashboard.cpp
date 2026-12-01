@@ -205,19 +205,33 @@ void PerformanceDashboard::refresh() {
 
 void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     if (m_body) {
+        // m_layout is a child of m_body and is removed with that subtree.
         m_body->removeFromParentAndCleanup(true);
         m_body = nullptr;
+        m_layout = nullptr;
     }
     m_rows.clear();
     m_controls.clear();
     m_graph = GraphNodes();
 
+    // Two nodes, two jobs:
+    //  * m_body   - the cull shim, and the only direct child of the scroll
+    //               content layer; it carries the whole content rectangle.
+    //  * m_layout - the top-down layout space the dashboard children hang
+    //               from; its origin is the top edge of the content.
+    // See the geometry block at the end of rebuild() for the numbers.
     m_body = cocos2d::CCNode::create();
     if (!m_body) return;
-    // Stage 4A: the body must carry its own rectangle before the scroll layer
-    // positions its content. See the layout block at the end of rebuild().
     m_body->setAnchorPoint({0.f, 1.f});
     m_content->addChild(m_body, 1);
+
+    m_layout = cocos2d::CCNode::create();
+    if (!m_layout) return;
+    // No rectangle of its own: this node exists only to place the origin of the
+    // child coordinate space on the top edge of the body.
+    m_layout->setContentSize({0.f, 0.f});
+    m_layout->setAnchorPoint({0.f, 0.f});
+    m_body->addChild(m_layout, 1);
 
     m_cursor = 0.f;
 
@@ -226,7 +240,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     if (context) {
         context->setColor(ui::colorDim());
         context->setPosition({kRowLineInset, -(m_cursor + 8.f)});
-        m_body->addChild(context, 2);
+        m_layout->addChild(context, 2);
     }
     m_cursor += 20.f;
 
@@ -253,31 +267,46 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
     m_contentHeight = m_cursor + 10.f;
 
     // -----------------------------------------------------------------------
-    // Stage 4A: the body is sized, anchored and positioned *before* the scroll
-    // layer touches its content layer, because that is what decides whether the
-    // body is drawn at all.
+    // Stage 4A geometry, applied *before* the scroll layer touches its content
+    // layer: setContentLayerSize() and moveToTop() both call the content
+    // layer's setPosition(), and that is the call that culls.
     //
-    // geode::ScrollLayer puts its children inside a GenericContentLayer, whose
-    // setPosition() (called by moveToTop() and by every scroll step) both sets
-    // the layer's Y and then culls the content layer's direct children with:
+    // Reference space is the content layer. Its anchor is (0, 0), so content
+    // y == 0 is the bottom of the content and y == m_contentHeight its top.
     //
-    //     childTop    = y + (1 - anchor.y) * scaledContentSize.height
-    //     childBottom = y - anchor.y * scaledContentSize.height
+    // m_body is the only direct child of the content layer, so it is the node
+    // the cull sees. GenericContentLayer::Impl::setPosition() runs, for every
+    // child of the content layer:
+    //
+    //     childY      = contentLayer.y + child.position.y
+    //     childTop    = scaleY * (childY + (1 - anchor.y) * height)
+    //     childBottom = scaleY * (childY - anchor.y * height)
     //     visible     = childTop > 0 && childBottom < viewportHeight
     //
-    // With a zero-sized body anchored at (0, 0) and sitting on the content top
-    // (y == viewportHeight after moveToTop()), childTop and childBottom both
-    // equal viewportHeight, so the second test is `viewportHeight <
-    // viewportHeight` and every content of the dashboard was switched off in a
-    // single call - the popup, its title and its close button stayed visible
-    // because they are not in the scroll layer. Sizing the body to the content
-    // and anchoring it at its top edge makes childBottom strictly inside the
-    // viewport, so the cull keeps it. Children are laid out downward from 0,
-    // which is why the body's origin is its top edge.
+    // With position (0, m_contentHeight), anchor (0, 1) and size (w, height)
+    // the body's rectangle is [0, m_contentHeight], so childBottom is
+    // contentLayer.y, which lies in [viewportHeight - m_contentHeight, 0] at
+    // every scroll position and is therefore < viewportHeight, while childTop
+    // > 0. The body stays drawn at the top, the middle and the bottom of the
+    // scroll range. (A zero-sized body at the content top made childTop ==
+    // childBottom == viewportHeight, so `viewportHeight < viewportHeight`
+    // failed and the whole dashboard interior was switched off in one call.)
+    //
+    // That rectangle is only a cull shim, though. Cocos2d places a node's
+    // children relative to that node's lower-left corner, i.e.
+    // position - anchorPoint * contentSize, so the body's origin is the
+    // *bottom* of the content: children positioned downwards from 0 with
+    // negative y would land below the content area and inside no visible
+    // pixel. m_layout is the space the add* helpers lay out in - a node with
+    // no size of its own placed at body y == m_contentHeight - so its origin
+    // is the top edge of the content and a child at y = -d is drawn at
+    // m_contentHeight - d, exactly where it was meant to go.
     // -----------------------------------------------------------------------
     m_body->setContentSize({contentWidth(), m_contentHeight});
     m_body->setAnchorPoint({0.f, 1.f});
     m_body->setPosition({0.f, m_contentHeight});
+
+    m_layout->setPosition({0.f, m_contentHeight});
 
     m_content->setContentSize({contentWidth(), m_contentHeight});
     if (m_scroll) {
@@ -295,12 +324,13 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model) {
               kUiLog, model.sections.size(), metricCount, m_rows.size(), m_controls.size(),
               model.showGraph ? "on" : "off");
     log::info("{} dashboard: layout - viewport {:.0f}x{:.0f}, content h {:.0f} at y {:.0f}, "
-              "body y {:.0f} size {:.0f}x{:.0f} visible {}",
+              "body y {:.0f} size {:.0f}x{:.0f} visible {}, layout y {:.0f}",
               kUiLog, m_scroll ? m_scroll->getContentSize().width : 0.f,
               m_scroll ? m_scroll->getContentSize().height : 0.f,
               m_content->getContentSize().height, m_content->getPositionY(),
               m_body->getPositionY(), m_body->getContentSize().width,
-              m_body->getContentSize().height, m_body->isVisible() ? "yes" : "no");
+              m_body->getContentSize().height, m_body->isVisible() ? "yes" : "no",
+              m_layout ? m_layout->getPositionY() : 0.f);
 }
 
 void PerformanceDashboard::addHeader(const std::string& title) {
@@ -310,7 +340,7 @@ void PerformanceDashboard::addHeader(const std::string& title) {
     if (label) {
         label->setColor(ui::colorAccent());
         label->setPosition({kRowLineInset, -(m_cursor + 8.f)});
-        m_body->addChild(label, 2);
+        m_layout->addChild(label, 2);
     }
 
     auto* line = cocos2d::CCDrawNode::create();
@@ -318,7 +348,7 @@ void PerformanceDashboard::addHeader(const std::string& title) {
         const float y = -(m_cursor + 17.f);
         line->drawSegment({kRowLineInset, y}, {contentWidth() - kRowLineInset, y}, 0.6f,
                           toColor4F(ui::colorRowLine()));
-        m_body->addChild(line, 1);
+        m_layout->addChild(line, 1);
     }
 
     m_cursor += 22.f;
@@ -332,14 +362,14 @@ void PerformanceDashboard::addRow(const ui::Metric& metric) {
     if (row.labelNode) {
         row.labelNode->setColor(ui::colorDim());
         row.labelNode->setPosition({kRowLineInset, -(m_cursor + 8.f)});
-        m_body->addChild(row.labelNode, 2);
+        m_layout->addChild(row.labelNode, 2);
     }
 
     row.valueNode = ui::makeRightLabel(metric.value, 0.35f);
     if (row.valueNode) {
         row.valueNode->setColor(ui::stateColor(metric.state));
         row.valueNode->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 8.f)});
-        m_body->addChild(row.valueNode, 2);
+        m_layout->addChild(row.valueNode, 2);
     }
 
     for (size_t i = 0; i < metric.noteLines.size(); ++i) {
@@ -348,7 +378,7 @@ void PerformanceDashboard::addRow(const ui::Metric& metric) {
         note->setColor(ui::colorDim());
         note->setPosition({kRowLineInset + 6.f,
                            -(m_cursor + 8.f + 10.f * static_cast<float>(i + 1))});
-        m_body->addChild(note, 2);
+        m_layout->addChild(note, 2);
         row.noteNodes.push_back(note);
     }
 
@@ -377,13 +407,13 @@ void PerformanceDashboard::addGraphBlock(const ui::GraphModel& graph) {
                                       toColor4F({40, 52, 66, 170}));
         }
         m_graph.grid->setPosition({kRowLineInset, boxBottom});
-        m_body->addChild(m_graph.grid, 1);
+        m_layout->addChild(m_graph.grid, 1);
     }
 
     m_graph.data = cocos2d::CCDrawNode::create();
     if (m_graph.data) {
         m_graph.data->setPosition({kRowLineInset, boxBottom});
-        m_body->addChild(m_graph.data, 2);
+        m_layout->addChild(m_graph.data, 2);
     }
 
     const float scaleX = kRowLineInset + plotWidth + 4.f;
@@ -391,26 +421,26 @@ void PerformanceDashboard::addGraphBlock(const ui::GraphModel& graph) {
     if (m_graph.scaleTop) {
         m_graph.scaleTop->setColor(ui::colorDim());
         m_graph.scaleTop->setPosition({scaleX, boxBottom + plotHeight - 4.f});
-        m_body->addChild(m_graph.scaleTop, 2);
+        m_layout->addChild(m_graph.scaleTop, 2);
     }
     m_graph.scaleMid = ui::makeLabel("", 0.25f);
     if (m_graph.scaleMid) {
         m_graph.scaleMid->setColor(ui::colorDim());
         m_graph.scaleMid->setPosition({scaleX, boxBottom + plotHeight * 0.5f});
-        m_body->addChild(m_graph.scaleMid, 2);
+        m_layout->addChild(m_graph.scaleMid, 2);
     }
     m_graph.scaleBottom = ui::makeLabel("0 ms", 0.25f);
     if (m_graph.scaleBottom) {
         m_graph.scaleBottom->setColor(ui::colorDim());
         m_graph.scaleBottom->setPosition({scaleX, boxBottom + 4.f});
-        m_body->addChild(m_graph.scaleBottom, 2);
+        m_layout->addChild(m_graph.scaleBottom, 2);
     }
 
     m_graph.caption = ui::makeLabel("", 0.25f);
     if (m_graph.caption) {
         m_graph.caption->setColor(ui::colorDim());
         m_graph.caption->setPosition({kRowLineInset, boxBottom - 9.f});
-        m_body->addChild(m_graph.caption, 2);
+        m_layout->addChild(m_graph.caption, 2);
     }
 
     m_graph.empty = ui::makeLabel("", 0.30f);
@@ -419,7 +449,7 @@ void PerformanceDashboard::addGraphBlock(const ui::GraphModel& graph) {
         m_graph.empty->setAnchorPoint({0.5f, 0.5f});
         m_graph.empty->setPosition({kRowLineInset + plotWidth * 0.5f,
                                     boxBottom + plotHeight * 0.5f});
-        m_body->addChild(m_graph.empty, 3);
+        m_layout->addChild(m_graph.empty, 3);
     }
 
     m_cursor += 12.f + plotHeight + 22.f;
@@ -433,7 +463,7 @@ void PerformanceDashboard::addControls() {
         if (text) {
             text->setColor(ui::colorText());
             text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
-            m_body->addChild(text, 2);
+            m_layout->addChild(text, 2);
         }
 
         Control control;
@@ -446,7 +476,7 @@ void PerformanceDashboard::addControls() {
                 control.toggler->toggle(on);
                 control.menu->addChild(control.toggler);
             }
-            m_body->addChild(control.menu, 4);
+            m_layout->addChild(control.menu, 4);
         }
         m_controls.push_back(control);
         m_cursor += 20.f;
@@ -458,7 +488,7 @@ void PerformanceDashboard::addControls() {
         if (text) {
             text->setColor(ui::colorText());
             text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
-            m_body->addChild(text, 2);
+            m_layout->addChild(text, 2);
         }
 
         Control control;
@@ -478,7 +508,7 @@ void PerformanceDashboard::addControls() {
                     control.menu->addChild(control.button);
                 }
             }
-            m_body->addChild(control.menu, 4);
+            m_layout->addChild(control.menu, 4);
         }
         m_controls.push_back(control);
         m_cursor += 20.f;
@@ -504,13 +534,13 @@ void PerformanceDashboard::addFooter(const std::string& text) {
     if (label) {
         label->setColor(ui::colorDim());
         label->setPosition({kRowLineInset, -(m_cursor + 6.f)});
-        m_body->addChild(label, 2);
+        m_layout->addChild(label, 2);
     }
     auto* version = ui::makeLabel(m_core && m_core->isReady() ? m_core->getFullVersion() : "", 0.25f);
     if (version) {
         version->setColor(ui::colorDim());
         version->setPosition({kRowLineInset, -(m_cursor + 16.f)});
-        m_body->addChild(version, 2);
+        m_layout->addChild(version, 2);
     }
     m_cursor += 24.f;
 }

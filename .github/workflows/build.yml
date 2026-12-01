@@ -378,6 +378,21 @@ jobs:
             exit 1
           fi
 
+      - name: Verify .geode contains the arm64 library
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | sort | head -n 1)
+          echo "Inspecting ${geode}"
+          unzip -l "${geode}"
+          if ! unzip -l "${geode}" | grep -q 'xavynox\.fleet-apex\.android64\.so'; then
+            echo "::error::${geode} does not contain xavynox.fleet-apex.android64.so"
+            exit 1
+          fi
+          echo "verified: xavynox.fleet-apex.android64.so present in ${geode}"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
