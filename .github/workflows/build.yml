@@ -534,7 +534,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-android64
+          name: fleet-apex-v0.5-android64
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -575,7 +575,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-android32
+          name: fleet-apex-v0.5-android32
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -616,7 +616,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-win64
+          name: fleet-apex-v0.5-win64
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -657,7 +657,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-macos
+          name: fleet-apex-v0.5-macos
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -709,7 +709,7 @@ jobs:
       - name: Upload Geode mod artifact (unverified target)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.4-ios-unverified
+          name: fleet-apex-v0.5-ios-unverified
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -947,19 +947,19 @@ jobs:
 
           artifacts=""
           if [ "${ANDROID64_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.4-android64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.5-android64"$'\n'
           fi
           if [ "${ANDROID32_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.4-android32"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.5-android32"$'\n'
           fi
           if [ "${WINDOWS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.4-win64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.5-win64"$'\n'
           fi
           if [ "${MACOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.4-macos"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.5-macos"$'\n'
           fi
           if [ "${IOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.4-ios-unverified"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.5-ios-unverified"$'\n'
           fi
           if [ -z "$artifacts" ]; then
             artifacts="none"
