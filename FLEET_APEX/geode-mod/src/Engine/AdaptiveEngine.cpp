@@ -143,6 +143,7 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     result.cpuCallbackMeasured = current.cpuTimeValid;
     if (result.cpuCallbackMeasured) result.cpuCallbackMs = current.cpuTimeMs;
     result.gpuTimeAvailable = current.gpuTimeValid;  // false on every platform
+    result.callbackMeasurementCount = current.callbackMeasurements;
 
     // --- Classification -----------------------------------------------------
     const auto report = m_bottleneckClassifier->classify();
@@ -208,6 +209,14 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     m_analyzedGeneration = m_sessionGeneration;
 
     return m_analysis;
+}
+
+bool AdaptiveEngine::cpuLiberationImplemented() const {
+    return m_cpuLiberation && m_cpuLiberation->isImplemented();
+}
+
+bool AdaptiveEngine::gpuAssistImplemented() const {
+    return m_gpuAssist && m_gpuAssist->isImplemented();
 }
 
 void AdaptiveEngine::setPerformanceMode(PerformanceMode mode) {

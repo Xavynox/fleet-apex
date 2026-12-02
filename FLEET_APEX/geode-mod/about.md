@@ -1,47 +1,70 @@
-FLEET APEX — Advanced Performance Diagnostics for Geometry Dash
+FLEET APEX — Performance Diagnostics for Geometry Dash
 
-**Measure. Analyze. Adapt.**
+**Measure. Analyse. Explain.** — not modify.
 
-FLEET APEX is an experimental performance-diagnostics project for Geometry Dash. Its goal is to provide a modular foundation for understanding gameplay timing, identifying performance instability, analyzing level complexity, and guiding future performance improvements without compromising gameplay integrity.
+FLEET APEX is a diagnostics mod for Geometry Dash. It measures what the game
+actually does on your device, describes the level's structure, and reports the
+difference. It does not change how the game runs, and it never claims a change
+it did not make.
 
-## Performance Analysis
+## What it measures
 
-FLEET APEX is being developed around a profiling system, a level-analysis engine, and an adaptive diagnostic architecture. These components are intended to help identify performance concerns through collected observations rather than arbitrary scores or unsupported assumptions.
+**Frame intervals.** A hook on `CCDirector::drawScene` observes one interval per
+frame. Statistics are exact for the window of samples it retains (mean, variance,
+spikes); median, P99 and worst are computed at a bounded cadence and state
+plainly when they are behind the current window. Pausing discards the window and
+the timestamp baseline, so a pause can never appear as a multi-second frame.
 
-## Runtime Instrumentation
+**Gameplay callback duration.** The per-frame gameplay callback is bracketed to
+measure how long it spends in CPU time. That number is the duration of one
+callback. It is **not** the frame interval and **not** total CPU usage, and the
+interface never presents it as either. A measurement starts and ends at most once
+per callback.
 
-Accurate runtime instrumentation is a core development goal. Future diagnostic releases aim to measure supported gameplay update timings, investigate frame-time spikes, and distinguish available measurements from estimates or unsupported metrics.
+## What it analyses
 
-CPU-side update duration must not be confused with total frame time or verified GPU execution time. FLEET APEX should clearly communicate these differences to users.
+The level itself: object counts by type, static and dynamic objects, spatial
+distribution across the level, and a structural weight. Structural weight is a
+**dimensionless heuristic** describing level composition; it is not milliseconds,
+not GPU work, and not a measured bottleneck.
 
-## Level Analysis
+Objects are tracked by their own unique id, so a repeated notification updates an
+object instead of counting it twice. Objects added by spawners or triggers after
+the level loads are tracked, and objects the game verifiably destroys are removed.
 
-The project includes a level-analysis foundation intended to examine supported object information, object distributions, potential processing costs, and areas worth investigating. The reliability of each analysis depends on the runtime data actually available.
+## What it does not do
 
-## Adaptive Diagnostic Architecture
+- **No optimisation is applied.** CPU Liberation, GPU Assist and automatic
+  optimisation are **NOT IMPLEMENTED**. Their configuration flags can be stored,
+  but nothing acts on them. The dashboard says so.
+- **GPU time, process memory, draw calls, visible-object count and particle
+  count are unavailable.** No verified producer exists for them in this build, so
+  they are shown as `UNAVAILABLE` rather than as zero.
+- **Movement is sampled.** GD 2.2081 exposes no hookable per-object movement
+  callback, so positions are re-read in bounded slices a fraction of a second
+  apart. A one-second-old spatial bucket is not a continuous trace.
 
-FLEET APEX is designed to connect performance observations with bottleneck classification and evidence-based recommendations. Diagnostic collection must remain independent of experimental optimization features.
+## How to read a value
 
-## Safety First
+Every displayed value states which of these it is:
 
-FLEET APEX prioritizes measurement before modification. CPU Liberation, GPU Assist, and automatic optimization remain disabled by default while their implementations undergo development and verification.
+- **missing** — nothing produced it in this build;
+- **stale** — a real value from an earlier state of the window;
+- **insufficient** — a real value on too few samples for a settled figure;
+- **valid** — measured and current.
 
-The mod must never claim an optimization was applied when it merely identified a possible opportunity. Unsupported GPU measurements and unavailable runtime features must be reported honestly.
+A number is never invented to fill a gap. Zero samples is reported as a real
+count of zero, but the FPS derived from it is not reported as zero FPS.
 
-## Development Status
+## Status
 
-FLEET APEX v0.2 is an early architectural foundation. Actual gameplay hooks, fully verified runtime measurements, and the complete in-game diagnostic HUD remain development targets until they have been implemented and tested.
-
-The presence of profiling classes or successfully compiled code does not, by itself, prove that a metric is being collected correctly during gameplay.
-
-## Future Direction
-
-The project aims to progress toward reliable runtime instrumentation, a lightweight in-game performance HUD, more informative level reports, improved bottleneck analysis, and eventually carefully validated optimizations.
-
-Every future optimization should be evaluated using genuine measurements, explicit safety checks, and repeatable before-and-after tests.
+FLEET APEX v0.4 is an observation release. It is built and tested against
+Geometry Dash 2.2081 and Geode SDK 5.11.1 for Windows x64, macOS and Android
+arm64/arm32. Runtime behaviour on a specific device is exactly what the HUD is
+there to tell you; the mod does not assert it in advance.
 
 ---
 
-**FLEET APEX — Understand the bottleneck before attempting to remove it.**
+**FLEET APEX — understand the bottleneck before attempting to remove it.**
 
-Target platform: Android ARM64. Target game version: Geometry Dash 2.2081. Geode SDK target: 5.11.1.
+Target: Geometry Dash 2.2081 · Geode SDK 5.11.1 · Windows x64, macOS, Android arm64 and arm32.

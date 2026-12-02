@@ -363,7 +363,7 @@ void test_missingCpuTiming() {
     CHECK(!view.analysis->cpuCallbackMeasured);
 
     const auto hud = buildHud(view);
-    const auto* cpu = findHudLine(hud, "CPU");
+    const auto* cpu = findHudLine(hud, "CPU CALLBACK");
     REQUIRE(cpu != nullptr);
     CHECK(cpu->state == ValueState::Unavailable);
     CHECK_EQ_STR(cpu->value, "NOT INSTRUMENTED");
@@ -525,7 +525,9 @@ void test_unknownIsNotHealthy() {
     const auto* state = findHudLine(hud, "STATE");
     REQUIRE(state != nullptr);
     CHECK_EQ_STR(state->value, "UNIDENTIFIED");
-    CHECK(state->state == ValueState::Collecting || state->state == ValueState::Warning);
+    // UNIDENTIFIED is insufficient evidence, never healthy and never a problem.
+    CHECK(state->state == ValueState::Insufficient ||
+          state->state == ValueState::Collecting || state->state == ValueState::Warning);
 
     // A synthetic UNKNOWN with no valid evidence behaves the same way.
     AdaptiveEngine::AnalysisResult analysis;
@@ -741,7 +743,7 @@ void test_emptySnapshots() {
     CHECK(!hud.lines.empty());
     for (const auto& line : hud.lines) {
         CHECK(line.state == ValueState::Inactive || line.state == ValueState::Collecting ||
-              line.state == ValueState::Unavailable);
+              line.state == ValueState::Insufficient || line.state == ValueState::Unavailable);
         CHECK(line.value != "0");
     }
 
@@ -875,6 +877,34 @@ void test_pausePresentation() {
     CHECK_EQ_STR(resumedSession->value, "ACTIVE");
 }
 
+// ---------------------------------------------------------------------------
+// A real value below the classifier minimum is insufficient, not measured
+// ---------------------------------------------------------------------------
+void test_insufficientSampleBasis() {
+    g_currentTest = "insufficient sample basis";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Sparse", 61);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+    h.frames(4, 16.0);   // 3 intervals: below the classifier minimum of 5
+
+    auto view = h.view();
+    REQUIRE(view.snapshot != nullptr);
+    CHECK(view.snapshot->frameSamples < BottleneckClassifier::kMinSamples);
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* median = findDashboardMetric(dashboard, "MEDIAN FRAME TIME");
+    REQUIRE(median != nullptr);
+    CHECK(median->state == ValueState::Insufficient);
+    CHECK_EQ_STR(median->value, "16.00");   // a real value, not invented
+    CHECK(contains(joinNotes(*median), "INSUFFICIENT"));
+
+    const auto* classification = findDashboardMetric(dashboard, "CLASSIFICATION");
+    REQUIRE(classification != nullptr);
+    CHECK(classification->state != ValueState::Measured);
+}
+
 } // namespace
 
 int main() {
@@ -897,6 +927,7 @@ int main() {
     test_longRunningBounded();
     test_formattingHelpers();
     test_pausePresentation();
+    test_insufficientSampleBasis();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

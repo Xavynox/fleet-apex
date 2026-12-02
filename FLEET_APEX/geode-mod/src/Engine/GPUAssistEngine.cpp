@@ -21,8 +21,10 @@ bool GPUAssistEngine::isActive() const {
 }
 
 std::vector<GPUAssistEngine::GPUOffloadCandidate> GPUAssistEngine::analyze() {
-    // Empty analysis for diagnostic release.
-    // Will be implemented in Phase 2.
+    // NOT IMPLEMENTED: no platform / rendering-pipeline feasibility audit has
+    // been performed, so no candidate can be verified. The empty result means
+    // "no verifiable candidate", not "nothing to optimise". Use
+    // implementationStatus() / isImplemented() to report that distinction.
     return {};
 }
 
@@ -35,7 +37,8 @@ std::vector<std::string> GPUAssistEngine::getHistory() const {
 }
 
 std::string GPUAssistEngine::getStatus() const {
-    return m_isActive ? "ENABLED" : "DISABLED";
+    // Never "ENABLED": enabling records a configuration flag only.
+    return implementationStatus();
 }
 
 void GPUAssistEngine::clearHistory() {

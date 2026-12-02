@@ -1,8 +1,15 @@
 /**
- * FLEET APEX v0.2 - GPU Assist Engine Header
+ * FLEET APEX v0.4 - GPU Assist Engine Header
  *
- * For diagnostic release, this is a placeholder stub.
- * It will be replaced with actual implementation in Phase 2.
+ * STATUS: NOT IMPLEMENTED. No GPU-side optimization exists in this stage, and
+ * none can exist until a platform / rendering-pipeline feasibility audit has been
+ * done (see docs/DESIGN.md, Stage 6).
+ *
+ * The engine therefore reports its status explicitly instead of returning an
+ * empty analysis that could be mistaken for a working, "nothing to do" result:
+ * `isImplemented()` is false, `implementationStatus()` says why, and `analyze()`
+ * returns no candidates because no candidate can currently be verified - not
+ * because level content was found to be safe to offload.
  */
 
 #ifndef FLEET_APEX_GPU_ASSIST_ENGINE_H
@@ -50,6 +57,15 @@ public:
     void disable();
     bool isActive() const;
 
+    /// False: no GPU-side feature is implemented. Enabling the engine records a
+    /// configuration flag; it does not create a capability.
+    bool isImplemented() const { return false; }
+    static const char* implementationStatus() {
+        return "NOT IMPLEMENTED (no platform/API feasibility audit yet)";
+    }
+
+    /// Empty by construction: candidates are only produced by a real offload
+    /// path, which does not exist in this stage.
     std::vector<GPUOffloadCandidate> analyze();
     bool executeCandidate(GPUOffloadCandidate candidate);
     std::vector<std::string> getHistory() const;

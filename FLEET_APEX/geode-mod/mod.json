@@ -4,7 +4,7 @@
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "An experimental Geometry Dash performance-diagnostics foundation, with runtime instrumentation and HUD features under development.",
+  "description": "A Geometry Dash performance-diagnostics mod. It measures frame intervals and gameplay callback duration, analyses level structure, and explains what it can and cannot measure. CPU Liberation, GPU Assist and automatic optimisation are NOT implemented and are disabled by default.",
   "gd": {
     "android": "2.2081",
     "win": "2.2081",

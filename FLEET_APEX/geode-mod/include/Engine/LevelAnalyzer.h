@@ -178,14 +178,33 @@ private:
     /// The only place those counters are written, so they cannot drift or wrap.
     void recalcCounters();
 
-    /// Builds the spatial region grid from real object coordinates.
-    void buildRegions();
+    /// Rebuilds LevelProfile::regions/overallDensity from the maintained
+    /// bucket grid. Ordered by (gridY, gridX) so the output is deterministic.
+    void rebuildRegionsFromBuckets();
+
+    /// Maintained spatial bucket, keyed by (gridY, gridX). Updated on add, move
+    /// and remove, so the grid never needs a full object scan to stay current.
+    struct Bucket {
+        uint64_t count = 0;
+        double cost = 0.0;
+        std::map<EffectCategory, uint64_t> effects;
+    };
+
+    bool bucketKeyFor(int32_t x, int32_t y, std::pair<int32_t, int32_t>& key) const;
+    void addToBuckets(const ObjectInfo& obj);
+    void removeFromBuckets(const ObjectInfo& obj);
 
     LevelProfile m_profile;
     std::vector<ObjectInfo> m_objects;
     /// objectId -> index into m_objects, so a repeated addObject() for the same
     /// object updates it instead of counting it twice.
     std::unordered_map<int32_t, size_t> m_indexById;
+    /// Live spatial grid, maintained incrementally on add / move / remove.
+    std::map<std::pair<int32_t, int32_t>, Bucket> m_buckets;
+    /// True when the published regions no longer describe m_buckets.
+    bool m_spatialDirty = false;
+    /// True once a bucket was folded instead of created (region cap reached).
+    bool m_spatialTruncated = false;
     bool m_analyzed = false;
 
 public:
@@ -222,6 +241,17 @@ public:
 
     void updateObjectPosition(int32_t objectId, int32_t newX, int32_t newY);
     void invalidateStaticCache(int32_t objectId);
+
+    /// Remove an object whose removal was verified by the game. Returns true
+    /// only when the id was known, so a repeated removal is a no-op and the
+    /// aggregated counts can never be decremented twice.
+    bool removeObject(int32_t objectId);
+
+    /// Fold any pending add / move / remove into the published spatial grid.
+    /// Returns true when a rebuild happened, false when nothing changed.
+    /// O(regions) when it rebuilds, O(1) when it does not.
+    bool refreshSpatialDistribution();
+    bool isSpatialDistributionDirty() const { return m_spatialDirty; }
 
     const std::vector<ObjectInfo>& getObjects() const;
     std::vector<ObjectInfo> findStaticObjects() const;

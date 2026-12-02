@@ -6,6 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Project definition
 project(fleet-apex VERSION 0.4.0 LANGUAGES CXX)
 
+# Single authoritative version source: the project() version above. The engine
+# string is compiled from it (FleetCore.h uses FLEET_APEX_VERSION), so the
+# internal version cannot drift from the package metadata.
+add_compile_definitions(FLEET_APEX_VERSION="${PROJECT_VERSION}")
+
 # Default build type if not specified
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "No build type specified, defaulting to Release")

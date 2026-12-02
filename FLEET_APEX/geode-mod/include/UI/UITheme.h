@@ -37,6 +37,9 @@ inline cocos2d::ccColor3B stateColor(ValueState state) {
     switch (state) {
         case ValueState::Measured: return colorHealthy();
         case ValueState::Collecting: return colorAccent();
+        // Real value, not yet enough evidence for a settled figure: shown as an
+        // informational accent, distinct from measured/healthy.
+        case ValueState::Insufficient: return colorAccent();
         case ValueState::Stale: return colorWarning();
         case ValueState::Warning: return colorWarning();
         case ValueState::Problem: return colorProblem();

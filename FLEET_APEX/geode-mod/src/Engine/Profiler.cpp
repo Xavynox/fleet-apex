@@ -249,6 +249,7 @@ void Profiler::recordCallbackDuration(double ms) {
     if (!std::isfinite(ms) || ms < 0.0) return;
     m_snapshot.current.cpuTimeMs = ms;
     m_snapshot.current.cpuTimeValid = true;
+    ++m_snapshot.current.callbackMeasurements;
 }
 
 // ---------------------------------------------------------------------------

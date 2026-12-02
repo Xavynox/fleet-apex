@@ -60,6 +60,11 @@ enum class ValueState {
     Stale,
     /// A measurement is being collected; too few samples to report.
     Collecting,
+    /// A real value exists but rests on too few samples to report a stable
+    /// figure (for example an ordered statistic below the classifier minimum).
+    /// Distinct from Stale (it describes the current window) and from Missing
+    /// (it is a real number, just not yet a sufficient basis).
+    Insufficient,
     /// Nothing is being measured in this state (no session, or paused).
     Inactive,
     /// Real data that deserves attention but is not a failure.
@@ -161,6 +166,12 @@ struct EngineView {
     bool autoOptimizationEnabled = false;
     bool cpuLiberationEnabled = false;
     bool gpuAssistEnabled = false;
+
+    /// Implementation status reported by the engine itself. NOT config flags:
+    /// false means the subsystem has no actuation code at all, so the interface
+    /// can say NOT IMPLEMENTED from the engine instead of assuming it.
+    bool cpuLiberationImplemented = false;
+    bool gpuAssistImplemented = false;
 
     std::string version;
     std::string platform;

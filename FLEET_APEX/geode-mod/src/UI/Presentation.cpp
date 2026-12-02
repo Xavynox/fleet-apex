@@ -47,6 +47,15 @@ Metric orderedStatistic(const std::string& label, double value,
                       snap.current.orderedStatisticsSamples);
         return unavailable(label, formatMs(value), note, ValueState::Stale);
     }
+    // The value is real, but the classifier would not issue a verdict on fewer
+    // than its minimum sample basis. Report it as insufficient rather than as a
+    // settled measurement.
+    if (snap.frameSamples < BottleneckClassifier::kMinSamples) {
+        char note[128];
+        std::snprintf(note, sizeof(note), "INSUFFICIENT - %zu of %zu samples",
+                      snap.frameSamples, BottleneckClassifier::kMinSamples);
+        return unavailable(label, formatMs(value), note, ValueState::Insufficient);
+    }
     return measured(label, formatMs(value));
 }
 
@@ -60,16 +69,12 @@ bool isHealthyState(BottleneckClassifier::BottleneckState state) {
     return state == BottleneckClassifier::BottleneckState::STABLE;
 }
 
-bool isInsufficientState(BottleneckClassifier::BottleneckState state) {
-    return state == BottleneckClassifier::BottleneckState::INSUFFICIENT_DATA ||
-           state == BottleneckClassifier::BottleneckState::UNKNOWN;
-}
-
 ValueState classificationState(const EngineView& view) {
     if (!view.analysis || !view.hasAnalysis) return ValueState::Inactive;
     if (!view.analysis->classificationValid) {
-        return isInsufficientState(view.analysis->bottleneck) ? ValueState::Collecting
-                                                             : ValueState::Warning;
+        // Nothing measured can support a classification: insufficient evidence.
+        // A valid classification that needs attention is a Warning instead.
+        return ValueState::Insufficient;
     }
     if (isHealthyState(view.analysis->bottleneck)) return ValueState::Measured;
     if (view.analysis->bottleneck == BottleneckClassifier::BottleneckState::FRAME_TIME_UNSTABLE) {
@@ -237,6 +242,19 @@ void pushBottleneckSection(std::vector<Section>& sections, const EngineView& vie
                                         ValueState::Unavailable));
     }
 
+    // How many callback durations exist for this session. A real count, so
+    // "measured" can be distinguished from "nothing was ever bracketed".
+    if (view.analysis && view.hasAnalysis) {
+        b.metrics.push_back(measured("CALLBACK SAMPLES",
+                                     formatCount(view.analysis->callbackMeasurementCount),
+                                     view.analysis->callbackMeasurementCount == 0
+                                         ? "no gameplay callback measured yet"
+                                         : "one duration per instrumented callback"));
+    } else {
+        b.metrics.push_back(unavailable("CALLBACK SAMPLES", "NO ANALYSIS YET", "",
+                                        ValueState::Inactive));
+    }
+
     // GPU evidence: no validated timer exists on any supported platform.
     if (view.snapshot && view.snapshot->current.gpuTimeValid) {
         b.metrics.push_back(measured("GPU TIME", formatMs(view.snapshot->current.gpuTimeMs) + " ms"));
@@ -262,7 +280,7 @@ void pushBottleneckSection(std::vector<Section>& sections, const EngineView& vie
         b.metrics.push_back(unavailable("MEAN vs TARGET",
                                         formatMs(view.analysis->averageFrameTimeMs) + " ms",
                                         "the classifier target is not available",
-                                        ValueState::Measured));
+                                        ValueState::Insufficient));
     } else {
         b.metrics.push_back(unavailable("MEAN vs TARGET", "NOT MEASURED", "",
                                         ValueState::Collecting));
@@ -362,6 +380,7 @@ const char* valueStateName(ValueState state) {
         case ValueState::Unavailable: return "unavailable";
         case ValueState::Stale: return "stale";
         case ValueState::Collecting: return "collecting";
+        case ValueState::Insufficient: return "insufficient";
         case ValueState::Inactive: return "inactive";
         case ValueState::Warning: return "warning";
         case ValueState::Problem: return "problem";
@@ -543,11 +562,15 @@ HudModel buildHud(const EngineView& view) {
     }
     model.lines.push_back(state);
 
-    // 4. CPU evidence
+    // 4. CPU callback evidence (never total CPU usage: the number is the
+    // duration of one instrumented gameplay callback).
     if (view.analysis && view.analysis->cpuCallbackMeasured) {
-        model.lines.push_back(measured("CPU", formatMs(view.analysis->cpuCallbackMs) + " ms"));
+        model.lines.push_back(measured("CPU CALLBACK", formatMs(view.analysis->cpuCallbackMs) + " ms",
+                                      "callback duration, not frame time"));
     } else {
-        model.lines.push_back(unavailable("CPU", "NOT INSTRUMENTED"));
+        model.lines.push_back(unavailable("CPU CALLBACK", "NOT INSTRUMENTED",
+                                          "no gameplay callback is bracketed",
+                                          ValueState::Unavailable));
     }
 
     // 5. GPU evidence
@@ -714,12 +737,20 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
 
     // --- PLANNED / UNIMPLEMENTED --------------------------------------------
     model.planned.title = "OPTIMISATION (NOT IMPLEMENTED)";
+    // The status comes from the engine's own implementation report, so this
+    // cannot claim a capability that the engine does not actually have.
     model.planned.metrics.push_back(unavailable(
-        "CPU LIBERATION", "NOT IMPLEMENTED",
-        "capability is planned; no optimisation code runs", ValueState::Unavailable));
+        "CPU LIBERATION",
+        view.cpuLiberationImplemented ? "IMPLEMENTED" : "NOT IMPLEMENTED",
+        view.cpuLiberationImplemented ? "actuation code exists"
+                                     : "capability is planned; no optimisation code runs",
+        view.cpuLiberationImplemented ? ValueState::Measured : ValueState::Unavailable));
     model.planned.metrics.push_back(unavailable(
-        "GPU ASSIST", "NOT IMPLEMENTED",
-        "capability is planned; no optimisation code runs", ValueState::Unavailable));
+        "GPU ASSIST",
+        view.gpuAssistImplemented ? "IMPLEMENTED" : "NOT IMPLEMENTED",
+        view.gpuAssistImplemented ? "actuation code exists"
+                                  : "capability is planned; no optimisation code runs",
+        view.gpuAssistImplemented ? ValueState::Measured : ValueState::Unavailable));
     model.planned.metrics.push_back(unavailable(
         "ACTIVE AUTO OPTIMISATION", "NOT IMPLEMENTED",
         "the configuration flag is recorded but nothing acts on it",
@@ -730,6 +761,11 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
     model.planned.metrics.push_back(measured(
         "GPU ASSIST FLAG", view.gpuAssistEnabled ? "SET" : "CLEAR",
         "stored configuration only"));
+
+    // Never let a recommendation imply that something was applied.
+    model.planned.metrics.push_back(unavailable(
+        "APPLIED OPTIMISATIONS", "NONE",
+        "analysis may recommend; this build applies nothing", ValueState::Inactive));
 
     model.footer = "passive analysis only | values without a source are marked unavailable";
     return model;

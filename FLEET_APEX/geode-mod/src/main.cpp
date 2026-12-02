@@ -43,6 +43,7 @@
 #include <Geode/DefaultInclude.hpp>
 
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/binding/GameObject.hpp>
@@ -194,29 +195,125 @@ class $modify(APEXDirector, CCDirector) {
 };
 
 // ---------------------------------------------------------------------------
-// Level session lifecycle
+// CPU callback measurement (Stage 4B)
+// ---------------------------------------------------------------------------
+// MEASUREMENT POINT: GJBaseGameLayer::update(float), the per-frame gameplay
+// callback. PlayLayer does not declare update(float) in the GD 2.2081 bindings;
+// the gameplay update is inherited from GJBaseGameLayer, so that is the function
+// hooked here. This brackets the gameplay callback only - it is NOT the frame
+// interval (that stays CCDirector::drawScene) and NOT total frame time.
+//
+// The bracket is owned by FleetCore (beginCallbackMeasurement /
+// endCallbackMeasurement): it starts at most one measurement at a time and ends
+// exactly the one it started, so a nested entry or a duplicated end cannot
+// double-count. The local RAII guard only guarantees that a started measurement
+// is always ended, even if the game's own update throws.
+//
+// REPORTED AS: "callback duration". Never as total CPU usage.
+
+namespace {
+/// Objects whose positions are re-read per gameplay frame. A full sweep of a
+/// large level is therefore spread over several frames instead of costing a scan
+/// on every frame.
+constexpr size_t kPositionRescanSlice = 192;
+
+size_t s_rescanCursor = 0;
+uint64_t s_rescanGeneration = 0;
+}
+
+/// RAII bracket for one gameplay callback.
+struct CallbackScope {
+    bool active = false;
+    CallbackScope() {
+        if (g_core) active = g_core->beginCallbackMeasurement();
+    }
+    ~CallbackScope() {
+        if (active) g_core->endCallbackMeasurement();
+    }
+    CallbackScope(const CallbackScope&) = delete;
+    CallbackScope& operator=(const CallbackScope&) = delete;
+};
+
+// ---------------------------------------------------------------------------
+// Level session lifecycle and object lifecycle
 // ---------------------------------------------------------------------------
 // Geode 5.11.1 / GD 2.2081 hooks used here:
 //   PlayLayer::init(GJGameLevel*, bool useReplay, bool dontCreateObjects)
 //       A level session begins. The level's objects already exist when the
-//       original returns, so this is the one place they are enumerated.
+//       original returns, so this is the one place they are all enumerated.
+//   PlayLayer::addObject(GameObject*)  an object is added to the level.
+//   GJBaseGameLayer::destroyObject(GameObject*)  an object is destroyed.
+//   GJBaseGameLayer::update(float)  one gameplay frame (see above).
 //   PlayLayer::onQuit()          the session ends and returns to the menu.
 //   PlayLayer::pauseGame(bool)   gameplay pauses/resumes.
 //   PlayLayer::resume()
 //
-// OWNERSHIP: this hook retains NO Geometry Dash pointer. The object sweep happens
-// inside PlayLayer::init while `this` is guaranteed alive, and only plain values
-// (per-instance index, position, object type id) are handed to FleetCore. Nothing
-// from the game outlives the call, so the analyzer can never hold a dangling
-// object reference across a level transition.
+// OWNERSHIP: these hooks retain NO Geometry Dash pointer. The object sweep
+// happens inside PlayLayer::init while `this` is guaranteed alive, and only
+// plain values (the object's own unique id, position, object type id) are handed
+// to FleetCore. destroyObject reads the id before calling the original, so the
+// id - never the pointer - crosses into the engine, and nothing from the game
+// outlives the call. The analyzer can therefore never hold a dangling object
+// reference across a level transition.
+//
+// IDENTITY: the stable, session-scoped key is GameObject::m_uniqueID, which GD
+// assigns per object. It is used for the initial scan AND for later additions,
+// so a repeated notification for the same object updates it instead of counting
+// it twice. Objects reporting a non-positive id have no stable identity and are
+// not tracked individually; that is a stated limitation, not a measurement.
+//
+// MOVEMENT: GD 2.2081 exposes no hookable per-object movement callback
+// (GameObject::update is inline on Windows and positions are committed by
+// direct field writes). Positions are therefore re-read from the live object
+// list in bounded slices inside the gameplay callback, so a moved object's
+// spatial bucket is refreshed within a fraction of a second rather than every
+// frame. MOVEMENT IS SAMPLED, NOT CONTINUOUS - and this is deliberate, not a
+// limitation to be papered over.
 //
 // The HUD is attached as a child of this layer, so it dies with the scene. The
 // global handle is cleared by PerformanceHUD::onExit().
-//
-// SCOPE/LIMITATION: objects are enumerated once, at init. Objects created later by
-// triggers or spawners are not tracked, and no reliable object-removal callback is
-// used, so the analyzer never claims to know about removals. The analyzer reports
-// what it was actually given.
+class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
+    void update(float dt) {
+        // Constructed before the game's work, destroyed after it: the guard
+        // ends the measurement even if the callback throws.
+        CallbackScope scope;
+
+        GJBaseGameLayer::update(dt);
+
+        if (!g_core || !g_core->hasActiveSession()) return;
+
+        const uint64_t generation = g_core->getSessionGeneration();
+        if (generation != s_rescanGeneration) {
+            s_rescanGeneration = generation;
+            s_rescanCursor = 0;
+        }
+
+        if (!this->m_objects) return;
+        const unsigned int total = this->m_objects->count();
+        if (total == 0) return;
+
+        for (size_t i = 0; i < kPositionRescanSlice && s_rescanCursor < total;
+             ++i, ++s_rescanCursor) {
+            auto* object =
+                static_cast<GameObject*>(this->m_objects->objectAtIndex(s_rescanCursor));
+            if (!object || object->m_uniqueID <= 0) continue;
+            g_core->onObjectMoved(static_cast<int32_t>(object->m_uniqueID),
+                                  static_cast<int32_t>(object->m_positionX),
+                                  static_cast<int32_t>(object->m_positionY));
+        }
+        if (s_rescanCursor >= total) s_rescanCursor = 0;
+    }
+
+    void destroyObject(GameObject* object) {
+        // Read the identity while the pointer is still valid, then let the game
+        // destroy the object; only the id is handed to the engine afterwards.
+        const int32_t objectId = object ? object->m_uniqueID : -1;
+        GJBaseGameLayer::destroyObject(object);
+        if (objectId <= 0 || !g_core || !g_core->hasActiveSession()) return;
+        g_core->onObjectRemoved(objectId);
+    }
+};
+
 class $modify(APEXPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
         if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
@@ -241,12 +338,16 @@ class $modify(APEXPlayLayer, PlayLayer) {
                         auto* object =
                             static_cast<GameObject*>(this->m_objects->objectAtIndex(index));
                         if (!object) continue;
-                        // `index` identifies this instance inside this level. Using
-                        // m_objectID (the shared object TYPE) as the key would make
-                        // every object of the same type look like a duplicate.
-                        g_core->onObjectAdded(static_cast<int32_t>(index),
-                                              static_cast<int32_t>(object->getPositionX()),
-                                              static_cast<int32_t>(object->getPositionY()),
+                        // m_uniqueID identifies this instance inside this level,
+                        // for the scan and for later additions alike. Using
+                        // m_objectID (the shared object TYPE) as the key would
+                        // make every object of the same type look like a
+                        // duplicate. Ids <= 0 have no stable identity and are
+                        // skipped rather than merged into one bucket.
+                        if (object->m_uniqueID <= 0) continue;
+                        g_core->onObjectAdded(static_cast<int32_t>(object->m_uniqueID),
+                                              static_cast<int32_t>(object->m_positionX),
+                                              static_cast<int32_t>(object->m_positionY),
                                               static_cast<int32_t>(object->m_objectID));
                     }
 
@@ -271,6 +372,19 @@ class $modify(APEXPlayLayer, PlayLayer) {
         }
 
         return true;
+    }
+
+    /// A newly added object (spawned by a trigger or a spawner after the scan).
+    /// The session must be ACTIVE: objects added while the level is still loading
+    /// are part of the initial scan that follows, not of a second count.
+    void addObject(GameObject* object) {
+        PlayLayer::addObject(object);
+        if (!object || object->m_uniqueID <= 0) return;
+        if (!g_core || !g_core->hasActiveSession()) return;
+        g_core->onObjectAdded(static_cast<int32_t>(object->m_uniqueID),
+                               static_cast<int32_t>(object->m_positionX),
+                               static_cast<int32_t>(object->m_positionY),
+                               static_cast<int32_t>(object->m_objectID));
     }
 
     void onQuit() {

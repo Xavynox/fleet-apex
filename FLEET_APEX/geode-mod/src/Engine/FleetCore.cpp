@@ -67,6 +67,8 @@ void FleetCore::shutdown() {
     if (m_adaptiveEngine) m_adaptiveEngine->endSession();
     m_sessionState = SessionState::NONE;
     m_paused = false;
+    m_callbackInFlight = false;
+    m_callbackMeasurements = 0;
     m_sessionLevelName.clear();
     m_sessionLevelId = 0;
     m_profiler->reset();
@@ -154,6 +156,9 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
     m_sessionLevelName = levelName;
     m_paused = false;
     m_objectCountPublished = false;
+    // A measurement open across a level transition would describe two levels.
+    // Drop it; its end becomes a no-op.
+    m_callbackInFlight = false;
 
     // Structural analysis starts from an empty profile for the new level.
     m_analyzer->beginLevelScan(levelName, levelId);
@@ -177,6 +182,27 @@ void FleetCore::onObjectAdded(int32_t objectId, int32_t x, int32_t y, int32_t ty
     if (m_sessionState == SessionState::NONE) return;  // no session to attribute to
 
     m_analyzer->addObject(objectId, x, y, type);
+
+    // A live addition changes the level's object count. Publish the count the
+    // analyzer now holds, so the number shown is the current content rather than
+    // the value captured at load.
+    if (m_analyzer->hasProfile()) {
+        m_profiler->setObjectCount(m_analyzer->getObjectCount());
+        m_objectCountPublished = true;
+    }
+}
+
+void FleetCore::onObjectRemoved(int32_t objectId) {
+    if (m_status != InitStatus::READY) return;
+    if (!m_config.enableLevelAnalysis) return;
+    if (m_sessionState == SessionState::NONE) return;  // no session to attribute to
+
+    if (!m_analyzer->removeObject(objectId)) return;
+
+    if (m_analyzer->hasProfile()) {
+        m_profiler->setObjectCount(m_analyzer->getObjectCount());
+        m_objectCountPublished = true;
+    }
 }
 
 void FleetCore::onLevelLoadComplete() {
@@ -198,6 +224,9 @@ void FleetCore::onLevelLoadComplete() {
 void FleetCore::endSessionInternal() {
     m_sessionState = SessionState::NONE;
     m_paused = false;
+    // No callback measurement may survive the session it belongs to.
+    m_callbackInFlight = false;
+    m_callbackMeasurements = 0;
 
     // Release all session-specific structural data: no object reference and no
     // profile may outlive the level.
@@ -224,6 +253,9 @@ void FleetCore::onGameplayPaused() {
     if (m_paused) return;  // idempotent
 
     m_paused = true;
+    // A pause can be entered from inside the instrumented callback. Drop the open
+    // measurement so its end cannot commit a duration that spans the pause.
+    m_callbackInFlight = false;
     // Discard the in-flight interval and the retained window so the pause
     // duration can never be committed as a frame interval.
     m_profiler->resetFrameStatistics();
@@ -258,28 +290,63 @@ void FleetCore::onFrameObserved() {
     m_adaptiveEngine->update();
 }
 
-void FleetCore::onFrameStart() {
-    if (m_status != InitStatus::READY || !m_config.enableProfiling) return;
-    if (m_sessionState != SessionState::ACTIVE) return;
-    // Brackets an explicitly instrumented callback. Never wired around a whole
-    // frame: that would report an ~100% CPU share and be meaningless.
+// ---------------------------------------------------------------------------
+// CPU callback measurement
+// ---------------------------------------------------------------------------
+// Brackets an explicitly instrumented gameplay callback (the production hook is
+// GJBaseGameLayer::update). It is never wired around a whole frame: that would
+// report an ~100% CPU share and be meaningless.
+//
+// The pairing is owned here, not by the hook: begin gate-checks once and
+// records that a measurement is open, end closes exactly that measurement and
+// nothing else. A second begin while one is open, a duplicated end, and an end
+// without a begin therefore cannot produce a nested, double-committed or
+// never-started duration.
+
+bool FleetCore::beginCallbackMeasurement() {
+    if (m_status != InitStatus::READY) return false;
+    if (!m_config.enableProfiling) return false;
+    if (m_sessionState != SessionState::ACTIVE) return false;
+    if (m_paused) return false;
+    if (m_callbackInFlight) return false;   // never nested / never duplicated
+
+    m_callbackInFlight = true;
     m_profiler->beginFrame();
+    return true;
+}
+
+void FleetCore::endCallbackMeasurement() {
+    if (!m_callbackInFlight) return;        // unbalanced end: nothing to commit
+    m_callbackInFlight = false;
+    ++m_callbackMeasurements;
+    m_profiler->endFrame();
+}
+
+void FleetCore::onFrameStart() {
+    // Compatibility entry point: identical to beginCallbackMeasurement().
+    (void)beginCallbackMeasurement();
 }
 
 void FleetCore::onFrameEnd() {
-    if (m_status != InitStatus::READY || !m_config.enableProfiling) return;
-    if (m_sessionState != SessionState::ACTIVE) return;
-    m_profiler->endFrame();
+    endCallbackMeasurement();
 }
 
 void FleetCore::onObjectMoved(int32_t objectId, int32_t newX, int32_t newY) {
     if (m_status != InitStatus::READY) return;
     if (!m_config.enableLevelAnalysis) return;
+    if (m_sessionState == SessionState::NONE) return;
     m_analyzer->updateObjectPosition(objectId, newX, newY);
 }
 
 void FleetCore::update() {
     if (m_status != InitStatus::READY) return;
+
+    // Positions are re-read from the live level object list at a bounded rate and
+    // folded into the analyzer; rebuilding the spatial grid here (only when the
+    // positions actually changed a bucket) keeps the distribution current without
+    // a full scan per frame. O(1) when nothing moved.
+    m_analyzer->refreshSpatialDistribution();
+
     // Passive analysis only; no optimization is applied here or anywhere else.
     m_adaptiveEngine->update();
 }

@@ -105,38 +105,22 @@ std::vector<CPULiberationEngine::CPULiberationAction> CPULiberationEngine::gener
 }
 
 bool CPULiberationEngine::executeAction(CPULiberationAction action) {
-    if (!m_isActive) return false;
-    
-    // Placeholder - actual implementation would interface with game engine
-    m_optimizationHistory.push_back(action == CPULiberationAction::INCREASE_OBJECT_POOLING ? 
-                                   "INCREASE_OBJECT_POOLING" :
-                                   action == CPULiberationAction::STATIC_CACHING ? 
-                                   "STATIC_CACHING" : 
-                                   action == CPULiberationAction::REDUCE_REDUNDANT_PROCESSING ?
-                                   "REDUCE_REDUNDANT_PROCESSING" :
-                                   action == CPULiberationAction::SAFE_PREPROCESSING ?
-                                   "SAFE_PREPROCESSING" :
-                                   action == CPULiberationAction::OPTIMIZE_VISIBILITY_CHECKS ?
-                                   "OPTIMIZE_VISIBILITY_CHECKS" :
-                                   action == CPULiberationAction::OPTIMIZE_VISIBILITY_SCANS ?
-                                   "OPTIMIZE_VISIBILITY_SCANS" :
-                                   action == CPULiberationAction::OPTIMIZE_TRIGGER_PROCESSING ?
-                                   "OPTIMIZE_TRIGGER_PROCESSING" :
-                                   "UNKNOWN");
-                                   
-    return true;
+    (void)action;
+
+    // NOT IMPLEMENTED. There is no actuation path in this stage, so nothing is
+    // changed and nothing is recorded as applied. Returning true here (as the
+    // previous placeholder did) was a false success: the caller would believe an
+    // optimization had run while the game was untouched.
+    return false;
 }
 
 bool CPULiberationEngine::executeActions(const std::vector<CPULiberationAction>& actions) {
-    if (!m_isActive) return false;
-    
-    bool allSuccess = true;
-    for (const auto& action : actions) {
-        if (!executeAction(action)) {
-            allSuccess = false;
-        }
-    }
-    return allSuccess;
+    (void)actions;
+
+    // NOT IMPLEMENTED, and never partially: no action is applied, so this can
+    // only report false. `generateOptimizationActions()` still describes the
+    // opportunities; nothing acts on them.
+    return false;
 }
 
 std::vector<std::string> CPULiberationEngine::getOptimizationHistory() const {
@@ -144,7 +128,9 @@ std::vector<std::string> CPULiberationEngine::getOptimizationHistory() const {
 }
 
 std::string CPULiberationEngine::getStatus() const {
-    return m_isActive ? "ENABLED" : "DISABLED";
+    // Analysis can be enabled; actuation cannot exist yet, so the status never
+    // reports "ENABLED", which would imply a working optimiser.
+    return "NOT IMPLEMENTED (analysis only)";
 }
 
 } // namespace fleetapex

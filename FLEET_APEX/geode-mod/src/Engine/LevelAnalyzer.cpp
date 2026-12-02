@@ -7,16 +7,21 @@
 namespace fleetapex {
 
 namespace {
-    /// Per-bucket accumulator used while building the region grid. Kept local so
-    /// no partial region data can leak into the published profile.
-    struct RegionAccumulator {
-        uint64_t count = 0;
-        double cost = 0.0;
-        std::map<LevelAnalyzer::EffectCategory, uint64_t> effects;
-    };
 
     bool isUsableCoordinate(int32_t v) {
         return v > -LevelAnalyzer::kMaxCoordinate && v < LevelAnalyzer::kMaxCoordinate;
+    }
+
+    /// Decrements a histogram entry and drops the key at zero, so an aggregate
+    /// can never be reported as a negative or as an exhausted category.
+    template <typename Key>
+    void decrementHistogram(std::map<Key, uint64_t>& histogram, const Key& key) {
+        const auto it = histogram.find(key);
+        if (it == histogram.end()) return;
+        if (it->second > 0) {
+            --it->second;
+            if (it->second == 0) histogram.erase(it);
+        }
     }
 }
 
@@ -96,6 +101,137 @@ double LevelAnalyzer::estimateObjectCost(const ObjectInfo& obj) {
     return baseCost;
 }
 
+// ---------------------------------------------------------------------------
+// Spatial bucket maintenance (add / move / remove, never a full rescan)
+// ---------------------------------------------------------------------------
+
+bool LevelAnalyzer::bucketKeyFor(int32_t x, int32_t y,
+                                std::pair<int32_t, int32_t>& key) const {
+    if (!isUsableCoordinate(x) || !isUsableCoordinate(y)) {
+        return false;   // invalid coordinate: not part of spatial aggregation
+    }
+    key = std::make_pair(y / kRegionSize, x / kRegionSize);
+    return true;
+}
+
+void LevelAnalyzer::addToBuckets(const ObjectInfo& obj) {
+    std::pair<int32_t, int32_t> key;
+    if (!bucketKeyFor(obj.x, obj.y, key)) return;
+
+    auto it = m_buckets.find(key);
+    if (it == m_buckets.end()) {
+        if (m_buckets.size() >= kMaxRegions) {
+            // Hard cap reached: fold nothing and say so. The profile must never
+            // claim a complete grid it does not hold.
+            m_spatialTruncated = true;
+            return;
+        }
+        it = m_buckets.emplace(key, Bucket()).first;
+    }
+
+    ++it->second.count;
+    it->second.cost += obj.estimatedCost;
+    ++it->second.effects[obj.effectCat];
+    m_spatialDirty = true;
+}
+
+void LevelAnalyzer::removeFromBuckets(const ObjectInfo& obj) {
+    std::pair<int32_t, int32_t> key;
+    if (!bucketKeyFor(obj.x, obj.y, key)) return;
+
+    auto it = m_buckets.find(key);
+    if (it == m_buckets.end()) return;
+
+    if (it->second.count > 0) --it->second.count;
+    it->second.cost -= obj.estimatedCost;
+    if (it->second.cost < 0.0) it->second.cost = 0.0;   // float cancellation guard
+    decrementHistogram(it->second.effects, obj.effectCat);
+
+    if (it->second.count == 0) m_buckets.erase(it);
+    m_spatialDirty = true;
+}
+
+void LevelAnalyzer::rebuildRegionsFromBuckets() {
+    m_profile.regions.clear();
+    m_profile.highCostRegions.clear();
+    m_profile.particleHeavyRegions.clear();
+    m_profile.glowHeavyRegions.clear();
+    m_profile.overallDensity = 0.0;
+    m_profile.regionsTruncated = m_spatialTruncated;
+
+    m_profile.regions.reserve(m_buckets.size());
+    uint64_t bucketedObjects = 0;
+
+    // std::map iterates keys in order, so the region list is deterministic.
+    for (const auto& entry : m_buckets) {
+        const int32_t gridY = entry.first.first;
+        const int32_t gridX = entry.first.second;
+        const Bucket& bucket = entry.second;
+        if (bucket.count == 0) continue;
+
+        RegionInfo region;
+        region.x = gridX * kRegionSize;
+        region.y = gridY * kRegionSize;
+        region.width = kRegionSize;
+        region.height = kRegionSize;
+        region.objectCount = bucket.count;
+        region.avgCost = bucket.cost / static_cast<double>(bucket.count);
+
+        // Deterministic dominant effect: the lowest-valued category wins ties.
+        uint64_t bestCount = 0;
+        for (const auto& effect : bucket.effects) {
+            if (effect.second > bestCount) {
+                bestCount = effect.second;
+                region.dominantEffect = effect.first;
+            }
+        }
+
+        const auto findCount = [&bucket](EffectCategory cat) -> uint64_t {
+            const auto it = bucket.effects.find(cat);
+            return it == bucket.effects.end() ? 0 : it->second;
+        };
+        // Documented threshold: a region is "heavy" in an effect when at least a
+        // quarter of its objects carry that effect.
+        region.particleHeavy =
+            findCount(EffectCategory::PARTICLES) * 4 >= bucket.count && bucket.count > 0;
+        region.glowHeavy =
+            findCount(EffectCategory::GLOW) * 4 >= bucket.count && bucket.count > 0;
+        region.shaderHeavy = region.particleHeavy || region.glowHeavy;
+
+        if (region.avgCost > kHighCostRegionThreshold) {
+            m_profile.highCostRegions.push_back(region);
+        }
+        if (region.particleHeavy) m_profile.particleHeavyRegions.push_back(region);
+        if (region.glowHeavy) m_profile.glowHeavyRegions.push_back(region);
+
+        bucketedObjects += bucket.count;
+        m_profile.regions.push_back(region);
+    }
+
+    if (!m_profile.regions.empty()) {
+        // Mean objects per occupied bucket (objects/region), not a time value.
+        m_profile.overallDensity =
+            static_cast<double>(bucketedObjects) / static_cast<double>(m_profile.regions.size());
+    }
+
+    // Sum of the per-object structural weights. Explicitly not a duration.
+    double totalCost = 0.0;
+    for (const auto& obj : m_objects) totalCost += obj.estimatedCost;
+    m_profile.estimatedTotalCost = totalCost;
+
+    m_spatialDirty = false;
+}
+
+bool LevelAnalyzer::refreshSpatialDistribution() {
+    if (!m_spatialDirty) return false;
+    rebuildRegionsFromBuckets();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Session lifecycle
+// ---------------------------------------------------------------------------
+
 void LevelAnalyzer::beginLevelScan(const std::string& levelName, int32_t levelId) {
     const uint64_t generation = m_profile.generation + 1;
     m_profile = LevelProfile();
@@ -104,6 +240,9 @@ void LevelAnalyzer::beginLevelScan(const std::string& levelName, int32_t levelId
     m_profile.levelId = levelId;
     m_objects.clear();
     m_indexById.clear();
+    m_buckets.clear();
+    m_spatialDirty = false;
+    m_spatialTruncated = false;
     m_analyzed = false;
 }
 
@@ -115,15 +254,18 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         // mutable properties, never the aggregates. This is the guard that keeps
         // a duplicated object event from inflating totalObjectCount.
         ObjectInfo& obj = m_objects[existing->second];
+        removeFromBuckets(obj);
         obj.x = x;
         obj.y = y;
         obj.rotation = rotation;
         obj.scale = scale;
         if (!metaData.empty()) obj.metaData = metaData;
         obj.type = classifyObjectType(objectType);
+        // metaData must be assigned before effect analysis, which inspects it.
         obj.effectCat = analyzeEffects(obj);
         obj.estimatedCost = estimateObjectCost(obj);
-        if (obj.isStatic) obj.isStatic = isObjectStatic(obj);
+        obj.isStatic = isObjectStatic(obj);
+        addToBuckets(obj);
         return false;
     }
 
@@ -141,11 +283,13 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
     obj.estimatedCost = estimateObjectCost(obj);
 
     m_indexById.emplace(objectId, m_objects.size());
-    m_objects.push_back(std::move(obj));
+    m_objects.push_back(obj);
 
     m_profile.totalObjectCount = m_objects.size();
     m_profile.objectDistribution[obj.type]++;
     m_profile.effectDistribution[obj.effectCat]++;
+
+    addToBuckets(m_objects.back());
     return true;
 }
 
@@ -165,12 +309,45 @@ void LevelAnalyzer::addParticleSystem(int32_t objectId, int32_t x, int32_t y) {
     obj.estimatedCost = estimateObjectCost(obj);
 
     m_indexById.emplace(objectId, m_objects.size());
-    m_objects.push_back(std::move(obj));
+    m_objects.push_back(obj);
 
     m_profile.totalObjectCount = m_objects.size();
     m_profile.objectDistribution[ObjectType::OTHER]++;
     m_profile.effectDistribution[EffectCategory::PARTICLES]++;
     m_profile.hasParticleSystems = true;
+
+    addToBuckets(m_objects.back());
+}
+
+bool LevelAnalyzer::removeObject(int32_t objectId) {
+    const auto it = m_indexById.find(objectId);
+    if (it == m_indexById.end()) return false;   // unknown or already removed
+
+    const size_t index = it->second;
+    const ObjectInfo removed = m_objects[index];
+    removeFromBuckets(removed);
+
+    // Aggregates are decremented with guards, so no histogram can underflow.
+    decrementHistogram(m_profile.objectDistribution, removed.type);
+    decrementHistogram(m_profile.effectDistribution, removed.effectCat);
+
+    const size_t last = m_objects.size() - 1;
+    if (index != last) {
+        m_objects[index] = std::move(m_objects[last]);
+        m_indexById[m_objects[index].objectId] = index;
+    }
+    m_objects.pop_back();
+    m_indexById.erase(objectId);
+
+    m_profile.totalObjectCount = m_objects.size();
+    recalcCounters();
+
+    // No removed object may remain listed as static content.
+    auto& staticIds = m_profile.staticObjectIds;
+    staticIds.erase(std::remove(staticIds.begin(), staticIds.end(), objectId), staticIds.end());
+
+    m_spatialDirty = true;
+    return true;
 }
 
 void LevelAnalyzer::markAsStatic(int32_t objectId) {
@@ -217,9 +394,6 @@ void LevelAnalyzer::endLevelScan() {
     recalcCounters();
 
     m_profile.optimizationCandidates.clear();
-    m_profile.highCostRegions.clear();
-    m_profile.particleHeavyRegions.clear();
-    m_profile.glowHeavyRegions.clear();
     m_profile.staticObjectIds.clear();
 
     for (const auto& obj : m_objects) {
@@ -245,12 +419,9 @@ void LevelAnalyzer::endLevelScan() {
     if (particleCount > 50) m_profile.optimizationCandidates.push_back("particles");
     if (m_profile.totalObjectCount > 1000) m_profile.optimizationCandidates.push_back("batching");
 
-    buildRegions();
-
-    // Sum of the per-object structural weights. Explicitly not a duration.
-    double totalCost = 0.0;
-    for (const auto& obj : m_objects) totalCost += obj.estimatedCost;
-    m_profile.estimatedTotalCost = totalCost;
+    // Fold every add recorded during the scan into the published grid.
+    m_spatialDirty = true;
+    rebuildRegionsFromBuckets();
 
     if (m_profile.particleHeavyRegions.size() > 3) {
         m_profile.primaryBottleneck = "particle_rendering";
@@ -266,96 +437,29 @@ void LevelAnalyzer::endLevelScan() {
     m_analyzed = true;
 }
 
-void LevelAnalyzer::buildRegions() {
-    m_profile.regions.clear();
-    m_profile.regionsTruncated = false;
-    m_profile.overallDensity = 0.0;
-
-    std::map<std::pair<int32_t, int32_t>, RegionAccumulator> buckets;
-
-    for (const auto& obj : m_objects) {
-        if (!isUsableCoordinate(obj.x) || !isUsableCoordinate(obj.y)) {
-            continue;  // invalid coordinate: excluded from spatial aggregation
-        }
-
-        const int32_t gridX = obj.x / kRegionSize;
-        const int32_t gridY = obj.y / kRegionSize;
-        const std::pair<int32_t, int32_t> key(gridY, gridX);
-
-        auto it = buckets.find(key);
-        if (it == buckets.end()) {
-            if (buckets.size() >= kMaxRegions) {
-                m_profile.regionsTruncated = true;
-                continue;
-            }
-            it = buckets.emplace(key, RegionAccumulator()).first;
-        }
-
-        it->second.count += 1;
-        it->second.cost += obj.estimatedCost;
-        it->second.effects[obj.effectCat] += 1;
-    }
-
-    m_profile.regions.reserve(buckets.size());
-    uint64_t bucketedObjects = 0;
-
-    for (const auto& entry : buckets) {
-        const int32_t gridY = entry.first.first;
-        const int32_t gridX = entry.first.second;
-        const RegionAccumulator& acc = entry.second;
-
-        RegionInfo region;
-        region.x = gridX * kRegionSize;
-        region.y = gridY * kRegionSize;
-        region.width = kRegionSize;
-        region.height = kRegionSize;
-        region.objectCount = acc.count;
-        region.avgCost = acc.count == 0 ? 0.0 : acc.cost / static_cast<double>(acc.count);
-
-        // Deterministic dominant effect: std::map iterates keys in order, so the
-        // lowest-valued category wins ties.
-        uint64_t bestCount = 0;
-        for (const auto& effect : acc.effects) {
-            if (effect.second > bestCount) {
-                bestCount = effect.second;
-                region.dominantEffect = effect.first;
-            }
-        }
-
-        const auto findCount = [&acc](EffectCategory cat) -> uint64_t {
-            const auto it = acc.effects.find(cat);
-            return it == acc.effects.end() ? 0 : it->second;
-        };
-        // Documented threshold: a region is "heavy" in an effect when at least a
-        // quarter of its objects carry that effect.
-        region.particleHeavy = findCount(EffectCategory::PARTICLES) * 4 >= acc.count && acc.count > 0;
-        region.glowHeavy = findCount(EffectCategory::GLOW) * 4 >= acc.count && acc.count > 0;
-        region.shaderHeavy = region.particleHeavy || region.glowHeavy;
-
-        if (region.avgCost > kHighCostRegionThreshold) {
-            m_profile.highCostRegions.push_back(region);
-        }
-        if (region.particleHeavy) m_profile.particleHeavyRegions.push_back(region);
-        if (region.glowHeavy) m_profile.glowHeavyRegions.push_back(region);
-
-        bucketedObjects += acc.count;
-        m_profile.regions.push_back(region);
-    }
-
-    if (!m_profile.regions.empty()) {
-        // Mean objects per occupied bucket (objects/region), not a time value.
-        m_profile.overallDensity =
-            static_cast<double>(bucketedObjects) / static_cast<double>(m_profile.regions.size());
-    }
-}
-
 void LevelAnalyzer::updateObjectPosition(int32_t objectId, int32_t newX, int32_t newY) {
     const auto it = m_indexById.find(objectId);
     if (it == m_indexById.end()) return;
 
     ObjectInfo& obj = m_objects[it->second];
+    if (obj.x == newX && obj.y == newY) return;   // no movement: nothing to redo
+
+    // Move the bucket contribution only when the cell actually changes.
+    std::pair<int32_t, int32_t> before;
+    std::pair<int32_t, int32_t> after;
+    const bool hadBucket = bucketKeyFor(obj.x, obj.y, before);
+    const bool hasBucket = bucketKeyFor(newX, newY, after);
+    if (hadBucket && (!hasBucket || before != after)) {
+        removeFromBuckets(obj);
+    }
+
     obj.x = newX;
     obj.y = newY;
+
+    if (hasBucket && (!hadBucket || before != after)) {
+        addToBuckets(obj);
+    }
+
     // A moved object is no longer treated as static; the counters are derived,
     // so they remain consistent without any decrement.
     if (obj.isStatic) {
@@ -419,6 +523,9 @@ void LevelAnalyzer::clear() {
     m_profile.generation = generation;
     m_objects.clear();
     m_indexById.clear();
+    m_buckets.clear();
+    m_spatialDirty = false;
+    m_spatialTruncated = false;
     m_analyzed = false;
 }
 

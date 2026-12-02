@@ -32,6 +32,8 @@ EngineView makeEngineView(FleetCore& core) {
     view.autoOptimizationEnabled = config.enableAutoOptimization;
     view.cpuLiberationEnabled = config.enableCPULiberation;
     view.gpuAssistEnabled = config.enableGPUAssist;
+    view.cpuLiberationImplemented = engine.cpuLiberationImplemented();
+    view.gpuAssistImplemented = engine.gpuAssistImplemented();
 
     view.version = core.getFullVersion();
     view.platform = core.getPlatformString();

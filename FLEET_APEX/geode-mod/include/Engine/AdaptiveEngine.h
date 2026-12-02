@@ -125,6 +125,8 @@ public:
         double cpuCallbackMs = 0.0;
         /// No validated GPU timer exists on any supported platform.
         bool gpuTimeAvailable = false;
+        /// Callback durations committed in this session (a count, not a time).
+        uint64_t callbackMeasurementCount = 0;
 
         // --- Structure (level content, NOT a time measurement) ---
         bool structuralAvailable = false;
@@ -168,6 +170,12 @@ public:
     /// intervals against. Read-only; exposed so a presentation layer can report
     /// the real target instead of assuming one.
     double getTargetFrameTimeMs() const;
+
+    /// Implementation status of the two optimisation subsystems. Both report
+    /// false and exist so the interface can say NOT IMPLEMENTED from the source
+    /// of truth instead of hard-coding an assumption about them.
+    bool cpuLiberationImplemented() const;
+    bool gpuAssistImplemented() const;
 
     const RuntimeState& getRuntimeState() const { return m_runtimeState; }
     bool isOptimized() const { return m_isOptimized; }

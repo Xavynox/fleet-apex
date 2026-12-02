@@ -94,6 +94,10 @@ public:
         // --- CPU-side callback execution duration ---
         double cpuTimeMs = 0.0;
         bool cpuTimeValid = false;
+        // Callback durations committed in this session. A COUNT of measurements,
+        // not a duration: it makes "one measurement per callback" observable
+        // without inventing a second timing source.
+        uint64_t callbackMeasurements = 0;
 
         // --- GPU execution time (unavailable unless a validated timer exists) ---
         double gpuTimeMs = 0.0;
