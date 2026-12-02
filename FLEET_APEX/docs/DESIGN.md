@@ -131,7 +131,12 @@ restarts the per-session counters without touching the saved policy.
   of runs a proven improvement.
 - **MemoryProbe** reads the process resident set through a `MemorySource`
   seam; an unsupported platform or a zero reading marks the metric
-  unavailable rather than reporting 0 MB.
+  unavailable rather than reporting 0 MB. `ProcessMemorySource` is the platform
+  implementation: `/proc/self/statm` resident pages on Android/Linux,
+  `K32GetProcessMemoryInfo` working set on Windows, and `task_info` resident
+  size on macOS. Its text parsing and the page-to-byte conversion are pure
+  functions, so the reject-empty/reject-non-numeric/reject-overflow rules are
+  unit-tested on the host compiler.
 
 ### Presentation — Geode-free display models
 
@@ -164,7 +169,7 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - adaptive diagnostics workload with hysteresis;
 - render-filter predicates and the per-frame processing budget;
 - particle-cap clamping, the GPU query ring, benchmark statistics and the
-  process-memory seam;
+  process-memory platform source with its parsing rules;
 - presentation of every measurement state and every optimisation state;
 - HUD suppression, draggable entry and dashboard scroll restoration.
 
@@ -175,7 +180,8 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - **Particle allocation budget clamp**, tested but not wired into particle creation.
 - **Adaptive diagnostics workload**, reducing only FLEET APEX's own work.
 - **Batch render filter predicate**, plus the GPU query ring and the process
-  memory probe, all behind seams that report unavailable when unsupported.
+  memory probe, behind seams that report unavailable when unsupported. Process
+  memory is a real platform read on all four supported targets.
 - **Automatic optimisation**, opt-in and off by default, with rollback.
 
 ## Not implemented (stated, not simulated)

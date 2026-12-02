@@ -29,6 +29,7 @@ Nothing in this build claims to make Geometry Dash faster in general. Each optim
 ### Process memory (new)
 - The process's resident set (working set / RSS), read from the platform.
 - It is labelled **process memory**, and it is **not** the Geometry Dash heap, not texture-memory accounting, and not the Java/ART heap.
+- Read from the operating system's own accounting: `/proc/self/statm` on Android/Linux, `K32GetProcessMemoryInfo` on Windows, `task_info` on macOS.
 - Read on a bounded cadence, and marked unavailable when the platform cannot provide it.
 
 ### Level structure and object lifecycle

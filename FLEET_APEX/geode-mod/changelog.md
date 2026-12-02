@@ -14,7 +14,8 @@
 - **Benchmark mode.** Fixed-capacity recording from the first active gameplay frame, with average, median, P95, P99, worst and 1% low frame times, plus CPU callback and GPU time when measured, and a before/after comparison that is only offered for comparable runs.
 - **Process-memory collection.** The resident set of the process, read on a bounded cadence and labelled process memory, never the game's heap.
 - **An OPTIMISATION dashboard section** reporting the profile, automation state, applied actions, per-session actions and rollbacks, diagnostics workload, GPU timer and process-memory availability, benchmark state, per-feature status and the last recorded action.
-- **169-check performance-engine host suite** covering fail-open predicates, the processing budget, the particle cap, the query ring, benchmark statistics, the memory seam, the capability table, apply/rollback and sustained decisions.
+- **Platform process-memory source**: `/proc/self/statm` on Android/Linux, `K32GetProcessMemoryInfo` on Windows, `task_info` on macOS. Empty, non-numeric, overflowing and zero readings are rejected rather than shown.
+- **192-check performance-engine host suite** covering fail-open predicates, the processing budget, the particle cap, the query ring, benchmark statistics, the process-memory platform source and its parsing rules, the capability table, apply/rollback and sustained decisions.
 
 ### Improved
 - Every optimisation reports **APPLIED**, **AVAILABLE**, **DISABLED BY POLICY** or **NOT IMPLEMENTED** from the engine's own capability table, so a configuration flag can never make a missing feature look active.

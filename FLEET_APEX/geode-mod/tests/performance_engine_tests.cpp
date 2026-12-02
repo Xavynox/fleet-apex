@@ -24,6 +24,7 @@
 #include "MemoryProbe.h"
 #include "OptimizationLayer.h"
 #include "ParticleBudget.h"
+#include "ProcessMemorySource.h"
 #include "RenderFilter.h"
 
 #include <cmath>
@@ -384,6 +385,57 @@ void test_memoryProbe() {
 // ---------------------------------------------------------------------------
 // 8 - Capability table and apply/rollback
 // ---------------------------------------------------------------------------
+void test_processMemorySource() {
+    g_currentTest = "process memory source";
+
+    // /proc/self/statm: total pages first, resident pages second.
+    uint64_t pages = 0;
+    CHECK(parseStatmResidentPages("12345 678 100 1 0 200 0\n", pages));
+    CHECK(pages == 678);
+    CHECK(parseStatmResidentPages("7 9", pages));
+    CHECK(pages == 9);
+    CHECK(parseStatmResidentPages("7   911", pages));
+    CHECK(pages == 911);
+
+    // No measurement is ever invented from missing or unusable text.
+    CHECK(!parseStatmResidentPages(nullptr, pages));
+    CHECK(!parseStatmResidentPages("", pages));
+    CHECK(!parseStatmResidentPages("12345", pages));
+    CHECK(!parseStatmResidentPages("12345 ", pages));
+    CHECK(!parseStatmResidentPages("12345 abc", pages));
+    CHECK(!parseStatmResidentPages("12345 -3", pages));
+    // Overflowing a 64-bit counter is refused, not wrapped.
+    CHECK(!parseStatmResidentPages(
+        "1 99999999999999999999999999 0 0 0 0 0", pages));
+
+    uint64_t bytes = 0;
+    CHECK(residentBytesFromPages(678, 4096, bytes));
+    CHECK(bytes == 678ull * 4096ull);
+    CHECK(!residentBytesFromPages(0, 4096, bytes));
+    CHECK(!residentBytesFromPages(678, 0, bytes));
+    CHECK(!residentBytesFromPages(UINT64_MAX, 4096, bytes));
+
+    // The platform source is real: on a supported target it reads a positive
+    // value, and a target without an API reports unsupported rather than 0 MB.
+    ProcessMemorySource source;
+    uint64_t resident = 0;
+    if (source.supported()) {
+        CHECK(source.readResidentBytes(resident));
+        CHECK(resident > 0);
+    } else {
+        CHECK(!source.readResidentBytes(resident));
+    }
+
+    MemoryProbe probe;
+    probe.setSource(&source);
+    uint64_t mb = 0;
+    if (probe.available()) {
+        CHECK(probe.poll(mb));
+        CHECK(mb >= 1);
+        CHECK(probe.samples() == 1);
+    }
+}
+
 void test_optimizationLayer() {
     g_currentTest = "optimization layer";
 
@@ -577,6 +629,7 @@ int main() {
     test_gpuTimer();
     test_benchmark();
     test_memoryProbe();
+    test_processMemorySource();
     test_optimizationLayer();
     test_decisions();
     test_profilesAndWorkload();

@@ -54,6 +54,7 @@
 #include "FleetCore.h"
 #include "GpuTimer.h"
 #include "PerformanceHUD.h"
+#include "ProcessMemorySource.h"
 #include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
@@ -75,6 +76,11 @@ fleetapex::RenderFilterStats g_renderStats;
 /// Asynchronous GPU timer ring. It has no backend until a platform one is
 /// installed, so GPU time is reported unavailable rather than invented.
 fleetapex::GpuTimerRing g_gpuTimer;
+
+/// Process resident-set source. This IS the platform implementation, so the
+/// "process memory" metric is a real measurement on Android, Windows and
+/// macOS, and stays unavailable on a target with no supported API.
+fleetapex::ProcessMemorySource g_memorySource;
 
 } // namespace
 
@@ -118,6 +124,9 @@ $on_mod(Loaded) {
         // The GPU timer is measurement only: it never applies an optimisation
         // and reports unavailable until a verified platform backend exists.
         g_core->setGpuTimerRing(&g_gpuTimer);
+        // Process memory is read from the OS; it is never labelled game heap
+        // memory and never filled in with a fabricated value.
+        g_core->setMemorySource(&g_memorySource);
 
         if (!g_core->initialize()) {
             log::error("FLEET APEX v0.4 failed to initialize");

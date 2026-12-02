@@ -147,9 +147,10 @@ jobs:
             src/Engine/ParticleBudget.cpp
             src/Engine/Benchmark.cpp
             src/Engine/MemoryProbe.cpp
+            src/Engine/ProcessMemorySource.cpp
           )
 
-          EXPECTED=13
+          EXPECTED=14
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1
@@ -252,7 +253,8 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
             src/Engine/RenderFilter.cpp src/Engine/ParticleBudget.cpp \
             src/Engine/GpuTimer.cpp src/Engine/Benchmark.cpp \
-            src/Engine/MemoryProbe.cpp src/Engine/OptimizationLayer.cpp \
+            src/Engine/MemoryProbe.cpp src/Engine/ProcessMemorySource.cpp \
+            src/Engine/OptimizationLayer.cpp \
             tests/performance_engine_tests.cpp \
             -o "${RUNNER_TEMP}/performance_engine_tests"
           "${RUNNER_TEMP}/performance_engine_tests"

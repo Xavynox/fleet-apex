@@ -51,6 +51,7 @@ set(APEX_CORE_SOURCES
     src/Engine/ParticleBudget.cpp
     src/Engine/Benchmark.cpp
     src/Engine/MemoryProbe.cpp
+    src/Engine/ProcessMemorySource.cpp
 )
 
 # Header files
@@ -68,6 +69,7 @@ set(APEX_CORE_HEADERS
     include/Engine/ParticleBudget.h
     include/Engine/Benchmark.h
     include/Engine/MemoryProbe.h
+    include/Engine/ProcessMemorySource.h
     include/APEXMod.h
 )
 
