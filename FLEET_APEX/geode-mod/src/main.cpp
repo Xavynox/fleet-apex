@@ -236,7 +236,8 @@ class $modify(APEXDirector, CCDirector) {
 //
 // THIS IS DELIBERATELY NARROW.
 //   - Only sprites that reach CCSprite::draw are affected. Level objects
-drawn by a CCSpriteBatchNode are drawn by the batch node, not by this hook,
+//     drawn by a CCSpriteBatchNode are drawn by the batch node, not by this
+//     hook,
 //     so the batched level-object path is untouched and not claimed as
 //     optimised.
 //   - visit() is never intercepted, so children still visit, update and
