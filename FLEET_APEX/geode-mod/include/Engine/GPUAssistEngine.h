@@ -1,24 +1,44 @@
 /**
- * FLEET APEX v0.4 - GPU Assist Engine Header
+ * FLEET APEX v0.5 - GPU Assist Engine
  *
- * STATUS: NOT IMPLEMENTED. No GPU-side optimization exists in this stage, and
- * none can exist until a platform / rendering-pipeline feasibility audit has been
- * done (see docs/DESIGN.md, Stage 6).
+ * IMPLEMENTED, conservatively:
  *
- * The engine therefore reports its status explicitly instead of returning an
- * empty analysis that could be mistaken for a working, "nothing to do" result:
- * `isImplemented()` is false, `implementationStatus()` says why, and `analyze()`
- * returns no candidates because no candidate can currently be verified - not
- * because level content was found to be safe to offload.
+ *   1. Batch render filter (GpuBatchFilter). A pure, independently testable
+ *      predicate over quad bounds and the clipped viewport, with a strict
+ *      per-frame processing budget. Counting candidates never mutates the
+ *      atlas. ACTIVATING it against a live CCSpriteBatchNode needs a verified
+ *      vertex-buffer path, which this build does not have, so activation is
+ *      refused until `gpuRenderingVerified` is set after device testing.
+ *   2. GPU timer queries (GpuTimer). An asynchronous query ring over a
+ *      pluggable backend. Reports unavailable when the platform has no timer
+ *      support, and never blocks on the GPU.
+ *   3. Particle render assist (GpuParticleRenderAssist). A render-only skip
+ *      predicate for particle systems whose bounds cannot reach the viewport.
+ *      Simulation, emission and motion continue; activation needs device
+ *      verification.
+ *
+ * ---------------------------------------------------------------------------
+ * NOT IMPLEMENTED
+ * ---------------------------------------------------------------------------
+ *   - GPU compute filtering: no verified compute-shader path exists on the
+ *     supported platforms, so `GpuCompute` can never be applied.
+ *   - Any dynamic-resolution or render-target replacement: there is no verified
+ *     safe engine interface for it.
+ *
+ * `analyze()` still returns no offload candidate: an offload requires a real
+ * GPU-side path that has been verified, and this build has none.
  */
 
 #ifndef FLEET_APEX_GPU_ASSIST_ENGINE_H
 #define FLEET_APEX_GPU_ASSIST_ENGINE_H
 
 #include <cstdint>
-#include <memory>
-#include <vector>
 #include <string>
+#include <vector>
+
+#include "GpuTimer.h"
+#include "OptimizationLayer.h"
+#include "RenderFilter.h"
 
 namespace fleetapex {
 
@@ -43,9 +63,28 @@ public:
         std::string description;
     };
 
+    struct Capability {
+        OptimizationFeature feature = OptimizationFeature::GpuBatchFilter;
+        bool implemented = false;
+        bool permitted = false;
+        bool applied = false;
+        std::string reason;
+    };
+
+    /// The result of one bounded filter pass. Counts only; the atlas is never
+    /// modified by this build.
+    struct FilterResult {
+        uint64_t examined = 0;
+        uint64_t skippable = 0;
+        /// True when the per-frame budget stopped the pass early.
+        bool budgetLimited = false;
+    };
+
 private:
     Profiler& m_profiler;
     LevelAnalyzer& m_analyzer;
+    OptimizationLayer* m_optimization = nullptr;   // not owned
+    GpuTimerRing* m_timerRing = nullptr;          // not owned
     bool m_isActive = false;
     std::vector<std::string> m_history;
 
@@ -57,15 +96,46 @@ public:
     void disable();
     bool isActive() const;
 
-    /// False: no GPU-side feature is implemented. Enabling the engine records a
-    /// configuration flag; it does not create a capability.
-    bool isImplemented() const { return false; }
+    void setOptimizationLayer(OptimizationLayer* layer) { m_optimization = layer; }
+    OptimizationLayer* optimizationLayer() const { return m_optimization; }
+
+    /// The timer ring is NOT owned and must outlive this engine.
+    void setTimerRing(GpuTimerRing* ring) { m_timerRing = ring; }
+    GpuTimerRing* timerRing() const { return m_timerRing; }
+
+    /// True: the batch filter and the GPU timer are implemented.
+    bool isImplemented() const { return true; }
     static const char* implementationStatus() {
-        return "NOT IMPLEMENTED (no platform/API feasibility audit yet)";
+        return "BATCH FILTER + GPU TIMER IMPLEMENTED (activation needs device "
+               "verification); GPU COMPUTE NOT IMPLEMENTED";
     }
 
-    /// Empty by construction: candidates are only produced by a real offload
-    /// path, which does not exist in this stage.
+    // --- Batch render filter ----------------------------------------------
+    /// Count skippable quads within a strict per-frame budget. Never mutates
+    /// the atlas and never writes to a node.
+    FilterResult filterBatch(const std::vector<Bounds2D>& quads,
+                             const Viewport& viewport, RenderFilterBudget& budget,
+                             float clipMargin) const;
+
+    /// True only when the filter may actually replace the draw path: the
+    /// actuation layer must permit it, which requires the device-verification
+    /// flag.
+    bool filterActivationAllowed() const;
+
+    // --- GPU timing --------------------------------------------------------
+    /// True only when a connected ring has real timer support.
+    bool gpuTimeAvailable() const;
+
+    // --- Capability reporting ---------------------------------------------
+    std::vector<Capability> capabilities() const;
+    bool applyFeature(OptimizationFeature feature, const std::string& reason,
+                      double beforeValueMs = 0.0, bool hasBefore = false);
+    bool rollbackFeature(OptimizationFeature feature, double afterValueMs = 0.0,
+                         bool hasAfter = false);
+
+    // --- Legacy API --------------------------------------------------------
+    /// Empty by construction: an offload candidate requires a verified
+    /// GPU-side path, and this build has none.
     std::vector<GPUOffloadCandidate> analyze();
     bool executeCandidate(GPUOffloadCandidate candidate);
     std::vector<std::string> getHistory() const;

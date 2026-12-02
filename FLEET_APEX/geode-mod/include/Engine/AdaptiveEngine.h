@@ -11,10 +11,11 @@
  *   Profiler measurements -> validity/freshness check -> BottleneckClassifier
  *   -> AnalysisResult (diagnostics)
  *
- * It never changes runtime settings, never enables CPU Liberation or GPU Assist,
- * and never mutates rendering or object-processing behaviour. Those are the
- * ACTIVE optimization layer, which is out of scope here. `shouldOptimize` is
- * therefore always false and `isOptimized()` always reports false.
+ * It also drives the ACTIVE optimization layer (`OptimizationLayer`), but only
+ * through an explicit, opt-in policy: automatic optimisation is OFF by default,
+ * every action passes a capability check, and every action is reversible.
+ * `shouldOptimize` reports whether the automation chose to act, and `isOptimized()`
+ * whether anything is currently applied - both false on a fresh install.
  *
  * Passive analysis is deliberately independent of `FleetCore::Config
  * ::enableAutoOptimization`: that flag governs whether optimizations may ever be
@@ -39,7 +40,11 @@
 #ifndef FLEET_APEX_ADAPTIVE_ENGINE_H
 #define FLEET_APEX_ADAPTIVE_ENGINE_H
 
+#include "Benchmark.h"
 #include "BottleneckClassifier.h"
+#include "GpuTimer.h"
+#include "MemoryProbe.h"
+#include "OptimizationLayer.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -143,8 +148,18 @@ public:
         // --- Diagnostics ---
         bool hasEnoughData = false;
         std::string diagnostic;
-        /// Always false: this engine performs observation only.
+
+        // --- Automatic optimisation (opt-in, off by default) ---
+        /// True only when the automation chose to act in this pass.
         bool shouldOptimize = false;
+        /// True when the player enabled automatic optimisation.
+        bool automationEnabled = false;
+        /// Optimisations currently applied by the actuation layer.
+        uint32_t appliedActions = 0;
+        /// Why the automation did or did not act. Always populated.
+        std::string automationReason;
+        /// The active performance profile.
+        PerformanceProfile profile = PerformanceProfile::Balanced;
     };
 
     explicit AdaptiveEngine(Profiler& profiler, LevelAnalyzer& analyzer);
@@ -177,8 +192,40 @@ public:
     bool cpuLiberationImplemented() const;
     bool gpuAssistImplemented() const;
 
+    // --- Actuation, benchmarking and diagnostics --------------------------
+    OptimizationLayer& optimization() { return *m_optimization; }
+    const OptimizationLayer& optimization() const { return *m_optimization; }
+
+    Benchmark& benchmark() { return m_benchmark; }
+    const Benchmark& benchmark() const { return m_benchmark; }
+    bool beginBenchmark(const std::string& conditions);
+    void stopBenchmark();
+    bool benchmarkRecording() const { return m_benchmark.isRecording(); }
+
+    MemoryProbe& memoryProbe() { return m_memoryProbe; }
+    void setMemorySource(MemorySource* source) { m_memoryProbe.setSource(source); }
+
+    /// The timer ring is NOT owned and must outlive the engine.
+    void setGpuTimerRing(GpuTimerRing* ring) { m_timerRing = ring; }
+    GpuTimerRing* gpuTimerRing() const { return m_timerRing; }
+
+    CPULiberationEngine& cpuLiberation() { return *m_cpuLiberation; }
+    const CPULiberationEngine& cpuLiberation() const { return *m_cpuLiberation; }
+    GPUAssistEngine& gpuAssist() { return *m_gpuAssist; }
+    const GPUAssistEngine& gpuAssist() const { return *m_gpuAssist; }
+
+    /// Apply a performance profile's defaults to the actuation policy.
+    void setProfile(PerformanceProfile profile);
+    PerformanceProfile profile() const { return m_optimization->profile(); }
+
+    /// Adaptive diagnostics workload, read from the actuation layer. These
+    /// reduce only FLEET APEX's own analysis work.
+    size_t diagnosticsRescanSlice() const;
+    int diagnosticsAnalysisCadence() const;
+
     const RuntimeState& getRuntimeState() const { return m_runtimeState; }
-    bool isOptimized() const { return m_isOptimized; }
+    /// True only when the actuation layer currently has an optimisation applied.
+    bool isOptimized() const;
     bool hasEnoughData() const { return m_hasEnoughData; }
 
     const AnalysisResult& getAnalysis() const { return m_analysis; }
@@ -223,12 +270,15 @@ private:
 
     Profiler& m_profiler;
     LevelAnalyzer& m_analyzer;
+    std::unique_ptr<OptimizationLayer> m_optimization;
     std::unique_ptr<BottleneckClassifier> m_bottleneckClassifier;
     std::unique_ptr<CPULiberationEngine> m_cpuLiberation;
     std::unique_ptr<GPUAssistEngine> m_gpuAssist;
+    Benchmark m_benchmark;
+    MemoryProbe m_memoryProbe;
+    GpuTimerRing* m_timerRing = nullptr;
 
     PerformanceMode m_mode = PerformanceMode::SAFE;
-    bool m_isOptimized = false;
     bool m_hasEnoughData = false;
     RuntimeState m_runtimeState;
     std::vector<OptimizationDecision> m_pendingDecisions;

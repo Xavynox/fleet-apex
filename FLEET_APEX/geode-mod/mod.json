@@ -1,10 +1,10 @@
 {
   "geode": "5.11.1",
-  "version": "v0.4.0",
+  "version": "v0.5.0",
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "A Geometry Dash performance-diagnostics mod. It measures frame intervals and gameplay callback duration, analyses level structure, and explains what it can and cannot measure. CPU Liberation, GPU Assist and automatic optimisation are NOT implemented and are disabled by default.",
+  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration and GPU time where the platform supports it, analyses level structure, and can apply a small set of conservative, reversible optimisations: a sprite draw fast-path, an optional particle budget, an adaptive diagnostics workload, and a verification-gated batch render filter. Automatic optimisation is opt-in and off by default; GPU compute filtering is NOT implemented.",
   "gd": {
     "android": "2.2081",
     "win": "2.2081",

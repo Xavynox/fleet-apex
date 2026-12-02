@@ -735,39 +735,117 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         pushEngineSection(model.sections, view);
     }
 
-    // --- PLANNED / UNIMPLEMENTED --------------------------------------------
-    model.planned.title = "OPTIMISATION (NOT IMPLEMENTED)";
-    // The status comes from the engine's own implementation report, so this
-    // cannot claim a capability that the engine does not actually have.
+    // --- OPTIMISATION -------------------------------------------------------
+    // Everything here is read from the engine's actuation layer. A feature is
+    // only ever shown as APPLIED/AVAILABLE when the capability table says the
+    // code exists and the policy permits it.
+    Section optimisation;
+    optimisation.title = "OPTIMISATION";
+
+    const auto& o = view.optimization;
+    if (!o.available) {
+        optimisation.metrics.push_back(unavailable(
+            "OPTIMISATION STATE", "UNAVAILABLE",
+            "the engine did not expose its actuation layer",
+            ValueState::Unavailable));
+    } else {
+        optimisation.metrics.push_back(
+            measured("PROFILE", o.profile, "active performance profile"));
+
+        optimisation.metrics.push_back(
+            o.automationEnabled
+                ? measured("AUTOMATIC OPTIMISATION", "ON (opt-in)",
+                           "actions follow measured evidence with hysteresis")
+                : unavailable("AUTOMATIC OPTIMISATION", "OFF",
+                              "opt-in and disabled by default", ValueState::Inactive));
+
+        optimisation.metrics.push_back(measured(
+            "APPLIED NOW",
+            o.appliedNow == 0 ? std::string("NONE") : formatCount(o.appliedNow),
+            "optimisations the engine currently reports as applied"));
+
+        optimisation.metrics.push_back(measured(
+            "ACTIONS THIS SESSION", formatCount(o.actionsThisSession),
+            "applied since this level began"));
+
+        optimisation.metrics.push_back(measured(
+            "ROLLBACKS THIS SESSION", formatCount(o.rollbacks),
+            "optimisations restored after being undone"));
+
+        optimisation.metrics.push_back(
+            o.diagnosticsReduced
+                ? measured("DIAGNOSTICS WORKLOAD", "REDUCED",
+                           "FLEET APEX's own analysis slows while frames are slow")
+                : measured("DIAGNOSTICS WORKLOAD", "FULL",
+                           "analysis runs at its full cadence"));
+
+        optimisation.metrics.push_back(
+            o.gpuTimerAvailable
+                ? measured("GPU TIMER", "AVAILABLE",
+                           "asynchronous timer queries are supported")
+                : unavailable("GPU TIMER", "UNAVAILABLE",
+                              "the platform exposes no timer-query support",
+                              ValueState::Unavailable));
+
+        optimisation.metrics.push_back(
+            o.memoryAvailable
+                ? measured("PROCESS MEMORY", "AVAILABLE",
+                           "resident set of the process, not the game heap")
+                : unavailable("PROCESS MEMORY", "UNAVAILABLE",
+                              "no supported resident-set source",
+                              ValueState::Unavailable));
+
+        if (o.benchmarkRecording) {
+            optimisation.metrics.push_back(measured(
+                "BENCHMARK", "RECORDING",
+                "frames=" + formatCount(static_cast<uint64_t>(o.benchmarkSamples))));
+        } else if (o.benchmarkHasData) {
+            optimisation.metrics.push_back(measured(
+                "BENCHMARK", o.benchmarkSummary,
+                "frames=" + formatCount(static_cast<uint64_t>(o.benchmarkSamples))));
+        } else {
+            optimisation.metrics.push_back(unavailable(
+                "BENCHMARK", "NOT RECORDED",
+                "start a benchmark to compare two comparable runs",
+                ValueState::Inactive));
+        }
+
+        for (const auto& feature : o.features) {
+            Metric metric;
+            metric.label = feature.name;
+            metric.value = feature.value;
+            metric.state = feature.state;
+            if (!feature.note.empty()) metric.noteLines.push_back(feature.note);
+            optimisation.metrics.push_back(std::move(metric));
+        }
+
+        if (!o.lastAction.empty()) {
+            optimisation.metrics.push_back(measured(
+                "LAST ACTION", o.lastAction, "most recent recorded action"));
+        }
+    }
+
+    model.sections.push_back(std::move(optimisation));
+
+    // --- NOT IMPLEMENTED IN v0.5 -------------------------------------------
+    model.planned.title = "NOT IMPLEMENTED IN v0.5";
     model.planned.metrics.push_back(unavailable(
-        "CPU LIBERATION",
-        view.cpuLiberationImplemented ? "IMPLEMENTED" : "NOT IMPLEMENTED",
-        view.cpuLiberationImplemented ? "actuation code exists"
-                                     : "capability is planned; no optimisation code runs",
-        view.cpuLiberationImplemented ? ValueState::Measured : ValueState::Unavailable));
-    model.planned.metrics.push_back(unavailable(
-        "GPU ASSIST",
-        view.gpuAssistImplemented ? "IMPLEMENTED" : "NOT IMPLEMENTED",
-        view.gpuAssistImplemented ? "actuation code exists"
-                                  : "capability is planned; no optimisation code runs",
-        view.gpuAssistImplemented ? ValueState::Measured : ValueState::Unavailable));
-    model.planned.metrics.push_back(unavailable(
-        "ACTIVE AUTO OPTIMISATION", "NOT IMPLEMENTED",
-        "the configuration flag is recorded but nothing acts on it",
+        "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
+        "no verified compute-shader path exists on the supported platforms",
         ValueState::Unavailable));
-    model.planned.metrics.push_back(measured(
-        "CPU LIBERATION FLAG", view.cpuLiberationEnabled ? "SET" : "CLEAR",
-        "stored configuration only"));
-    model.planned.metrics.push_back(measured(
-        "GPU ASSIST FLAG", view.gpuAssistEnabled ? "SET" : "CLEAR",
-        "stored configuration only"));
-
-    // Never let a recommendation imply that something was applied.
     model.planned.metrics.push_back(unavailable(
-        "APPLIED OPTIMISATIONS", "NONE",
-        "analysis may recommend; this build applies nothing", ValueState::Inactive));
+        "GPU BATCH ACTIVATION", "NOT ACTIVATED",
+        "needs a verified vertex-buffer path and device verification",
+        ValueState::Unavailable));
+    model.planned.metrics.push_back(unavailable(
+        "DYNAMIC RESOLUTION", "NOT IMPLEMENTED",
+        "no verified safe render-target interface", ValueState::Unavailable));
+    model.planned.metrics.push_back(unavailable(
+        "GAMEPLAY SKIPPING", "NEVER",
+        "updates, triggers, physics, collision and input are never skipped",
+        ValueState::Inactive));
 
-    model.footer = "passive analysis only | values without a source are marked unavailable";
+    model.footer = "measurement, analysis and actuation stay separate | values without a source are marked unavailable";
     return model;
 }
 

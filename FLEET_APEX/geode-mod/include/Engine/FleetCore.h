@@ -57,7 +57,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.4.0"
+#define FLEET_APEX_VERSION "0.5.0"
 #endif
 
 namespace fleetapex {
@@ -96,8 +96,9 @@ public:
         // Analysis
         bool enableLevelAnalysis = true;
 
-        // Adaptive optimization (ACTUATION gate - never gates passive analysis)
-        bool enableAutoOptimization = true;
+        // Adaptive optimization (ACTUATION gate - never gates passive analysis).
+        // Opt-in: automatic optimisation is OFF on a fresh install.
+        bool enableAutoOptimization = false;
 
         // Performance mode (diagnostic-only for first release)
         AdaptiveEngine::PerformanceMode defaultMode = AdaptiveEngine::PerformanceMode::SAFE;
@@ -108,9 +109,24 @@ public:
         bool enablePerformanceMap = false;
         bool enableLevelReport = false;
 
-        // Engine control (v0.2) - not implemented in this stage
+        // --- v0.5 performance engine (all opt-in, all reversible) -------
+        // Config flags only: a flag permits an action, it never creates a
+        // capability. The capability table (OptimizationLayer::spec) decides
+        // what exists; the policy decides what is permitted.
         bool enableCPULiberation = false;
         bool enableGPUAssist = false;
+
+        // Safe, no-visual-change optimisations.
+        bool enableSpriteFastPath = true;
+        bool enableDiagnosticsWorkload = true;
+        bool enableGpuTimer = true;
+
+        // Visible or verification-dependent optimisations.
+        bool enableParticleBudget = false;
+        bool enableGpuBatchFilter = false;
+        bool enableGpuParticleRenderAssist = false;
+        /// Cap used by the particle budget when it is enabled.
+        size_t particleBudget = 1500;
     };
 
 private:
@@ -133,6 +149,11 @@ private:
     std::string m_sessionLevelName;
     bool m_paused = false;
     bool m_objectCountPublished = false;
+
+    /// Optional asynchronous GPU timer. NOT owned and must outlive the core.
+    GpuTimerRing* m_gpuTimer = nullptr;
+    /// Frames between process-memory polls, so the read is bounded.
+    uint32_t m_framesSinceMemoryPoll = 0;
 
     /// True between a successful beginCallbackMeasurement() and its matching
     /// endCallbackMeasurement(). Guarantees at most one callback measurement is
@@ -230,6 +251,27 @@ public:
 
     // Update loop (manual analysis tick; passive analysis only)
     void update();
+
+    // --- Performance engine (v0.5) ----------------------------------------
+    /// Re-apply the configuration to the actuation policy. Called after init
+    /// and after any configuration change.
+    void applyOptimizationPolicy();
+    OptimizationLayer& optimization();
+    const OptimizationLayer& optimization() const;
+    Benchmark& benchmark();
+    MemoryProbe& memoryProbe();
+    void setMemorySource(MemorySource* source);
+
+    /// Explicit benchmark control (never started implicitly).
+    bool beginBenchmark(const std::string& conditions);
+    void stopBenchmark();
+    bool benchmarkRecording() const;
+
+    /// The timer ring is NOT owned and must outlive the core.
+    void setGpuTimerRing(GpuTimerRing* ring);
+    GpuTimerRing* gpuTimerRing() const { return m_gpuTimer; }
+    /// Commit a validated GPU timing sample. Separate from the frame interval.
+    void onGpuTimeSample(double ms);
 
     // Callbacks
     void setOnInitComplete(std::function<void()> callback) { m_onInitComplete = callback; }

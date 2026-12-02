@@ -138,6 +138,39 @@ struct DashboardModel {
     std::string footer;
 };
 
+/// One optimisation feature, as the engine's own capability table reports it.
+struct OptimizationFeatureView {
+    std::string id;
+    std::string name;
+    /// APPLIED / AVAILABLE / DISABLED BY POLICY / NOT IMPLEMENTED.
+    std::string value;
+    ValueState state = ValueState::Unavailable;
+    std::string note;
+};
+
+/// The actuation layer's live state. Everything here comes from the engine,
+/// never from a config flag, so ENABLED is never shown for missing code.
+struct OptimizationView {
+    bool available = false;
+    /// BALANCED / PERFORMANCE / CUSTOM / AUTO.
+    std::string profile;
+    bool automationEnabled = false;
+    /// Optimisations currently applied.
+    uint32_t appliedNow = 0;
+    /// Optimisations applied since this level began.
+    uint32_t actionsThisSession = 0;
+    uint32_t rollbacks = 0;
+    bool diagnosticsReduced = false;
+    bool gpuTimerAvailable = false;
+    bool memoryAvailable = false;
+    bool benchmarkRecording = false;
+    bool benchmarkHasData = false;
+    size_t benchmarkSamples = 0;
+    std::string benchmarkSummary;
+    std::string lastAction;
+    std::vector<OptimizationFeatureView> features;
+};
+
 /// Read-only view of engine state. Pointers are NOT owned and must outlive the
 /// build call; the resulting models own their strings and never point back into
 /// the engine, so no game object can be retained across a scene transition.
@@ -172,6 +205,9 @@ struct EngineView {
     /// can say NOT IMPLEMENTED from the engine instead of assuming it.
     bool cpuLiberationImplemented = false;
     bool gpuAssistImplemented = false;
+
+    /// Live actuation state, built from the engine's OptimizationLayer.
+    OptimizationView optimization;
 
     std::string version;
     std::string platform;

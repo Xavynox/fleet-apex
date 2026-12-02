@@ -103,7 +103,8 @@ BottleneckClassifier::BottleneckReport BottleneckClassifier::classify() {
 
     const std::string unavailable =
         std::string(" [CPU:") + (report.cpuRatioValid ? "valid" : "unavailable") +
-        " GPU:unavailable Memory:" + (report.memoryValid ? "valid" : "unavailable") + "]";
+        " GPU:" + (report.gpuRatioValid ? "valid" : "unavailable") +
+        " Memory:" + (report.memoryValid ? "valid" : "unavailable") + "]";
 
     // --- Decision tree ------------------------------------------------------
     // Each branch records which evidence it relied on. CPU and GPU conclusions

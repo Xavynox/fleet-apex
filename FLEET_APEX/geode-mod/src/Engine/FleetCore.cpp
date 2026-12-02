@@ -2,6 +2,9 @@
 #include "Profiler.h"
 #include "LevelAnalyzer.h"
 #include "AdaptiveEngine.h"
+#include "CPULiberationEngine.h"
+#include "GPUAssistEngine.h"
+#include "ParticleBudget.h"
 
 #include <string>
 
@@ -47,6 +50,7 @@ bool FleetCore::initialize() {
     m_profiler->setHistorySize(m_config.frameHistorySize);
     m_adaptiveEngine->setPerformanceMode(m_config.defaultMode);
     m_adaptiveEngine->setTargetFrameRate(60.0);
+    applyOptimizationPolicy();
 
     m_sessionState = SessionState::NONE;
     m_paused = false;
@@ -132,7 +136,90 @@ void FleetCore::setConfig(const Config& config) {
         m_profiler->setProfilingEnabled(config.enableProfiling);
         m_profiler->setHistorySize(config.frameHistorySize);
         m_adaptiveEngine->setPerformanceMode(config.defaultMode);
+        applyOptimizationPolicy();
     }
+}
+
+void FleetCore::applyOptimizationPolicy() {
+    if (!m_adaptiveEngine) return;
+
+    OptimizationLayer::Policy policy = m_adaptiveEngine->optimization().policy();
+
+    // Config flags drive the policy. Nothing is applied by setting a flag:
+    // every action still passes the capability check in the layer.
+    policy.automationEnabled = m_config.enableAutoOptimization;
+    policy.cpuSpriteFastPath = m_config.enableSpriteFastPath;
+    policy.cpuParticleBudget = m_config.enableParticleBudget;
+    policy.diagnosticsWorkload = m_config.enableDiagnosticsWorkload;
+    policy.gpuBatchFilter = m_config.enableGpuBatchFilter;
+    policy.gpuTimer = m_config.enableGpuTimer;
+    policy.gpuParticleRenderAssist = m_config.enableGpuParticleRenderAssist;
+
+    switch (m_config.defaultMode) {
+        case AdaptiveEngine::PerformanceMode::SAFE:
+        case AdaptiveEngine::PerformanceMode::BALANCED:
+            policy.profile = PerformanceProfile::Balanced;
+            break;
+        case AdaptiveEngine::PerformanceMode::PERFORMANCE:
+        case AdaptiveEngine::PerformanceMode::TURBO:
+            policy.profile = PerformanceProfile::Performance;
+            break;
+        case AdaptiveEngine::PerformanceMode::CUSTOM:
+            policy.profile = PerformanceProfile::Custom;
+            break;
+    }
+
+    m_adaptiveEngine->optimization().setPolicy(policy);
+
+    // Particle budget is applied before buffers are allocated by the creation
+    // hook, so the configuration lives on the CPU engine.
+    ParticleBudgetConfig budget;
+    budget.enabled = m_config.enableParticleBudget;
+    budget.maxParticles = m_config.particleBudget;
+    m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
+}
+
+OptimizationLayer& FleetCore::optimization() {
+    return m_adaptiveEngine->optimization();
+}
+
+const OptimizationLayer& FleetCore::optimization() const {
+    return m_adaptiveEngine->optimization();
+}
+
+Benchmark& FleetCore::benchmark() {
+    return m_adaptiveEngine->benchmark();
+}
+
+MemoryProbe& FleetCore::memoryProbe() {
+    return m_adaptiveEngine->memoryProbe();
+}
+
+void FleetCore::setMemorySource(MemorySource* source) {
+    if (m_adaptiveEngine) m_adaptiveEngine->setMemorySource(source);
+}
+
+bool FleetCore::beginBenchmark(const std::string& conditions) {
+    return m_adaptiveEngine && m_adaptiveEngine->beginBenchmark(conditions);
+}
+
+void FleetCore::stopBenchmark() {
+    if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();
+}
+
+bool FleetCore::benchmarkRecording() const {
+    return m_adaptiveEngine && m_adaptiveEngine->benchmarkRecording();
+}
+
+void FleetCore::setGpuTimerRing(GpuTimerRing* ring) {
+    m_gpuTimer = ring;
+    if (m_adaptiveEngine) m_adaptiveEngine->setGpuTimerRing(ring);
+    if (m_adaptiveEngine) m_adaptiveEngine->gpuAssist().setTimerRing(ring);
+}
+
+void FleetCore::onGpuTimeSample(double ms) {
+    if (!m_profiler) return;
+    m_profiler->recordGpuTime(ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +326,10 @@ void FleetCore::endSessionInternal() {
     }
 
     m_adaptiveEngine->endSession();
+
+    // A benchmark cannot describe a level that has ended.
+    if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();
+    m_framesSinceMemoryPoll = 0;
 }
 
 void FleetCore::onLevelExit() {
@@ -284,6 +375,28 @@ void FleetCore::onFrameObserved() {
     if (m_paused) return;
 
     m_profiler->onFrameObserved();
+
+    // A completed, validated GPU query commits a separate GPU metric. The ring
+    // never blocks, and a pending or disjoint query commits nothing.
+    if (m_gpuTimer) {
+        double gpuMs = 0.0;
+        if (m_gpuTimer->poll(gpuMs) == GpuTimerRing::Status::Sample) {
+            onGpuTimeSample(gpuMs);
+        }
+    }
+
+    // Process memory is polled on a bounded cadence, never every frame, and an
+    // unavailable read invalidates the metric instead of keeping a stale value.
+    ++m_framesSinceMemoryPoll;
+    if (m_framesSinceMemoryPoll >= 60) {
+        m_framesSinceMemoryPoll = 0;
+        uint64_t memoryMb = 0;
+        if (m_adaptiveEngine->memoryProbe().poll(memoryMb)) {
+            m_profiler->setMemoryUsage(memoryMb);
+        } else {
+            m_profiler->invalidateMemoryUsage();
+        }
+    }
 
     // Passive analysis runs here, independent of enableAutoOptimization (which
     // only gates the actuation layer). update() is throttled internally.

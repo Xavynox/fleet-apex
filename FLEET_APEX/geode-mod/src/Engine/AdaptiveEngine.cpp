@@ -6,6 +6,7 @@
 #include "GPUAssistEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <string>
 
@@ -34,20 +35,26 @@ namespace {
 AdaptiveEngine::AdaptiveEngine(Profiler& profiler, LevelAnalyzer& analyzer)
     : m_profiler(profiler)
     , m_analyzer(analyzer)
+    , m_optimization(std::make_unique<OptimizationLayer>())
     , m_bottleneckClassifier(std::make_unique<BottleneckClassifier>(profiler))
     , m_cpuLiberation(std::make_unique<CPULiberationEngine>(profiler, analyzer))
     , m_gpuAssist(std::make_unique<GPUAssistEngine>(profiler, analyzer))
     , m_mode(PerformanceMode::SAFE)
-    , m_isOptimized(false)
     , m_hasEnoughData(false)
 {
     m_analysis.frameTimeCondition = "unavailable";
+    m_cpuLiberation->setOptimizationLayer(m_optimization.get());
+    m_gpuAssist->setOptimizationLayer(m_optimization.get());
+    // Fresh install: BALANCED, automation OFF. Only the no-visual-change
+    // fast-path is permitted, and nothing is applied until the player (or the
+    // opt-in automation) asks for it.
+    m_optimization->setProfile(PerformanceProfile::Balanced);
 }
 
 AdaptiveEngine::~AdaptiveEngine() = default;
 
 void AdaptiveEngine::initialize() {
-    m_isOptimized = false;
+    m_optimization->reset();
     m_hasEnoughData = false;
     m_runtimeState = RuntimeState();
     m_pendingDecisions.clear();
@@ -79,13 +86,17 @@ void AdaptiveEngine::resetAnalysisState() {
 void AdaptiveEngine::beginSession(uint64_t generation) {
     m_sessionGeneration = generation;
     m_bottleneckClassifier->clearHistory();
+    // A new level starts with nothing applied and fresh per-session limits.
+    m_optimization->beginSession();
     resetAnalysisState();
     m_runtimeState = RuntimeState();
 }
 
 void AdaptiveEngine::endSession() {
     // The session is over: no result may survive that could be mistaken for a
-    // reading of whatever is loaded next.
+    // reading of whatever is loaded next, and every optimisation is rolled
+    // back so nothing carries into the next level.
+    m_optimization->endSession();
     m_sessionGeneration = 0;
     resetAnalysisState();
     m_analysis.activeSession = false;
@@ -96,6 +107,16 @@ void AdaptiveEngine::endSession() {
 
 void AdaptiveEngine::update() {
     const auto& snapshot = m_profiler.getSnapshot();
+
+    // Feed the adaptive diagnostics workload policy and the optional benchmark
+    // with the latest accepted interval. Both are observation only.
+    if (snapshot.hasValidData && snapshot.current.frameTimeMs > 0.0) {
+        m_optimization->observeFrame(snapshot.current.frameTimeMs,
+                                     getTargetFrameTimeMs());
+        if (m_benchmark.isRecording()) {
+            m_benchmark.addFrame(snapshot.current.frameTimeMs);
+        }
+    }
 
     // Cheap early-out: nothing has been measured for this session yet.
     if (!snapshot.hasValidData) {
@@ -109,8 +130,12 @@ void AdaptiveEngine::update() {
     // the sample counter went backwards (a session reset) or the session changed.
     const bool generationChanged = m_analyzedGeneration != m_sessionGeneration;
     const bool windowReset = snapshot.frameSamples < m_lastAnalyzedSampleCount;
+    // The analysis cadence follows the diagnostics workload policy: it slows
+    // down only FLEET APEX's own work when frames are slow, and never drops
+    // an authoritative frame measurement.
+    const int cadence = diagnosticsAnalysisCadence();
     const bool cadenceDue =
-        snapshot.frameSamples >= m_lastAnalyzedSampleCount + kAnalysisSampleInterval;
+        snapshot.frameSamples >= m_lastAnalyzedSampleCount + static_cast<size_t>(cadence);
 
     if (generationChanged || windowReset || cadenceDue) {
         analyze();
@@ -142,7 +167,8 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     result.samplesSinceOrderedRecompute = current.samplesSinceOrderedRecompute;
     result.cpuCallbackMeasured = current.cpuTimeValid;
     if (result.cpuCallbackMeasured) result.cpuCallbackMs = current.cpuTimeMs;
-    result.gpuTimeAvailable = current.gpuTimeValid;  // false on every platform
+    // True only when a verified GPU timer produced a sample.
+    result.gpuTimeAvailable = current.gpuTimeValid;
     result.callbackMeasurementCount = current.callbackMeasurements;
 
     // --- Classification -----------------------------------------------------
@@ -203,6 +229,38 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     }
     result.diagnostic = oss.str();
 
+    // --- Automatic optimisation (opt-in, capability-checked, reversible) -----
+    Evidence evidence;
+    evidence.hasFrameData = result.hasFrameData;
+    evidence.sampleCount = result.sampleCount;
+    evidence.sufficient = result.sufficientSamples;
+    evidence.averageFrameTimeMs = result.averageFrameTimeMs;
+    evidence.targetFrameTimeMs = getTargetFrameTimeMs();
+    evidence.orderedFresh = result.orderedStatisticsFresh;
+    evidence.hasWorst = result.hasFrameData;
+    evidence.worstFrameTimeMs = current.worstFrameTimeMs;
+    evidence.hasP99 = result.hasFrameData;
+    evidence.p99FrameTimeMs = current.p99FrameTimeMs;
+
+    const Decision decision = m_optimization->evaluate(evidence);
+    if (decision.act) {
+        const bool hasMeasurement =
+            result.hasAverageFrameTime && std::isfinite(result.averageFrameTimeMs);
+        if (decision.rollback) {
+            m_optimization->rollback(decision.feature, result.averageFrameTimeMs,
+                                     hasMeasurement);
+        } else {
+            m_optimization->apply(decision.feature, decision.reason,
+                                  result.averageFrameTimeMs, hasMeasurement);
+        }
+    }
+
+    result.shouldOptimize = decision.act && !decision.rollback;
+    result.automationEnabled = m_optimization->policy().automationEnabled;
+    result.appliedActions = static_cast<uint32_t>(m_optimization->appliedCount());
+    result.automationReason = decision.reason;
+    result.profile = m_optimization->profile();
+
     m_analysis = result;
     m_hasAnalysis = true;
     m_lastAnalyzedSampleCount = snapshot.frameSamples;
@@ -258,8 +316,8 @@ AdaptiveEngine::Report AdaptiveEngine::getReport() const {
     report.hasCpuCallbackTime = current.cpuTimeValid;
     report.cpuCallbackMs = current.cpuTimeValid ? current.cpuTimeMs : 0.0;
 
-    report.gpuTimeAvailable = current.gpuTimeValid;   // false: no validated timer
-    report.memoryAvailable = current.memoryValid;     // false: no producer
+    report.gpuTimeAvailable = current.gpuTimeValid;   // only a verified timer
+    report.memoryAvailable = current.memoryValid;     // set only by the probe
     report.objectCountAvailable = current.objectCountValid;
 
     report.status = report.hasSufficientData ? "Diagnostics active"
@@ -272,17 +330,49 @@ AdaptiveEngine::Report AdaptiveEngine::getReport() const {
         << (report.hasCpuCallbackTime
                 ? std::to_string(static_cast<int>(report.cpuCallbackMs)) + " ms"
                 : std::string("N/A"))
-        << ", GPU: N/A  Memory: N/A";
+        << ", GPU: " << (report.gpuTimeAvailable ? "measured" : "N/A")
+        << "  Memory: " << (report.memoryAvailable ? "measured" : "N/A");
     if (m_hasAnalysis && m_analysis.structuralAvailable) {
         oss << ", objects=" << m_analysis.totalObjects;
     }
     report.dataAvailability = oss.str();
 
-    // Observation only: this engine never applies optimizations.
-    report.shouldOptimize = false;
-    report.recommendedAction = "Monitor and maintain";
+    // Automatic optimisation is opt-in; the report says what the automation
+    // actually decided rather than always claiming it did nothing.
+    report.shouldOptimize = m_hasAnalysis && m_analysis.shouldOptimize;
+    report.recommendedAction = (m_hasAnalysis && m_analysis.automationEnabled)
+                                   ? m_analysis.automationReason
+                                   : std::string("Monitor and maintain");
 
     return report;
+}
+
+bool AdaptiveEngine::isOptimized() const {
+    return m_optimization != nullptr && m_optimization->anyApplied();
+}
+
+void AdaptiveEngine::setProfile(PerformanceProfile profile) {
+    m_optimization->setProfile(profile);
+}
+
+size_t AdaptiveEngine::diagnosticsRescanSlice() const {
+    return m_optimization ? m_optimization->diagnosticsRescanSlice()
+                          : OptimizationLayer::kFullRescanSlice;
+}
+
+int AdaptiveEngine::diagnosticsAnalysisCadence() const {
+    return m_optimization ? m_optimization->diagnosticsAnalysisCadence()
+                          : OptimizationLayer::kFullAnalysisCadence;
+}
+
+bool AdaptiveEngine::beginBenchmark(const std::string& conditions) {
+    if (m_benchmark.isRecording()) return false;
+    m_benchmark.begin(conditions, getTargetFrameTimeMs());
+    return true;
+}
+
+void AdaptiveEngine::stopBenchmark() {
+    m_benchmark.stop();
 }
 
 } // namespace fleetapex

@@ -31,6 +31,7 @@
 #include "BottleneckClassifier.h"
 #include "CPULiberationEngine.h"
 #include "GPUAssistEngine.h"
+#include "UI/EngineView.h"
 #include "UI/Presentation.h"
 
 #include <cstdio>
@@ -146,6 +147,7 @@ struct Harness {
         v.gpuAssistEnabled = core.getConfig().enableGPUAssist;
         v.cpuLiberationImplemented = core.getAdaptiveEngine().cpuLiberationImplemented();
         v.gpuAssistImplemented = core.getAdaptiveEngine().gpuAssistImplemented();
+        v.optimization = makeOptimizationView(core);
         return v;
     }
 };
@@ -482,7 +484,9 @@ void test_optimisationStubs() {
 
     CPULiberationEngine cpu(profiler, analyzer);
     cpu.enable();
-    CHECK(!cpu.isImplemented());
+    // v0.5 implements the safe sprite fast-path and the particle budget;
+    // the legacy structural actions are still NOT IMPLEMENTED.
+    CHECK(cpu.isImplemented());
     CHECK(contains(cpu.getStatus(), "NOT IMPLEMENTED"));
     // Every action reports NOT IMPLEMENTED, never success.
     CHECK(!cpu.executeAction(CPULiberationEngine::CPULiberationAction::STATIC_CACHING));
@@ -496,7 +500,9 @@ void test_optimisationStubs() {
 
     GPUAssistEngine gpu(profiler, analyzer);
     gpu.enable();
-    CHECK(!gpu.isImplemented());
+    // The batch filter and the GPU timer exist; GPU compute does not, and the
+    // status still says so.
+    CHECK(gpu.isImplemented());
     CHECK(contains(gpu.getStatus(), "NOT IMPLEMENTED"));
     CHECK(gpu.analyze().empty());   // no verifiable candidate
     CHECK(gpu.getHistory().empty());
@@ -509,31 +515,40 @@ void test_optimisationStubs() {
     h.frames(20, 16.67);
     const auto result = h.core.getAdaptiveEngine().analyze();
     CHECK(!result.shouldOptimize);
+    // Automatic optimisation is off by default, so nothing is applied, even
+    // though both subsystems now carry real actuation code.
     CHECK(!h.core.getAdaptiveEngine().isOptimized());
-    CHECK(!h.core.getAdaptiveEngine().cpuLiberationImplemented());
-    CHECK(!h.core.getAdaptiveEngine().gpuAssistImplemented());
+    CHECK(h.core.getAdaptiveEngine().cpuLiberationImplemented());
+    CHECK(h.core.getAdaptiveEngine().gpuAssistImplemented());
 
-    // The dashboard reflects the engine's own implementation report.
+    // The dashboard reads the engine's own capability table, not a flag.
     const auto view = h.view();
     const auto dashboard = buildDashboard(view, PresentationOptions{});
-    const auto* cpuCapability = findMetric(dashboard.planned.metrics, "CPU LIBERATION");
-    const auto* gpuCapability = findMetric(dashboard.planned.metrics, "GPU ASSIST");
+    const auto* cpuCapability =
+        findDashboardMetric(dashboard, "CPU sprite draw fast-path");
+    const auto* gpuCapability = findDashboardMetric(dashboard, "Batch render filter");
     REQUIRE(cpuCapability != nullptr);
     REQUIRE(gpuCapability != nullptr);
-    CHECK_EQ_STR(cpuCapability->value, "NOT IMPLEMENTED");
-    CHECK_EQ_STR(gpuCapability->value, "NOT IMPLEMENTED");
-    const auto* applied = findMetric(dashboard.planned.metrics, "APPLIED OPTIMISATIONS");
+    CHECK_EQ_STR(cpuCapability->value, "AVAILABLE");
+    // The batch filter needs device verification, so it is not permitted yet.
+    CHECK_EQ_STR(gpuCapability->value, "DISABLED BY POLICY");
+    const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
     REQUIRE(applied != nullptr);
     CHECK_EQ_STR(applied->value, "NONE");
 
-    // Flipping the engine status would be reported; with the real engines it is
-    // never true, so the interface can never claim a capability it lacks.
+    // GPU compute is genuinely not implemented, and the dashboard says so.
+    const auto* compute = findMetric(dashboard.planned.metrics, "GPU COMPUTE FILTERING");
+    REQUIRE(compute != nullptr);
+    CHECK_EQ_STR(compute->value, "NOT IMPLEMENTED");
+
+    // A view without the actuation layer can never claim a capability.
     EngineView claimed = view;
-    claimed.cpuLiberationImplemented = true;
+    claimed.optimization.available = false;
     const auto claimedDashboard = buildDashboard(claimed, PresentationOptions{});
-    const auto* claimedCpu = findMetric(claimedDashboard.planned.metrics, "CPU LIBERATION");
-    REQUIRE(claimedCpu != nullptr);
-    CHECK_EQ_STR(claimedCpu->value, "IMPLEMENTED");
+    const auto* claimedState =
+        findDashboardMetric(claimedDashboard, "OPTIMISATION STATE");
+    REQUIRE(claimedState != nullptr);
+    CHECK_EQ_STR(claimedState->value, "UNAVAILABLE");
 }
 
 // ---------------------------------------------------------------------------

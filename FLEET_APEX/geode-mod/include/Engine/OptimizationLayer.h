@@ -1,0 +1,276 @@
+/**
+ * FLEET APEX v0.5 - OptimizationLayer
+ *
+ * The actuation layer: it owns which optimisation is APPLIED, records why, and
+ * rolls it back. It is deliberately free of Geode and Cocos2d so every rule is
+ * unit-testable on a desktop compiler.
+ *
+ * ---------------------------------------------------------------------------
+ * SEPARATION OF CONCERNS
+ * ---------------------------------------------------------------------------
+ *   measurement   Profiler (frame intervals, CPU callback duration, GPU time)
+ *   analysis      BottleneckClassifier / AdaptiveEngine (interpretation)
+ *   actuation     THIS layer (apply / rollback, history, limits)
+ *
+ * The layer never measures anything. It consumes measured Evidence and the
+ * player's Policy, decides, and records the decision. A feature is only ever
+ * reported as APPLIED when `apply()` actually ran and the capability check
+ * passed.
+ *
+ * ---------------------------------------------------------------------------
+ * SAFETY RULES
+ * ---------------------------------------------------------------------------
+ *   - Nothing is applied unless the player's policy permits it. Automatic
+ *     optimisation is opt-in and OFF by default.
+ *   - A capability check runs before every apply. A feature that is not
+ *     implemented (GPU compute) can never be applied, and a rendering feature
+ *     that needs device verification cannot be applied until that verification
+ *     flag is set.
+ *   - Automatic decisions require sustained, sufficient, measured evidence.
+ *     Hysteresis, a cooldown, a per-session action limit and a rollback limit
+ *     prevent acting on a single bad frame.
+ *   - Every apply is recorded with an explanation and, when measured, the
+ *     before value; every rollback records the after value. The history is
+ *     what the dashboard reports, and it survives the session.
+ *   - `endSession()` rolls every applied optimisation back, so nothing
+ *     survives into the next level. The player's saved policy is never
+ *     rewritten by an automatic decision.
+ */
+
+#ifndef FLEET_APEX_OPTIMIZATION_LAYER_H
+#define FLEET_APEX_OPTIMIZATION_LAYER_H
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fleetapex {
+
+enum class PerformanceProfile {
+    /// Normal visual quality; only no-visual-change optimisations.
+    Balanced = 0,
+    /// Rendering optimisations and consented particle budgets.
+    Performance,
+    /// Individual feature controls, unchanged by presets.
+    Custom,
+    /// Pick supported actions from valid runtime evidence.
+    Auto
+};
+
+enum class OptimizationFeature {
+    CpuSpriteFastPath = 0,
+    CpuParticleBudget,
+    DiagnosticsWorkload,
+    GpuBatchFilter,
+    GpuTimer,
+    GpuParticleRenderAssist,
+    GpuCompute,
+    Count
+};
+
+enum class ActionRisk {
+    /// No visual change and no gameplay change.
+    None = 0,
+    /// Reduces visual density or rendering work.
+    Low,
+    /// Depends on a platform path that has not been device-verified.
+    Medium
+};
+
+struct FeatureSpec {
+    const char* id;
+    const char* name;
+    bool implemented;
+    bool changesVisuals;
+    bool requiresConsent;
+    const char* limitation;
+};
+
+/// One applied or rolled-back optimisation. Everything a report needs.
+struct ActionRecord {
+    /// Monotonic id, so a report can name the exact action.
+    uint32_t id = 0;
+    OptimizationFeature feature = OptimizationFeature::CpuSpriteFastPath;
+    ActionRisk risk = ActionRisk::None;
+    /// True for an applied record, false for a rolled-back one.
+    bool applied = false;
+    std::string explanation;
+
+    /// Measured frame time before the action, when one was available.
+    double beforeValue = 0.0;
+    bool hasBefore = false;
+    /// Measured frame time after rollback, when one was available.
+    double afterValue = 0.0;
+    bool hasAfter = false;
+    /// The session this record belongs to.
+    uint32_t session = 0;
+};
+
+/// Measured evidence. Missing values arrive as `has* == false`, never as 0.
+struct Evidence {
+    bool hasFrameData = false;
+    size_t sampleCount = 0;
+    bool sufficient = false;
+    double averageFrameTimeMs = 0.0;
+    double targetFrameTimeMs = 0.0;
+    bool orderedFresh = false;
+    double worstFrameTimeMs = 0.0;
+    bool hasWorst = false;
+    double p99FrameTimeMs = 0.0;
+    bool hasP99 = false;
+};
+
+struct Decision {
+    /// True when the caller should apply or roll back `feature`.
+    bool act = false;
+    /// True when `act` means roll back rather than apply.
+    bool rollback = false;
+    OptimizationFeature feature = OptimizationFeature::CpuSpriteFastPath;
+    /// Why. Human-readable, and always reflects the evidence used.
+    std::string reason;
+};
+
+class OptimizationLayer {
+public:
+    struct Policy {
+        PerformanceProfile profile = PerformanceProfile::Balanced;
+
+        /// Opt-in. Automatic optimisation is OFF on a fresh install.
+        bool automationEnabled = false;
+
+        // Per-feature player controls. Defaults enable only the optimisations
+        // that cannot change the visible frame and do not need device
+        // verification.
+        bool cpuSpriteFastPath = true;
+        bool cpuParticleBudget = false;
+        bool diagnosticsWorkload = true;
+        bool gpuBatchFilter = false;
+        bool gpuTimer = true;
+        bool gpuParticleRenderAssist = false;
+
+        /// Set only after a real device verification showed visual equivalence
+        /// for the rendering features. Never enabled by a preset.
+        bool gpuRenderingVerified = false;
+    };
+
+    // --- Decision thresholds ----------------------------------------------
+    /// Frame time above this multiple of the target counts as over target.
+    static constexpr double kOverTargetFactor = 1.15;
+    /// Frame time above this multiple after an apply forces a rollback.
+    static constexpr double kRollbackFactor = 1.45;
+    /// Minimum measured samples before automation may act at all.
+    static constexpr size_t kMinEvidenceSamples = 30;
+    /// Consecutive over-target analysis passes before acting.
+    static constexpr int kSustainedPassesRequired = 3;
+    /// Analysis passes to wait after an action before considering another.
+    static constexpr int kCooldownPasses = 6;
+    /// Per-session caps, so automation cannot act indefinitely.
+    static constexpr uint32_t kMaxActionsPerSession = 8;
+    static constexpr uint32_t kMaxRollbacksPerSession = 4;
+
+    // --- Adaptive diagnostics workload ------------------------------------
+    static constexpr int kDegradedFramesForReducedWorkload = 45;
+    static constexpr int kRecoveredFramesForFullWorkload = 120;
+    static constexpr size_t kFullRescanSlice = 192;
+    static constexpr size_t kReducedRescanSlice = 64;
+    static constexpr int kFullAnalysisCadence = 10;
+    static constexpr int kReducedAnalysisCadence = 25;
+
+    OptimizationLayer() = default;
+    ~OptimizationLayer() = default;
+
+    // --- Policy -----------------------------------------------------------
+    void setPolicy(const Policy& policy) { m_policy = policy; }
+    const Policy& policy() const { return m_policy; }
+    /// Apply a preset's defaults. Custom leaves the current flags untouched.
+    void setProfile(PerformanceProfile profile);
+    PerformanceProfile profile() const { return m_policy.profile; }
+
+    /// The fixed capability table. Never derived from a config flag.
+    static const FeatureSpec& spec(OptimizationFeature feature);
+
+    // --- Session ----------------------------------------------------------
+    /// A new level session. Drops any applied state and per-session counters;
+    /// keeps the player's policy and the action history.
+    void beginSession();
+    /// Roll every applied optimisation back and close the session.
+    void endSession();
+    /// Roll back and forget everything (mod shutdown / test reset).
+    void reset();
+
+    // --- Capability checks ------------------------------------------------
+    /// True when this feature is implemented AND permitted by the policy.
+    bool canApply(OptimizationFeature feature) const;
+    /// Human-readable reason "canApply()" is false. Empty when it is true.
+    std::string whyNot(OptimizationFeature feature) const;
+
+    // --- Actuation --------------------------------------------------------
+    bool apply(OptimizationFeature feature, const std::string& explanation,
+               double beforeValue = 0.0, bool hasBefore = false);
+    bool rollback(OptimizationFeature feature, double afterValue = 0.0,
+                  bool hasAfter = false);
+    /// Roll back every applied feature. Returns the number rolled back.
+    size_t rollbackAll(double afterValue = 0.0, bool hasAfter = false);
+
+    bool isApplied(OptimizationFeature feature) const;
+    bool anyApplied() const;
+    size_t appliedCount() const;
+    /// Record id of the currently applied action for this feature, or 0.
+    uint32_t recordIdFor(OptimizationFeature feature) const;
+
+    const std::vector<ActionRecord>& history() const { return m_history; }
+    const ActionRecord* lastRecord() const;
+
+    // --- Automatic decision ----------------------------------------------
+    /// Decide from measured evidence only. Applying is the caller's job: it
+    /// calls apply()/rollback() with the returned feature, so the measured
+    /// before/after value is recorded by the caller that has it.
+    Decision evaluate(const Evidence& evidence);
+
+    // --- Diagnostics workload --------------------------------------------
+    /// Feed one observed frame interval so the workload policy can adapt.
+    void observeFrame(double frameTimeMs, double targetFrameTimeMs);
+    size_t diagnosticsRescanSlice() const {
+        return m_workloadReduced ? kReducedRescanSlice : kFullRescanSlice;
+    }
+    int diagnosticsAnalysisCadence() const {
+        return m_workloadReduced ? kReducedAnalysisCadence : kFullAnalysisCadence;
+    }
+    bool diagnosticsReduced() const { return m_workloadReduced; }
+
+    // --- Reporting counters ----------------------------------------------
+    uint32_t actionsApplied() const { return m_actionsApplied; }
+    uint32_t rollbacksPerformed() const { return m_rollbacksPerformed; }
+    uint32_t sessionId() const { return m_session; }
+
+private:
+    void applyProfileDefaults(PerformanceProfile profile);
+    ActionRisk riskOf(OptimizationFeature feature) const;
+    void capHistory();
+
+    Policy m_policy;
+
+    bool m_applied[static_cast<size_t>(OptimizationFeature::Count)] = {};
+    uint32_t m_recordIds[static_cast<size_t>(OptimizationFeature::Count)] = {};
+
+    std::vector<ActionRecord> m_history;
+    uint32_t m_nextRecordId = 1;
+    uint32_t m_actionsApplied = 0;
+    uint32_t m_rollbacksPerformed = 0;
+    uint32_t m_session = 0;
+
+    int m_sustainedBadPasses = 0;
+    int m_cooldownPasses = 0;
+
+    int m_degradedFrames = 0;
+    int m_recoveredFrames = 0;
+    bool m_workloadReduced = false;
+
+    /// Bound on retained history, so a long session cannot grow memory.
+    static constexpr size_t kMaxHistory = 64;
+};
+
+} // namespace fleetapex
+
+#endif // FLEET_APEX_OPTIMIZATION_LAYER_H

@@ -22,6 +22,10 @@ namespace ui {
 /// copy everything they display.
 EngineView makeEngineView(FleetCore& core);
 
+/// Build the live optimisation view. Exposed so any display that composes its
+/// own EngineView reads the actuation layer through exactly one path.
+OptimizationView makeOptimizationView(FleetCore& core);
+
 } // namespace ui
 } // namespace fleetapex
 

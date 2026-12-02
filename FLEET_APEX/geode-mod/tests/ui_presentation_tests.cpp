@@ -25,6 +25,7 @@
  */
 
 #include "FleetCore.h"
+#include "UI/EngineView.h"
 #include "UI/Presentation.h"
 #include "UI/UIPreferences.h"
 
@@ -141,6 +142,9 @@ struct Harness {
         v.autoOptimizationEnabled = core.getConfig().enableAutoOptimization;
         v.cpuLiberationEnabled = core.getConfig().enableCPULiberation;
         v.gpuAssistEnabled = core.getConfig().enableGPUAssist;
+        v.cpuLiberationImplemented = core.getAdaptiveEngine().cpuLiberationImplemented();
+        v.gpuAssistImplemented = core.getAdaptiveEngine().gpuAssistImplemented();
+        v.optimization = makeOptimizationView(core);
         return v;
     }
 };
@@ -662,24 +666,31 @@ void test_optimisationFeaturesUnavailable() {
     h.frames(12, 16.67);
 
     auto view = h.view();
-    // Even with the configuration flags set, nothing may look implemented.
+    // Configuration flags alone must never make a feature look applied.
     view.cpuLiberationEnabled = true;
     view.gpuAssistEnabled = true;
     view.autoOptimizationEnabled = true;
 
     const auto dashboard = buildDashboard(view, PresentationOptions{});
-    for (const char* label : {"CPU LIBERATION", "GPU ASSIST", "ACTIVE AUTO OPTIMISATION"}) {
-        const auto* metric = findMetric(dashboard.planned, label);
-        REQUIRE(metric != nullptr);
-        CHECK_EQ_STR(metric->value, "NOT IMPLEMENTED");
-        CHECK(metric->state == ValueState::Unavailable);
-    }
-    CHECK_EQ_STR(dashboard.planned.title, "OPTIMISATION (NOT IMPLEMENTED)");
 
-    const auto* flag = findMetric(dashboard.planned, "CPU LIBERATION FLAG");
-    REQUIRE(flag != nullptr);
-    CHECK_EQ_STR(flag->value, "SET");  // reported as configuration, not capability
-    CHECK_EQ_STR(joinNotes(*flag), "stored configuration only");
+    // The live section reads the actuation layer, not the flags: nothing was
+    // applied, and automation is off by default.
+    const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
+    REQUIRE(applied != nullptr);
+    CHECK_EQ_STR(applied->value, "NONE");
+    const auto* automation = findDashboardMetric(dashboard, "AUTOMATIC OPTIMISATION");
+    REQUIRE(automation != nullptr);
+    CHECK_EQ_STR(automation->value, "OFF");
+
+    // Genuinely unimplemented capabilities stay explicitly labelled.
+    const auto* compute = findMetric(dashboard.planned, "GPU COMPUTE FILTERING");
+    REQUIRE(compute != nullptr);
+    CHECK_EQ_STR(compute->value, "NOT IMPLEMENTED");
+    CHECK(compute->state == ValueState::Unavailable);
+    const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
+    REQUIRE(batch != nullptr);
+    CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
+    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.5");
 }
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,15 @@ double Profiler::onFrameObserved() {
     return intervalMs;
 }
 
+void Profiler::recordGpuTime(double ms) {
+    // A GPU sample is only accepted when a real timer produced it, and only
+    // when it is finite, non-negative and plausible. It never writes
+    // frame-interval history.
+    if (!std::isfinite(ms) || ms < 0.0 || ms > kMaxIntervalMs) return;
+    m_snapshot.current.gpuTimeMs = ms;
+    m_snapshot.current.gpuTimeValid = true;
+}
+
 void Profiler::recordFrameInterval(double frameTimeMs) {
     if (!m_profilingEnabled) return;
     if (!isAcceptableInterval(frameTimeMs)) return;
@@ -170,12 +179,12 @@ void Profiler::commitInterval(double frameTimeMs) {
     frame.particleCount = m_actualParticleCount;
     frame.particleCountValid = m_particleCountValid;
 
-    // GPU time is not measured — explicitly false
-    frame.gpuTimeMs = 0.0;
-    frame.gpuTimeValid = false;
-    // Memory usage requires platform-specific measurement — unavailable
-    frame.memoryUsageMb = 0;
-    frame.memoryValid = false;
+    // GPU time and process memory are produced asynchronously by their own
+    // sources (recordGpuTime / setMemoryUsage) and invalidated explicitly
+    // when a source disappears. A frame commit must NOT clear them: otherwise
+    // the single GPU sample a ring ever committed would be discarded by the
+    // very next frame. Both stay invalid until a validated source sets them,
+    // so an unavailable metric is never shown as a measured zero.
 }
 
 void Profiler::recomputeOrderedStatistics() {
@@ -280,9 +289,10 @@ Profiler::BottleneckType Profiler::classifyBottleneck() {
             m_snapshot.bottleneck = BottleneckType::CPU_BOUND;
             m_snapshot.confidence = 0.7;
         } else if (gpuRatio > 0.7 && current.gpuTimeValid) {
-            // GPU-bound requires verified GPU measurement — unavailable here
+            // GPU-bound requires a verified GPU measurement; without the
+            // timer this branch is unreachable.
             m_snapshot.bottleneck = BottleneckType::GPU_BOUND;
-            m_snapshot.confidence = 0.3; // Low — GPU not measured
+            m_snapshot.confidence = 0.3; // Low confidence
         } else if (current.memoryUsageMb > 1000 && current.memoryValid) {
             m_snapshot.bottleneck = BottleneckType::MEMORY_BOUND;
             m_snapshot.confidence = 0.6;
@@ -438,7 +448,8 @@ std::map<std::string, double> Profiler::getMetricsMap() const {
     // must never be substituted for one another.
     metrics["frame_time_ms"] = c.frameTimeMs;
     metrics["cpu_time_ms"] = c.cpuTimeValid ? c.cpuTimeMs : 0.0;
-    metrics["gpu_time_ms"] = c.gpuTimeValid ? c.gpuTimeMs : 0.0;  // Always unavailable
+    // Only valid when a verified timer produced it; otherwise unavailable.
+    metrics["gpu_time_ms"] = c.gpuTimeValid ? c.gpuTimeMs : 0.0;
     metrics["objects"] = c.objectCountValid ? static_cast<double>(c.objectCount) : 0.0;
     metrics["visible_objects"] = c.visibleObjectCountValid ? static_cast<double>(c.visibleObjectCount) : 0.0;
     metrics["particles"] = c.particleCountValid ? static_cast<double>(c.particleCount) : 0.0;

@@ -352,6 +352,12 @@ public:
     }
     void invalidateMemoryUsage() { m_snapshot.current.memoryValid = false; m_snapshot.current.memoryUsageMb = 0; }
 
+    /// Commit a validated GPU execution-time sample produced by an
+    /// asynchronous timer-query backend. This is a SEPARATE metric: it never
+    /// touches the frame interval, the CPU callback duration or FPS, and it never
+    /// blocks on the GPU. Invalid or implausible values are rejected.
+    void recordGpuTime(double ms);
+
     // --- GPU time: intentionally not settable without a validated timer ---
     void markGpuTimeUnavailable() { m_snapshot.current.gpuTimeValid = false; m_snapshot.current.gpuTimeMs = 0.0; }
 

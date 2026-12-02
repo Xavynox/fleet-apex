@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.4.0 LANGUAGES CXX)
+project(fleet-apex VERSION 0.5.0 LANGUAGES CXX)
 
 # Single authoritative version source: the project() version above. The engine
 # string is compiled from it (FleetCore.h uses FLEET_APEX_VERSION), so the
@@ -45,6 +45,12 @@ set(APEX_CORE_SOURCES
     src/Engine/CPULiberationEngine.cpp
     src/Engine/GPUAssistEngine.cpp
     src/Engine/FleetCore.cpp
+    src/Engine/OptimizationLayer.cpp
+    src/Engine/RenderFilter.cpp
+    src/Engine/GpuTimer.cpp
+    src/Engine/ParticleBudget.cpp
+    src/Engine/Benchmark.cpp
+    src/Engine/MemoryProbe.cpp
 )
 
 # Header files
@@ -56,6 +62,12 @@ set(APEX_CORE_HEADERS
     include/Engine/CPULiberationEngine.h
     include/Engine/GPUAssistEngine.h
     include/Engine/FleetCore.h
+    include/Engine/OptimizationLayer.h
+    include/Engine/RenderFilter.h
+    include/Engine/GpuTimer.h
+    include/Engine/ParticleBudget.h
+    include/Engine/Benchmark.h
+    include/Engine/MemoryProbe.h
     include/APEXMod.h
 )
 

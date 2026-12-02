@@ -1,70 +1,122 @@
 # FLEET APEX
-### Geometry Dash performance diagnostics
+### Geometry Dash performance measurement, analysis and conservative optimisation
 
-**Measure the frame. Inspect the level. Follow the evidence.**
+**Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
-FLEET APEX is an experimental diagnostics mod for Geometry Dash. It provides an in-game view of frame pacing, the cost of the gameplay callback, and a structural picture of the loaded level as it changes. Its purpose is to help players understand the information the game exposes—not to promise an FPS boost or silently alter gameplay.
+FLEET APEX is a performance mod for Geometry Dash. v0.5 keeps everything that v0.4 measured and analysed, and adds a real, reversible optimisation layer: a narrow set of CPU and GPU-side improvements that either cannot change the visible frame, or are opt-in and clearly disclosed.
 
-## What v0.4 includes
+Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
 
-### Frame-time monitoring
-- Frame intervals observed during active gameplay, with FPS derived from valid intervals.
-- A retained frame history with average frame time, variance, spike count, and ordered statistics such as median, 99th percentile, and worst frame.
-- Freshness information for ordered statistics, so an older cached value is not presented as current.
-- Session-aware measurement: menu/loading time is not attributed to a level, and pause/resume resets the interval baseline to avoid counting the pause duration as a frame.
+## What v0.5 measures
+
+### Frame timing
+- Frame intervals observed during active gameplay, with FPS derived from valid intervals only.
+- Average, variance, spike count, median, P99 and worst frame, with explicit freshness information for the ordered statistics so an older cached figure is never presented as current.
+- Session-aware measurement: menu and loading frames are never attributed to a level, and a pause/resume discards the interval baseline so the pause duration cannot be counted as a frame.
 
 ### Gameplay callback timing
 - The per-frame gameplay callback (`GJBaseGameLayer::update`, inherited by `PlayLayer`) is bracketed with a scoped timer.
-- The reported figure is the CPU duration of that one callback. It is **not** the frame interval and **not** total CPU usage, and the interface never presents it as either.
-- A callback is measured at most once: a nested entry, a duplicated end, or an unbalanced end cannot produce or double-count a duration.
+- The figure reported is the CPU duration of that callback. It is **not** the frame interval and **not** total CPU usage.
+- A callback is measured at most once: a nested entry, a duplicated end, or an unbalanced end cannot commit a duration that was never started.
+
+### GPU execution time (new)
+- Asynchronous GPU timer queries, when the platform's graphics API supports them.
+- Queries are polled, never waited on: a pending query reports **pending**, not a fabricated number.
+- Disjoint or invalid results are rejected instead of being folded into a statistic.
+- GPU time is a separate metric: it is never added to, or confused with, the frame interval or the callback duration.
+- Where the platform has no timer support, GPU time is reported **unavailable**.
+
+### Process memory (new)
+- The process's resident set (working set / RSS), read from the platform.
+- It is labelled **process memory**, and it is **not** the Geometry Dash heap, not texture-memory accounting, and not the Java/ART heap.
+- Read on a bounded cadence, and marked unavailable when the platform cannot provide it.
 
 ### Level structure and object lifecycle
-- A scan of the level objects present after `PlayLayer::init`, giving object totals, a heuristic static/dynamic split, and spatial distribution across occupied regions.
+- A scan of the level objects present after `PlayLayer::init`: totals, a heuristic static/dynamic split, and the spatial distribution across occupied regions.
 - Objects are identified by their own unique id, so a repeated notification updates an object instead of counting it twice.
-- Objects added after the level loads (spawners, triggers) are tracked, and objects the game verifiably destroys are removed from the profile and from the spatial grid.
-- Spatial regions are maintained incrementally, and nothing is retained across a level exit.
-- A dimensionless structural-weight estimate derived from level content.
+- Objects added later (spawners, triggers) are tracked, and objects the game verifiably destroys are removed from the profile and the spatial grid.
+- A dimensionless structural-weight estimate derived from level content. It is a heuristic, never CPU time, GPU time or a rendering measurement.
 
-The structural-weight estimate is a heuristic, **not** CPU time, GPU time, a measured rendering cost, or an FPS prediction.
+### Benchmark mode (new)
+- An explicit, repeatable in-game benchmark. Recording starts on the first active gameplay frame, never in the pause menu.
+- Fixed-capacity buffers, so the per-frame path does not allocate.
+- Average, median, P95, P99, worst and 1% low frame times, plus the CPU callback duration and GPU time when measured.
+- A before/after comparison that is only offered when both runs hold enough samples and share a frame-time target. A single pair of runs is reported as a comparison, **not** as proven improvement.
 
-### In-game interface
-- A compact performance HUD during gameplay, with a dedicated **CPU CALLBACK** line.
-- A scrollable dashboard with frame-timing, level-structure, session, and display information.
-- An optional frame-time graph and controls for HUD visibility, graph visibility, level details, engine status, HUD position, and refresh rate.
-- A draggable APEX entry in the pause menu, with its position saved relative to the screen.
-- Dashboard refreshes preserve the current scroll position when its contents change.
+## What v0.5 optimises
+
+### CPU Liberation — sprite draw fast-path
+A sprite is not drawn when its draw provably cannot produce a pixel: an empty drawable, a zero scale on either axis, or fully transparent output.
+
+- Only affects sprites that reach `CCSprite::draw`. Level objects drawn by a sprite batch node are untouched.
+- `visit()` is never intercepted, so children still update and render.
+- No object state is written; the hook only decides whether to call the original draw.
+- Every uncertain case (NaN, infinity, unexpected state) fails open.
+- A strict per-frame budget falls back to the stock path for the rest of the frame.
+- Enabled by default because it cannot change the visible frame.
+
+### CPU Liberation — particle budget (not wired in v0.5)
+- The clamp rule is implemented and unit-tested: a requested particle count can be reduced before buffers would be allocated, and an invalid cap fails open instead of deleting an effect.
+- It is **not wired into particle creation** in this build. Geode 5.11.1 exposes no particle-creation binding that is verified on all four supported targets, so no particle creation is intercepted and no particle count is changed.
+- It is therefore reported as **NOT IMPLEMENTED**, not as an available feature that simply happens to be off.
+
+### Adaptive diagnostics workload
+- When frame intervals deteriorate, FLEET APEX slows **its own** analysis cadence and position-rescan slice, and restores them when performance recovers.
+- Hysteresis prevents it from reacting to a single slow frame.
+- It is labelled a **diagnostics workload** policy. It is not an FPS improvement guarantee, and it never discards an authoritative frame measurement.
+
+### GPU Assist — batch render filter (verification-gated)
+- A conservative, independently tested clipping predicate over quad bounds and the clipped viewport, with a strict per-frame processing budget.
+- Counting candidates never modifies the atlas: ordering, z-order, blending, texture bindings and vertex data are untouched.
+- Activation needs a verified vertex-buffer path and device verification. Until that exists, the filter never replaces the draw path, and reporting says so.
+
+### GPU Assist — particle render assist (verification-gated)
+- A render-only skip for particle systems whose bounds cannot reach the visible area. Simulation, emission and motion continue.
+- Gated on device verification, and off by default.
+
+## Automatic optimisation (opt-in)
+
+- Off on a fresh install. Selecting it in the profile is the player's consent.
+- Decisions use valid measurements only: frame-interval statistics and a valid classification. Missing GPU data is never treated as a GPU bottleneck.
+- Requires sustained evidence (several consecutive over-target passes), a minimum sample basis, a cooldown after each action, and a per-session action limit.
+- Every action passes a capability check first. An unimplemented feature can never be applied, and a rendering feature needs verification.
+- Every action is recorded with an explanation and, where measured, the before/after frame time.
+- A materially worse frame time after an action rolls that action back.
+- The level session ending, the mod shutting down, or the player disabling automation rolls everything back. A temporary automatic decision never overwrites saved preferences.
+
+## Profiles
+
+- **BALANCED** — normal visual quality, only optimisations with no visible change.
+- **PERFORMANCE** — permits the disclosed particle budget (still not wired in this build) and, once device-verified, the rendering filters.
+- **CUSTOM** — individual feature controls.
+- **AUTO** — selects supported actions from valid runtime evidence, with every safety check intact.
+
+## In-game interface
+
+- A compact performance HUD with dedicated **FPS**, **FRAME**, **STATE**, **CPU CALLBACK**, **GPU** and **STATS** lines.
+- A scrollable dashboard with frame timing, level structure, session, engine, and a new **OPTIMISATION** section showing the profile, automation state, applied actions, per-session actions and rollbacks, diagnostics workload, GPU timer availability, process-memory availability, benchmark state and per-feature status.
+- Every feature reports one of **APPLIED**, **AVAILABLE**, **DISABLED BY POLICY** or **NOT IMPLEMENTED**. ENABLED is never shown for code that does not exist.
+- Controls for HUD visibility, graph visibility, level details, engine status, HUD position and refresh rate, plus a draggable APEX entry in the pause menu whose position is saved.
 
 ## Measurement limitations
 
-FLEET APEX deliberately distinguishes measured values from unavailable ones. Every value says which it is:
+Every value says which it is: **missing**, **stale**, **insufficient**, **collecting**, **inactive**, or **valid**. Unavailable measurements stay unavailable; they are never replaced with plausible zeroes.
 
-- **missing** — nothing produced it in this build;
-- **stale** — a real value from an earlier state of the window;
-- **insufficient** — a real value on too few samples for a settled figure;
-- **valid** — measured and current.
-
-Unavailable in this build:
-
-- **GPU execution time:** not measured.
-- **Process memory and draw calls:** no verified runtime collector is connected.
-- **Visible-object and particle counts:** no verified runtime collector is connected.
-- **Movement:** GD 2.2081 exposes no hookable per-object movement callback, so positions are re-read in bounded slices a fraction of a second apart. A spatial bucket is not a continuous trace.
-- **Objects without a stable unique id:** not tracked individually.
-
-Unavailable measurements must remain marked unavailable. They must not be replaced with plausible-looking zeroes or estimates presented as real measurements.
-
-## Optimization status
-
-v0.4 is a passive-diagnostics release. CPU Liberation, GPU Assist, and active automatic optimization are **not implemented as working gameplay optimizations**. They remain disabled. Their action entry points report failure rather than success, their status is readable from the dashboard, and the mod does not claim to apply optimization actions or guarantee improved performance.
+Still unavailable in this build:
+- GPU compute filtering: no verified compute-shader path on the supported platforms.
+- GPU batch-filter activation and particle render-assist activation: require device verification.
+- Draw-call and visible-object counters, and particle counts: no verified runtime collector.
+- Continuous per-object movement: GD 2.2081 exposes no hookable movement callback, so positions are re-read in bounded slices.
+- Objects without a stable unique id are not tracked individually.
 
 ## Compatibility
 
-- Geometry Dash 2.2081
+- Geometry Dash 2.2081 (no 2.209 support)
 - Geode SDK target 5.11.1
-- CI build targets: Android ARM64, Android ARM32, Windows x64, and macOS
+- CI build targets: Android ARM64, Android ARM32, Windows x64, macOS
 
-FLEET APEX is under active development. Interpret each result using its validity, freshness, and measurement notes in the dashboard.
+Compilation and host tests are not device validation. No in-game visual equivalence, hook delivery or GPU timing on a device is claimed by this release.
 
 ---
 
-**FLEET APEX — Understand the bottleneck before attempting to change it.**
+**FLEET APEX — understand the bottleneck before changing it, then change only what you can prove safe.**

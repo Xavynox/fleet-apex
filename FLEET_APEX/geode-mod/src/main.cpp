@@ -43,6 +43,7 @@
 #include <Geode/DefaultInclude.hpp>
 
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCSprite.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -51,7 +52,9 @@
 #include <string>
 
 #include "FleetCore.h"
+#include "GpuTimer.h"
 #include "PerformanceHUD.h"
+#include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
 
@@ -61,6 +64,19 @@ using namespace fleetapex;
 
 // Global state
 static std::unique_ptr<FleetCore> g_core = nullptr;
+
+namespace {
+
+/// Shared per-frame processing budget for the sprite fast-path. Reset on each
+/// observed frame; once spent, the hook fails open for the rest of that frame.
+fleetapex::RenderFilterBudget g_renderBudget;
+fleetapex::RenderFilterStats g_renderStats;
+
+/// Asynchronous GPU timer ring. It has no backend until a platform one is
+/// installed, so GPU time is reported unavailable rather than invented.
+fleetapex::GpuTimerRing g_gpuTimer;
+
+} // namespace
 
 namespace {
 
@@ -99,6 +115,9 @@ $on_mod(Loaded) {
 
         g_core = std::make_unique<FleetCore>();
         g_core->setConfig(config);
+        // The GPU timer is measurement only: it never applies an optimisation
+        // and reports unavailable until a verified platform backend exists.
+        g_core->setGpuTimerRing(&g_gpuTimer);
 
         if (!g_core->initialize()) {
             log::error("FLEET APEX v0.4 failed to initialize");
@@ -162,6 +181,9 @@ namespace {
 // the dashboard schedules its own, so display work is independent of this hook.
 class $modify(APEXDirector, CCDirector) {
     void drawScene() {
+        // A new frame: the per-frame processing budgets start fresh.
+        g_renderBudget.beginFrame();
+
         // Observe the frame before doing any other work, so the interval is not
         // inflated by this hook's own bookkeeping.
         if (g_core && g_core->isReady() && g_core->getConfig().enableProfiling) {
@@ -188,9 +210,79 @@ class $modify(APEXDirector, CCDirector) {
             }
         }
 
+        // One asynchronous GPU query bracket per frame. It never blocks: a
+        // pending or disjoint query is simply not committed.
+        if (g_core && g_core->isReady() && g_gpuTimer.available()) {
+            g_gpuTimer.beginFrame();
+        }
+
         // Invoke original method exactly once per intercepted call
         // This preserves original behavior and prevents infinite recursion
         CCDirector::drawScene();
+
+        if (g_core && g_core->isReady() && g_gpuTimer.available()) {
+            g_gpuTimer.endFrame();
+        }
+    }
+};
+
+// ---------------------------------------------------------------------------
+// CPU Liberation: safe sprite draw fast-path (v0.5)
+// ---------------------------------------------------------------------------
+// MEASUREMENT POINT: CCDirector::drawScene() above.
+// OPTIMISATION POINT: CCSprite::draw(). A sprite whose draw provably cannot
+// produce a pixel is not drawn: its drawable is empty, one of its axes is
+// scaled to zero, or its output is fully transparent.
+//
+// THIS IS DELIBERATELY NARROW.
+//   - Only sprites that reach CCSprite::draw are affected. Level objects
+drawn by a CCSpriteBatchNode are drawn by the batch node, not by this hook,
+//     so the batched level-object path is untouched and not claimed as
+//     optimised.
+//   - visit() is never intercepted, so children still visit, update and
+//     render exactly as before.
+//   - Object state is never written: the hook only decides whether to call the
+//     original draw.
+//   - Every uncertain case (NaN/infinity, an unreadable state) fails open and
+//     calls the original draw.
+//   - A strict per-frame budget bounds the work: past it, the hook falls back
+//     to the stock path for the rest of that frame.
+//   - Disabled by configuration wins: with `enableSpriteFastPath` clear the
+//     hook only calls the original.
+class $modify(APEXSprite, cocos2d::CCSprite) {
+    void draw() {
+        if (!g_core || !g_core->isReady()) {
+            cocos2d::CCSprite::draw();
+            return;
+        }
+        if (!g_core->getConfig().enableSpriteFastPath) {
+            cocos2d::CCSprite::draw();
+            return;
+        }
+
+        // Budget first, so a pathological frame cannot turn this into a stall.
+        if (!g_renderBudget.tryAcquire()) {
+            cocos2d::CCSprite::draw();
+            return;
+        }
+        ++g_renderStats.spritesExamined;
+
+        const cocos2d::CCSize size = getContentSize();
+        fleetapex::SpriteDrawState state;
+        state.width = size.width;
+        state.height = size.height;
+        state.scaleX = getScaleX();
+        state.scaleY = getScaleY();
+        const GLubyte opacity = getOpacity();
+        state.opacity = static_cast<float>(opacity) / 255.f;
+
+        if (fleetapex::spriteDrawCanSkip(state)) {
+            ++g_renderStats.spritesSkipped;
+            g_renderBudget.recordSkipped();
+            return;   // no pixels can be produced; nothing else is changed
+        }
+
+        cocos2d::CCSprite::draw();
     }
 };
 

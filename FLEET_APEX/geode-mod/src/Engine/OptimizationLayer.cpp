@@ -1,0 +1,443 @@
+#include "OptimizationLayer.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fleetapex {
+
+namespace {
+
+constexpr size_t kFeatureCount = static_cast<size_t>(OptimizationFeature::Count);
+
+const FeatureSpec kSpecs[kFeatureCount] = {
+    /* CpuSpriteFastPath */
+    {"cpu.spriteFastPath", "CPU sprite draw fast-path", true, false, false,
+     "skips only sprites that provably cannot produce a pixel; batched level "
+     "quads are not affected"},
+    /* CpuParticleBudget */
+    {"cpu.particleBudget", "Particle allocation budget", false, true, true,
+     "the clamp is implemented and tested, but Geode 5.11.1 exposes no "
+     "particle-creation binding verified on all four targets, so it is not "
+     "wired into particle creation in this build"},
+    /* DiagnosticsWorkload */
+    {"diag.workload", "Diagnostics workload reduction", true, false, false,
+     "lowers only FLEET APEX's own analysis overhead; it changes neither game "
+     "behaviour nor an authoritative frame measurement"},
+    /* GpuBatchFilter */
+    {"gpu.batchFilter", "Batch render filter", true, false, false,
+     "the culling predicate is verified, but activation needs a verified "
+     "vertex-buffer path and device verification"},
+    /* GpuTimer */
+    {"gpu.timer", "GPU timer queries", true, false, false,
+     "requires GPU timer-query support; reports unavailable without it"},
+    /* GpuParticleRenderAssist */
+    {"gpu.particleCull", "Particle render assist", true, true, true,
+     "render-only skip of off-screen particle systems; simulation continues and "
+     "device verification is still required"},
+    /* GpuCompute */
+    {"gpu.compute", "GPU compute filtering", false, false, false,
+     "no verified compute-shader path is available on the supported platforms"},
+};
+
+} // namespace
+
+const FeatureSpec& OptimizationLayer::spec(OptimizationFeature feature) {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return kSpecs[static_cast<size_t>(OptimizationFeature::GpuCompute)];
+    return kSpecs[index];
+}
+
+ActionRisk OptimizationLayer::riskOf(OptimizationFeature feature) const {
+    const FeatureSpec& s = spec(feature);
+    if (s.requiresConsent) return ActionRisk::Low;
+    if (feature == OptimizationFeature::GpuBatchFilter ||
+        feature == OptimizationFeature::GpuParticleRenderAssist) {
+        return ActionRisk::Medium;
+    }
+    return ActionRisk::None;
+}
+
+void OptimizationLayer::applyProfileDefaults(PerformanceProfile profile) {
+    m_policy.profile = profile;
+    switch (profile) {
+        case PerformanceProfile::Balanced:
+            m_policy.automationEnabled = false;
+            m_policy.cpuSpriteFastPath = true;
+            m_policy.cpuParticleBudget = false;
+            m_policy.diagnosticsWorkload = true;
+            m_policy.gpuBatchFilter = false;
+            m_policy.gpuTimer = true;
+            m_policy.gpuParticleRenderAssist = false;
+            break;
+        case PerformanceProfile::Performance:
+            // Selecting Performance IS the player's consent for the optional
+            // particle budget. Rendering filters still need verification.
+            m_policy.automationEnabled = false;
+            m_policy.cpuSpriteFastPath = true;
+            m_policy.cpuParticleBudget = true;
+            m_policy.diagnosticsWorkload = true;
+            m_policy.gpuBatchFilter = m_policy.gpuRenderingVerified;
+            m_policy.gpuTimer = true;
+            m_policy.gpuParticleRenderAssist = m_policy.gpuRenderingVerified;
+            break;
+        case PerformanceProfile::Auto:
+            m_policy.automationEnabled = true;
+            m_policy.cpuSpriteFastPath = true;
+            m_policy.cpuParticleBudget = false;
+            m_policy.diagnosticsWorkload = true;
+            m_policy.gpuBatchFilter = false;
+            m_policy.gpuTimer = true;
+            m_policy.gpuParticleRenderAssist = false;
+            break;
+        case PerformanceProfile::Custom:
+            // Individual controls are the player's; never overwritten.
+            break;
+    }
+}
+
+void OptimizationLayer::setProfile(PerformanceProfile profile) {
+    applyProfileDefaults(profile);
+}
+
+bool OptimizationLayer::canApply(OptimizationFeature feature) const {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return false;
+
+    const FeatureSpec& s = kSpecs[index];
+    if (!s.implemented) return false;
+    if (m_applied[index]) return false;
+
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            return m_policy.cpuSpriteFastPath;
+        case OptimizationFeature::CpuParticleBudget:
+            return m_policy.cpuParticleBudget;
+        case OptimizationFeature::DiagnosticsWorkload:
+            return m_policy.diagnosticsWorkload;
+        case OptimizationFeature::GpuBatchFilter:
+            return m_policy.gpuBatchFilter && m_policy.gpuRenderingVerified;
+        case OptimizationFeature::GpuTimer:
+            return m_policy.gpuTimer;
+        case OptimizationFeature::GpuParticleRenderAssist:
+            return m_policy.gpuParticleRenderAssist && m_policy.gpuRenderingVerified;
+        case OptimizationFeature::GpuCompute:
+            return false;
+        case OptimizationFeature::Count:
+            break;
+    }
+    return false;
+}
+
+std::string OptimizationLayer::whyNot(OptimizationFeature feature) const {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return "unknown optimisation";
+    const FeatureSpec& s = kSpecs[index];
+
+    if (!s.implemented) {
+        return std::string("not implemented: ") + s.limitation;
+    }
+    if (m_applied[index]) return "already applied";
+
+    if (feature == OptimizationFeature::GpuBatchFilter ||
+        feature == OptimizationFeature::GpuParticleRenderAssist) {
+        if (!m_policy.gpuRenderingVerified) {
+            return std::string("requires device verification: ") + s.limitation;
+        }
+    }
+    return std::string("disabled by the current profile or preference: ") + s.id;
+}
+
+bool OptimizationLayer::apply(OptimizationFeature feature, const std::string& explanation,
+                              double beforeValue, bool hasBefore) {
+    if (!canApply(feature)) return false;
+
+    const size_t index = static_cast<size_t>(feature);
+
+    ActionRecord record;
+    record.id = m_nextRecordId++;
+    record.feature = feature;
+    record.risk = riskOf(feature);
+    record.applied = true;
+    record.explanation = explanation.empty() ? std::string("applied by policy") : explanation;
+    record.beforeValue = beforeValue;
+    record.hasBefore = hasBefore && std::isfinite(beforeValue);
+    record.session = m_session;
+
+    m_applied[index] = true;
+    m_recordIds[index] = record.id;
+    ++m_actionsApplied;
+
+    m_history.push_back(std::move(record));
+    capHistory();
+    return true;
+}
+
+bool OptimizationLayer::rollback(OptimizationFeature feature, double afterValue,
+                                 bool hasAfter) {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return false;
+    if (!m_applied[index]) return false;
+
+    m_applied[index] = false;
+
+    ActionRecord record;
+    record.id = m_nextRecordId++;
+    record.feature = feature;
+    record.risk = riskOf(feature);
+    record.applied = false;
+    record.explanation = "rolled back";
+    record.afterValue = afterValue;
+    record.hasAfter = hasAfter && std::isfinite(afterValue);
+    record.session = m_session;
+
+    // Carry the before value of the action being undone, so a before/after
+    // record exists for the pair.
+    for (auto it = m_history.rbegin(); it != m_history.rend(); ++it) {
+        if (it->feature == feature && it->applied) {
+            record.beforeValue = it->beforeValue;
+            record.hasBefore = it->hasBefore;
+            break;
+        }
+    }
+
+    m_recordIds[index] = 0;
+    ++m_rollbacksPerformed;
+
+    m_history.push_back(std::move(record));
+    capHistory();
+    return true;
+}
+
+size_t OptimizationLayer::rollbackAll(double afterValue, bool hasAfter) {
+    size_t count = 0;
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        const auto feature = static_cast<OptimizationFeature>(i);
+        if (rollback(feature, afterValue, hasAfter)) ++count;
+    }
+    return count;
+}
+
+bool OptimizationLayer::isApplied(OptimizationFeature feature) const {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return false;
+    return m_applied[index];
+}
+
+bool OptimizationLayer::anyApplied() const {
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        if (m_applied[i]) return true;
+    }
+    return false;
+}
+
+size_t OptimizationLayer::appliedCount() const {
+    size_t count = 0;
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        if (m_applied[i]) ++count;
+    }
+    return count;
+}
+
+uint32_t OptimizationLayer::recordIdFor(OptimizationFeature feature) const {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return 0;
+    return m_applied[index] ? m_recordIds[index] : 0;
+}
+
+const ActionRecord* OptimizationLayer::lastRecord() const {
+    return m_history.empty() ? nullptr : &m_history.back();
+}
+
+void OptimizationLayer::capHistory() {
+    if (m_history.size() <= kMaxHistory) return;
+    const size_t drop = m_history.size() - kMaxHistory;
+    m_history.erase(m_history.begin(), m_history.begin() + static_cast<std::ptrdiff_t>(drop));
+}
+
+void OptimizationLayer::beginSession() {
+    ++m_session;
+    // A new level starts clean: no optimisation carries over, and the
+    // per-session action counters restart.
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        m_applied[i] = false;
+        m_recordIds[i] = 0;
+    }
+    m_actionsApplied = 0;
+    m_rollbacksPerformed = 0;
+    m_sustainedBadPasses = 0;
+    m_cooldownPasses = 0;
+    m_degradedFrames = 0;
+    m_recoveredFrames = 0;
+    m_workloadReduced = false;
+}
+
+void OptimizationLayer::endSession() {
+    // Roll back silently: no measurement exists after the level ended, so the
+    // record must not invent an after value.
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        if (!m_applied[i]) continue;
+        m_applied[i] = false;
+        m_recordIds[i] = 0;
+        ActionRecord record;
+        record.id = m_nextRecordId++;
+        record.feature = static_cast<OptimizationFeature>(i);
+        record.risk = riskOf(record.feature);
+        record.applied = false;
+        record.explanation = "rolled back at the end of the level session";
+        record.session = m_session;
+        m_history.push_back(std::move(record));
+        ++m_rollbacksPerformed;
+    }
+    capHistory();
+
+    m_sustainedBadPasses = 0;
+    m_cooldownPasses = 0;
+    m_degradedFrames = 0;
+    m_recoveredFrames = 0;
+    m_workloadReduced = false;
+}
+
+void OptimizationLayer::reset() {
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        m_applied[i] = false;
+        m_recordIds[i] = 0;
+    }
+    m_history.clear();
+    m_nextRecordId = 1;
+    m_actionsApplied = 0;
+    m_rollbacksPerformed = 0;
+    m_session = 0;
+    m_sustainedBadPasses = 0;
+    m_cooldownPasses = 0;
+    m_degradedFrames = 0;
+    m_recoveredFrames = 0;
+    m_workloadReduced = false;
+}
+
+Decision OptimizationLayer::evaluate(const Evidence& evidence) {
+    Decision decision;
+
+    if (!m_policy.automationEnabled) {
+        decision.reason = "automatic optimisation is opt-in and currently off";
+        return decision;
+    }
+    if (!evidence.hasFrameData) {
+        decision.reason = "no measured frame data for this session";
+        return decision;
+    }
+    if (!evidence.sufficient || evidence.sampleCount < kMinEvidenceSamples) {
+        decision.reason = "not enough measured samples for an automatic decision";
+        return decision;
+    }
+    if (!(evidence.targetFrameTimeMs > 0.0)) {
+        decision.reason = "no valid frame-time target";
+        return decision;
+    }
+
+    if (m_cooldownPasses > 0) {
+        --m_cooldownPasses;
+        decision.reason = "cooling down after the previous optimisation action";
+        return decision;
+    }
+
+    const double average = evidence.averageFrameTimeMs;
+
+    // Materially worse after our own action: undo it. Rollback takes
+    // priority over applying anything new.
+    if (anyApplied() && std::isfinite(average) &&
+        average > evidence.targetFrameTimeMs * kRollbackFactor) {
+        if (m_rollbacksPerformed >= kMaxRollbacksPerSession) {
+            decision.reason = "frame time is worse, but the per-session rollback "
+                              "limit is reached";
+            return decision;
+        }
+        for (auto it = m_history.rbegin(); it != m_history.rend(); ++it) {
+            if (!it->applied) continue;
+            if (!isApplied(it->feature)) continue;
+            decision.act = true;
+            decision.rollback = true;
+            decision.feature = it->feature;
+            decision.reason = "frame time is materially worse than target after an "
+                              "optimisation was applied; rolling it back";
+            return decision;
+        }
+    }
+
+    if (!std::isfinite(average) ||
+        average <= evidence.targetFrameTimeMs * kOverTargetFactor) {
+        m_sustainedBadPasses = 0;
+        decision.reason = "frame time is within target; no automatic action";
+        return decision;
+    }
+
+    // Sustained condition required: a single over-target pass never acts.
+    // The pass that reaches the required streak is the one that may act.
+    ++m_sustainedBadPasses;
+    if (m_sustainedBadPasses < kSustainedPassesRequired) {
+        decision.reason = "over target, but the condition is not yet sustained";
+        return decision;
+    }
+
+    if (m_actionsApplied >= kMaxActionsPerSession) {
+        decision.reason = "the per-session action limit is reached";
+        return decision;
+    }
+
+    // Deterministic priority: the safest, most certain optimisation first.
+    const OptimizationFeature priority[] = {
+        OptimizationFeature::CpuSpriteFastPath,
+        OptimizationFeature::DiagnosticsWorkload,
+        OptimizationFeature::GpuTimer,
+        OptimizationFeature::GpuBatchFilter,
+        OptimizationFeature::CpuParticleBudget,
+        OptimizationFeature::GpuParticleRenderAssist,
+    };
+
+    for (OptimizationFeature feature : priority) {
+        if (!canApply(feature)) continue;
+        decision.act = true;
+        decision.rollback = false;
+        decision.feature = feature;
+        decision.reason = std::string("frame time sustained above target; applying ") +
+                          spec(feature).id;
+        m_sustainedBadPasses = 0;
+        m_cooldownPasses = kCooldownPasses;
+        return decision;
+    }
+
+    decision.reason = "over target, but no implemented and permitted action is available";
+    return decision;
+}
+
+void OptimizationLayer::observeFrame(double frameTimeMs, double targetFrameTimeMs) {
+    if (!std::isfinite(frameTimeMs) || !std::isfinite(targetFrameTimeMs)) return;
+    if (!(targetFrameTimeMs > 0.0)) return;
+
+    const bool overTarget = frameTimeMs > targetFrameTimeMs * kOverTargetFactor;
+
+    if (!m_workloadReduced) {
+        if (overTarget) {
+            ++m_degradedFrames;
+        } else {
+            m_degradedFrames = 0;
+        }
+        if (m_degradedFrames >= kDegradedFramesForReducedWorkload) {
+            m_workloadReduced = true;
+            m_degradedFrames = 0;
+            m_recoveredFrames = 0;
+        }
+    } else {
+        if (!overTarget) {
+            ++m_recoveredFrames;
+        } else {
+            m_recoveredFrames = 0;
+        }
+        if (m_recoveredFrames >= kRecoveredFramesForFullWorkload) {
+            m_workloadReduced = false;
+            m_degradedFrames = 0;
+            m_recoveredFrames = 0;
+        }
+    }
+}
+
+} // namespace fleetapex

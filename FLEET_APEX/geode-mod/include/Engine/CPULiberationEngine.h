@@ -1,50 +1,90 @@
+/**
+ * FLEET APEX v0.5 - CPU Liberation Engine
+ *
+ * IMPLEMENTED: two real, reversible CPU-side optimisations, coordinated with
+ * the shared OptimizationLayer:
+ *
+ *   1. Sprite draw fast-path (CpuSpriteFastPath). A sprite whose draw provably
+ *      cannot produce a pixel is not drawn. No visual change, no object state
+ *      change, enabled by default.
+ *   2. Particle allocation budget (CpuParticleBudget). A newly created particle
+ *      system may allocate at most the configured number of particles, applied
+ *      BEFORE its buffers are allocated. Reduces visual density, so it is
+ *      opt-in and reports its trade-off.
+ *
+ * Adaptive diagnostics workload (DiagnosticsWorkload) lives here too: it reduces
+ * only FLEET APEX's own analysis cadence and position-rescan slice when frame
+ * intervals deteriorate, and restores them when performance recovers. It is
+ * labelled a diagnostics workload policy, never an FPS guarantee.
+ *
+ * ---------------------------------------------------------------------------
+ * WHAT IS STILL NOT IMPLEMENTED
+ * ---------------------------------------------------------------------------
+ * The legacy structural actions (object pooling, static caching, reduced
+ * processing, preprocessing, visibility/trigger "optimisation" of the game's own
+ * objects) remain proposals. `executeAction()` / `executeActions()` still
+ * report failure and change nothing, because applying them would require
+ * game-specific proof this stage does not have.
+ *
+ * The engine never skips a GameObject update, a trigger, input, physics,
+ * collision, player movement or a gameplay-critical animation.
+ *
+ * ---------------------------------------------------------------------------
+ * THREADING
+ * ---------------------------------------------------------------------------
+ * Engine thread only, matching Profiler / LevelAnalyzer.
+ */
+
 #ifndef FLEET_APEX_CPU_LIBERATION_ENGINE_H
 #define FLEET_APEX_CPU_LIBERATION_ENGINE_H
 
 #include "Profiler.h"
 #include "LevelAnalyzer.h"
+#include "OptimizationLayer.h"
+#include "ParticleBudget.h"
+#include "RenderFilter.h"
+
 #include <map>
-#include <vector>
 #include <string>
+#include <vector>
 
 namespace fleetapex {
 
-/**
- * CPU Liberation Engine
- *
- * STATUS: NOT IMPLEMENTED. This stage only ANALYSIS this engine never
- * applies a CPU-side optimization.
- *
- * `analyze()` reports which structural opportunities exist. It is an
- * observation over the analyzer's level content, not an applied optimization.
- * `generateOptimizationActions()` turns those observations into proposals.
- *
- * `executeAction()` / `executeActions()` are deliberately inert: they report
- * NOT IMPLEMENTED and return false. They must never return true, because a
- * caller would then believe an optimization had been applied when nothing
- * changed. There is no actuation code path in this stage, and `isImplemented()`
- * says so explicitly rather than leaving a caller to infer it from a status
- * string.
- */
-
 class CPULiberationEngine {
 public:
-    // Object types for classification
+    /// Object types for classification (legacy structural analysis).
     enum class ObjectType {
         PLAYER, CUBE, SPHERE, UFO, WALKER, SHIP, BALL, DIAMOND, ORB, TRIGGER, OTHER
     };
 
-    // CPU optimization actions
+    /// Legacy structural proposals. NONE is retained for compatibility.
     enum class CPULiberationAction {
         NONE, INCREASE_OBJECT_POOLING, STATIC_CACHING, REDUCE_REDUNDANT_PROCESSING,
         SAFE_PREPROCESSING, OPTIMIZE_VISIBILITY_CHECKS, BATCH_SIMILAR_OPERATIONS,
         DELAY_NON_CRITICAL_UPDATES, OPTIMIZE_VISIBILITY_SCANS, OPTIMIZE_TRIGGER_PROCESSING
     };
 
+    /// One feature's real status, read from the capability table, the player's
+    /// policy and the actuation layer.
+    struct Capability {
+        OptimizationFeature feature = OptimizationFeature::CpuSpriteFastPath;
+        /// True when actuation code exists for the feature.
+        bool implemented = false;
+        /// True when the policy permits applying it now.
+        bool permitted = false;
+        /// True when the actuation layer reports it applied.
+        bool applied = false;
+        std::string reason;
+    };
+
 private:
     Profiler& m_profiler;
     LevelAnalyzer& m_analyzer;
+    OptimizationLayer* m_optimization = nullptr;   // not owned
+
     bool m_isActive = false;
+    ParticleBudgetConfig m_particleBudget;
+    float m_clipMargin = kDefaultClipMargin;
     std::vector<std::string> m_optimizationHistory;
 
 public:
@@ -55,15 +95,47 @@ public:
     void disable();
     bool isActive() const;
 
-    /// False: no CPU-side optimization is implemented in this stage. The
-    /// analysis below describes opportunities; it does not apply them.
-    bool isImplemented() const { return false; }
-    static const char* implementationStatus() { return "NOT IMPLEMENTED"; }
+    /// The actuation layer is NOT owned and must outlive this engine.
+    void setOptimizationLayer(OptimizationLayer* layer) { m_optimization = layer; }
+    OptimizationLayer* optimizationLayer() const { return m_optimization; }
 
+    /// True: safe sprite draw fast-path and particle budget actuation exist.
+    bool isImplemented() const { return true; }
+    static const char* implementationStatus() {
+        return "SAFE FAST-PATH IMPLEMENTED (particle budget optional, adaptive "
+               "diagnostics workload included)";
+    }
+
+    // --- Capability reporting ---------------------------------------------
+    std::vector<Capability> capabilities() const;
+    bool applyFeature(OptimizationFeature feature, const std::string& reason,
+                      double beforeValueMs = 0.0, bool hasBefore = false);
+    bool rollbackFeature(OptimizationFeature feature, double afterValueMs = 0.0,
+                         bool hasAfter = false);
+    bool isFeatureApplied(OptimizationFeature feature) const;
+
+    // --- Particle budget ---------------------------------------------------
+    void setParticleBudget(const ParticleBudgetConfig& config) { m_particleBudget = config; }
+    const ParticleBudgetConfig& particleBudget() const { return m_particleBudget; }
+    /// The count the caller may allocate: the request after the budget. Applied
+    /// before the particle buffers are allocated.
+    size_t budgetParticleCount(size_t requested) const {
+        return applyParticleBudget(requested, m_particleBudget);
+    }
+    bool particleBudgetChangesVisuals(size_t requested) const {
+        return particleBudgetReducesDensity(requested, m_particleBudget);
+    }
+
+    // --- Batch clip margin (used by the GPU filter, stored here) ------------
+    void setClipMargin(float margin) {
+        m_clipMargin = (isFinite(margin) && margin >= 0.f) ? margin : kDefaultClipMargin;
+    }
+    float clipMargin() const { return m_clipMargin; }
+
+    // --- Legacy structural analysis (unchanged contract) --------------------
     std::map<std::string, bool> analyze();
     std::vector<CPULiberationAction> generateOptimizationActions();
-    /// Always false: there is no actuation path. A true return would claim an
-    /// optimization was applied, which this stage does not do.
+    /// Always false: the legacy structural actions have no actuation path.
     bool executeAction(CPULiberationAction action);
     bool executeActions(const std::vector<CPULiberationAction>& actions);
 

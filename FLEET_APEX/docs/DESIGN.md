@@ -1,6 +1,6 @@
-# FLEET APEX Architecture (v0.4)
+# FLEET APEX Architecture (v0.5)
 
-This document describes the **C++ / Geode** mod as it exists at v0.4.0. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.5.0. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
@@ -96,6 +96,43 @@ is always false and `isOptimized()` is always false: the engine observes and
 explains, it does not act. Analysis is driven by a throttled `update()` and can be
 forced with `analyze()`.
 
+### OptimizationLayer — actuation
+
+`OptimizationLayer` owns which optimisation is **applied**. It holds a fixed
+capability table (`spec()`) that says whether code exists for each feature, and
+a player `Policy` that says what is permitted. A feature is only ever reported
+as applied after `canApply()` passes, which requires an implementation **and**
+payer permission, and a rendering feature additionally requires device
+verification.
+
+`evaluate()` consumes measured `Evidence` only. It requires sufficient samples,
+sustained over-target frames, a cooldown, and a per-session action limit, and
+it rolls back a previously applied action when frame time becomes materially
+worse. `apply()`/`rollback()` record an explanation and, when measured, the
+before/after frame time. `endSession()` rolls everything back; `beginSession()`
+restarts the per-session counters without touching the saved policy.
+
+### RenderFilter, ParticleBudget, GpuTimer, Benchmark, MemoryProbe
+
+- **RenderFilter** holds the fail-open sprite and quad predicates plus the
+  strict per-frame budget. The budget is reset each frame; past it the hook
+  falls back to the stock path.
+- **ParticleBudget** clamps a requested particle count before buffers would
+  be allocated and fails open on an invalid cap. It is NOT wired into particle
+  creation: Geode 5.11.1 exposes no creation binding verified on all four
+  targets, so the caller never reaches it in production and the capability
+  table reports it as not implemented.
+- **GpuTimerRing** issues at most one query per frame behind a
+  `GpuQueryBackend` seam, polls instead of waiting, and rejects disjoint or
+  invalid results. Samples feed `Profiler::recordGpuTime`, a metric separate
+  from the frame interval.
+- **Benchmark** keeps fixed-capacity buffers so the per-frame path does not
+  allocate, computes ordered statistics on demand, and refuses to call one pair
+  of runs a proven improvement.
+- **MemoryProbe** reads the process resident set through a `MemorySource`
+  seam; an unsupported platform or a zero reading marks the metric
+  unavailable rather than reporting 0 MB.
+
 ### Presentation — Geode-free display models
 
 `Presentation.h/.cpp`, `UIPreferences`, `UIInteraction` and `EngineView` contain
@@ -121,19 +158,39 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - session lifecycle and idempotency;
 - level structure, spatial distribution, add/duplicate/move/remove;
 - classification and its validity rules;
-- passive analysis and its provenance;
-- presentation of every measurement state;
+- analysis and its provenance;
+- actuation: capability table, apply/rollback, sustained decisions,
+  cooldowns and per-session limits;
+- adaptive diagnostics workload with hysteresis;
+- render-filter predicates and the per-frame processing budget;
+- particle-cap clamping, the GPU query ring, benchmark statistics and the
+  process-memory seam;
+- presentation of every measurement state and every optimisation state;
 - HUD suppression, draggable entry and dashboard scroll restoration.
+
+## Implemented in v0.5
+
+- **CPU Liberation sprite draw fast-path** (`CCSprite::draw`), enabled by
+  default because it cannot change the visible frame.
+- **Particle allocation budget clamp**, tested but not wired into particle creation.
+- **Adaptive diagnostics workload**, reducing only FLEET APEX's own work.
+- **Batch render filter predicate**, plus the GPU query ring and the process
+  memory probe, all behind seams that report unavailable when unsupported.
+- **Automatic optimisation**, opt-in and off by default, with rollback.
 
 ## Not implemented (stated, not simulated)
 
-- **CPU Liberation.** `executeAction` reports NOT IMPLEMENTED and returns
-  `false`; it never claims success. Analysis of opportunities still exists.
-- **GPU Assist.** `isImplemented()` is false, `implementationStatus()` says not
-  implemented, and the empty analysis means "no verified candidate".
-- **Automatic optimisation.** Passive only; `shouldOptimize` is always false.
-- **GPU time, memory, draw calls, visible objects, particles.** No verified
-  producer, so they stay unavailable.
+- **GPU compute filtering.** No verified compute-shader path exists on the
+  supported platforms, so `GpuCompute` can never be applied.
+- **Batch-filter and particle-render-assist activation.** The predicates are
+  verified, but replacing the draw path needs a verified vertex-buffer
+  interface and device verification; both features stay refused until then.
+- **Structural legacy actions.** Object pooling, static caching and the other
+  structural proposals still report NOT IMPLEMENTED and change nothing.
+- **Draw calls, visible objects, particle counts.** No verified collector.
+- **Particle creation hook.** Geode 5.11.1 exposes no creation binding that is
+  verified on all four targets, so the budget is not wired into particle
+  creation in this build.
 
 ## Known limitations
 
@@ -151,24 +208,25 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - No device or in-game verification is claimed by the test suites. Rendering,
   touch delivery and hook installation on a real device are runtime concerns.
 
-## Roadmap (separate milestones, not started)
+## Roadmap (remaining, not started)
 
-- **Stage 5 — CPU Liberation.** Real, conservative, reversible CPU-side
-  optimisations, one independently testable feature at a time, with before/after
-  measurements and gameplay-integrity tests.
-- **Stage 6 — GPU Assist.** Platform/API feasibility audit first; only
-  GPU-side work the real pipeline and APIs permit. No CPU-side change may be
-  relabelled as GPU offloading.
-- **Stage 7 — Adaptive optimisation.** Evidence-based decisions over verified
-  CPU/GPU capabilities, opt-in only, with rollback and default-disabled.
-- **Stage 8 — Mobile diagnostics.** Thermal awareness and sustained-
-  performance reporting through supported platform APIs.
+- **GPU compute.** Only if a compute-shader path can be verified on every
+  supported platform.
+- **Device verification for the rendering filters.** Until then they cannot
+  replace the draw path.
+- **Mobile diagnostics.** Thermal awareness and sustained-performance reporting
+  through supported platform APIs.
 
-None of Stages 5–8 is implemented, and v0.4 does not pretend otherwise.
+Stages 5–7 are now implemented at the scope described above; nothing remaining
+is claimed to exist.
 
 ## Tests
 
 Host suites (no Geode, no device): `profiler`, `level_analyzer`,
-`bottleneck_classifier`, `adaptive_engine`, `pipeline_integration`,
-`ui_presentation`, `ui_interaction` and `observability`. CI builds and runs each
-one, plus the engine syntax gate and the four platform builds.
+`bottleneck_classifier`, `adaptive_engine`, `performance_engine`,
+`pipeline_integration`, `ui_presentation`, `ui_interaction` and
+`observability`. CI builds and runs each one, plus the engine syntax gate and
+the four platform builds.
+
+Compilation and host tests are not device validation: hook delivery, GPU timer
+support and visual equivalence are runtime concerns not claimed by CI.
