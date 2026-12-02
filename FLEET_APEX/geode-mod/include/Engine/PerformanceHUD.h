@@ -14,7 +14,8 @@
  *   FRAME   latest accepted frame interval in ms
  *   STATE   the classifier's own state name, or UNIDENTIFIED when the evidence
  *           does not support one
- *   CPU     instrumented callback time, or NOT INSTRUMENTED
+ *   CPU CALLBACK  instrumented gameplay callback duration (not frame time,
+ *                 not total CPU usage), or NOT INSTRUMENTED
  *   GPU     always UNAVAILABLE until a validated timer exists
  *   STATS   ordered-statistics freshness (FRESH / STALE)
  *
