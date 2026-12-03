@@ -48,6 +48,14 @@ CI (`.github/workflows/build.yml`) runs on push:
   arm64, each verifying the package it produced;
 - a classification job that fails the run when a required job did not succeed.
 
+The iOS job installs the Geode SDK for the exact `mod.json` version, builds
+with the documented `-DCMAKE_SYSTEM_NAME=iOS -DGEODE_TARGET_PLATFORM=iOS`
+target, and fails unless the package, its binary and its metadata all check
+out. It also carries one small, iOS-only workaround: the bindings generated for
+GD 2.2081 declare the standalone FMOD entry points on iOS only and never
+include `<fmod.hpp>`, so `CMakeLists.txt` force-includes `Geode/Bindings.hpp`
+for the bindings target on iOS.
+
 Unverified or unimplemented behaviour is always reported as such: compilation
 and package verification are not runtime validation, and no device, GPU-API,
 rendering or touch behaviour is claimed by CI.

@@ -280,6 +280,15 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   `Fair`, `Severe` and `Critical` and rejects any other value, so a failed or
   stale read is `Unknown`/`UNAVAILABLE` and automation is never constrained by
   an invented condition.
+- **Bindings gap, worked around.** For GD 2.2081 the bindings bind the
+  standalone FMOD entry points on iOS only (`FMOD.bro` gives them `ios`
+  addresses), so the generated `Geode/GeneratedSource.cpp` uses
+  `FMOD_RESULT`, `FMOD_DEBUG_MODE` and `FMOD_DEBUG_CALLBACK` without
+  including `<fmod.hpp>`. The SDK registers `Geode/Bindings.hpp` as an
+  INTERFACE precompiled header, which reaches consumers but not the bindings
+  library's own sources, so the iOS build stops there. `CMakeLists.txt`
+  force-includes that header for `GeodeBindings` on iOS only, which is a no-op
+  on the platforms whose generated source declares no FMOD function.
 - **Not verified.** Nothing here is a device test. Hook delivery, the
   notification observer and the in-game HUD remain runtime concerns.
 
