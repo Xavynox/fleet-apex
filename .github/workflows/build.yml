@@ -781,6 +781,10 @@ jobs:
         shell: bash
         working-directory: ${{ env.MOD_PATH }}
         run: |
+          # A workflow `run` script gets `-e` injected, which would kill the
+          # shell at the exact command that failed and hide its log. Turn it
+          # off and check every status explicitly instead.
+          set +e
           set -uo pipefail
 
           # Every command is logged, and a failure prints the tail of its log
