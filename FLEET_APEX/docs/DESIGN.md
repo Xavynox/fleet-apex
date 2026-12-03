@@ -1,11 +1,11 @@
 # FLEET APEX Architecture (v0.6)
 
-This document describes the **C++ / Geode** mod as it exists at v0.6.0. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.6.1. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
 Target: Geometry Dash 2.2081, Geode SDK 5.11.1, Windows x64, macOS, Android
-arm64 and arm32. Located in `FLEET_APEX/geode-mod/`.
+arm64 and arm32, and iOS arm64. Located in `FLEET_APEX/geode-mod/`.
 
 ## Principles
 
@@ -166,10 +166,16 @@ FLEET APEX's own diagnostics workload.
   built with a lower minimum SDK, so they are resolved at runtime from
   `libandroid.so` after an `android_get_device_api_level() >= 30` check: an
   API 30+ device reports a real condition, an older one reports unsupported,
-  and neither breaks the build. Windows has no documented, non-invasive
-  per-application thermal API; macOS needs an Objective-C++ translation unit
-  this build does not compile. Both report unsupported rather than a guessed
-  value. No root, vendor SDK, shell command or undocumented symbol is used.
+  and neither breaks the build. **iOS** reads the public
+  `NSProcessInfo.thermalState` through a small Objective-C++ bridge
+  (`src/Engine/IOSThermalBridge.mm`) that is added to `APEX_CORE_SOURCES`
+  together with `enable_language(OBJCXX)` only when `GEODE_TARGET_PLATFORM` is
+  `iOS`; it reports the condition, never a temperature, and
+  `NSProcessInfoThermalStateDidChangeNotification` keeps the cached value
+  fresh between polls. Windows has no documented, non-invasive per-application
+  thermal API; macOS could read the same property, but the bridge belongs to
+  the iOS target. Both report unsupported rather than a guessed value. No root,
+  vendor SDK, shell command or undocumented symbol is used.
 - **`ThermalProbe`** polls at most once per 1.5 s of monotonic time. The
   per-frame call is O(1) and allocation-free when the interval has not
   elapsed. A reading older than 5 s is **stale** and never used as current; a
@@ -246,11 +252,36 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   memory is a real platform read on all four supported targets.
 - **Automatic optimisation**, opt-in and off by default, with rollback, and
   restricted to the diagnostics workload under measured thermal pressure.
-- **Thermal intelligence**: a real Android thermal-condition source, an honest
-  unsupported result elsewhere, a bounded probe with staleness, thermal-aware
-  classification and policy, and the `THERMAL INTELLIGENCE` dashboard section.
+- **Thermal intelligence**: real Android (API 30+) and iOS thermal-condition
+  sources, an honest unsupported result elsewhere, a bounded probe with
+  staleness, thermal-aware classification and policy, and the
+  `THERMAL INTELLIGENCE` dashboard section.
 - **Benchmark intelligence**: environment metadata, thermal-compatible
   comparability rules and the `BENCHMARK COMPARISON` dashboard section.
+
+## iOS platform (v0.6.1)
+
+- **Build.** `build-ios` in `.github/workflows/build.yml` runs on a macOS
+  runner and uses the official Geode iOS target, so the SDK sets the iPhoneOS
+  sysroot, the 14.0 deployment target and the `.ios.dylib` package suffix. The
+  mod pins `CMAKE_OSX_ARCHITECTURES` to `arm64`, links `Foundation` and
+  compiles Objective-C++ only for iOS; `FLEET_APEX_IOS` reaches the engine
+  through the core library's PUBLIC compile definitions.
+- **Package.** The `.geode` contains exactly `xavynox.fleet-apex.ios.dylib`.
+  `mod.json` declares `"gd": { "ios": "2.2081" }` next to the existing
+  platforms, and deliberately declares no `requires-patching` key: Geode 5.11.1
+  reads that key as "requires JIT" and refuses to load such a mod on a
+  JIT-less loader.
+- **Verification.** The job fails unless one package is produced, it contains
+  only the iOS binary, `lipo -archs` reports `arm64`, `LC_BUILD_VERSION`
+  reports the iOS device platform (2, never the simulator's 7) with a 14.0
+  minimum, and the packaged `mod.json` declares the iOS GD version.
+- **Thermal.** `IOSThermalBridge` maps `NSProcessInfo` 0..3 to `Nominal`,
+  `Fair`, `Severe` and `Critical` and rejects any other value, so a failed or
+  stale read is `Unknown`/`UNAVAILABLE` and automation is never constrained by
+  an invented condition.
+- **Not verified.** Nothing here is a device test. Hook delivery, the
+  notification observer and the in-game HUD remain runtime concerns.
 
 ## Not implemented (stated, not simulated)
 
@@ -265,10 +296,11 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - **Particle creation hook.** Geode 5.11.1 exposes no creation binding that is
   verified on all four targets, so the budget is not wired into particle
   creation in this build.
-- **Thermal telemetry on Windows and macOS.** No dependable, non-invasive API
-  is wired into this build (macOS would need an Objective-C++ unit), so both
-  report `THERMAL STATUS: UNAVAILABLE` and automation is never restricted by
-  an invented reading.
+- **Thermal telemetry on Windows and macOS.** Windows has no dependable,
+  non-invasive per-application API, and the iOS-only Foundation bridge is not
+  compiled into the macOS target, so both report
+  `THERMAL STATUS: UNAVAILABLE` and automation is never restricted by an
+  invented reading.
 
 ## Known limitations
 
@@ -306,7 +338,8 @@ Host suites (no Geode, no device): `profiler`, `level_analyzer`,
 `bottleneck_classifier`, `adaptive_engine`, `performance_engine`,
 `thermal`, `pipeline_integration`, `ui_presentation`, `ui_interaction` and
 `observability`. CI builds and runs each one, plus the engine syntax gate and
-the four platform builds.
+the five platform builds: Android arm64, Android arm32, Windows x64, macOS and
+iOS arm64.
 
 Compilation and host tests are not device validation: hook delivery, GPU timer
 support and visual equivalence are runtime concerns not claimed by CI.

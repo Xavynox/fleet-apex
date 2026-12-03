@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.6.1 — iOS platform
+
+### Added
+- **iOS arm64 build target.** The CMake project pins `CMAKE_OSX_ARCHITECTURES` to `arm64` when the Geode target platform is iOS, enables Objective-C++ only there, and links `Foundation`. The package contains exactly `xavynox.fleet-apex.ios.dylib`, and `mod.json` declares `"gd": { "ios": "2.2081" }`.
+- **iOS thermal condition source.** `NSProcessInfo.thermalState` (nominal, fair, serious, critical) behind a small Objective-C++ bridge (`src/Engine/IOSThermalBridge.mm`). It is a condition, never a temperature; an out-of-range or failed answer stays unknown/unavailable; `NSProcessInfoThermalStateDidChangeNotification` keeps the cached value fresh between the bounded 1.5 s polls; the observer is removed by the owner's destructor at unload. No private API, no root and no shell command.
+- **iOS platform identity.** `FleetCore::Platform::IOS` and `getPlatformString()` report `iOS`, so a benchmark environment no longer labels an iOS run as `macOS`.
+- **CI iOS job.** `build-ios` builds on a macOS runner and fails unless exactly one `.geode` is produced, it contains only `xavynox.fleet-apex.ios.dylib`, `lipo -archs` says `arm64`, `LC_BUILD_VERSION` names the iOS device platform with a 14.0 minimum, and the packaged `mod.json` declares the iOS GD version and no `requires-patching` key. It uploads `fleet-apex-v0.6-ios-arm64`.
+- **iOS thermal tests.** The thermal suite covers the Apple status mapping including out-of-range values, an unsupported source staying unavailable, iOS-derived fair/serious/critical reaching the automation policy unchanged, and a failed iOS read staying unknown (266 checks in the suite).
+
+### Verified
+- iOS compilation, package contents, binary architecture and package metadata are CI-verified.
+- A real-device runtime test was **not** performed: hook delivery, the Foundation observer and the in-game HUD remain unverified on hardware.
+
+### Unchanged
+- Android arm64, Android arm32, Windows x64 and macOS keep building with the same jobs and the same tests.
+- `requires-patching` is deliberately absent: Geode 5.11.1 reads that key as "requires JIT" and refuses to load the mod on a JIT-less loader.
+
 ## v0.6.0 — thermal intelligence
 
 ### Added

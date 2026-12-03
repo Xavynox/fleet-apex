@@ -30,12 +30,18 @@
  *                      level check decides availability: API 30+ devices report
  *                      a real STATUS (not a temperature), older devices report
  *                      unsupported without breaking the build.
+ *   iOS 11+            NSProcessInfo.thermalState, through the Objective-C++
+ *                      bridge that is compiled only for the iOS target. It
+ *                      reports a CONDITION (nominal / fair / serious /
+ *                      critical), never a temperature, and a change
+ *                      notification keeps the cached value current between
+ *                      the bounded polls.
  *   Windows            no documented, non-invasive per-application thermal API
  *                      exists; reports unsupported.
- *   macOS              only NSProcessInfo.thermalState exists, and reading it
- *                      requires an Objective-C++ translation unit that this
- *                      build does not compile; reports unsupported rather
- *                      than breaking the C++ build.
+ *   macOS              NSProcessInfo.thermalState exists there too, but the
+ *                      bridge is compiled by the iOS target only, so this
+ *                      build reports unsupported rather than breaking the
+ *                      C++ build.
  *   Everything else    unsupported.
  *
  * No root, no vendor SDK, no shell command, no undocumented symbol and no
@@ -83,11 +89,13 @@ inline bool hasThermalEvidence(ThermalState state) {
 /// never to Nominal: an unrecognised level is not a healthy device.
 ThermalState thermalStateFromAndroidStatus(int status);
 
-/// macOS NSProcessInfoThermalState (0..3) -> state. Out-of-range is Unknown.
-ThermalState thermalStateFromMacStatus(int status);
+/// Apple NSProcessInfoThermalState (0..3) -> state. iOS and macOS share this
+/// enum: nominal, fair, serious (Severe here) and critical. An out-of-range
+/// value is Unknown, never Nominal.
+ThermalState thermalStateFromAppleStatus(int status);
 
 /// One reading. `hasTemperature` is false wherever the platform reports a
-/// condition only (Android, macOS), so no temperature is fabricated.
+/// condition only (Android, iOS), so no temperature is fabricated.
 struct ThermalReading {
     ThermalState state = ThermalState::Unknown;
     bool hasTemperature = false;
@@ -111,6 +119,10 @@ public:
 /// returns false and reports Unavailable, and a failing API is a failed read.
 class PlatformThermalSource : public ThermalSource {
 public:
+    /// Removes the iOS change-notification observer, if one was registered,
+    /// so a mod unload cannot leave a block pointing into an unloaded image.
+    ~PlatformThermalSource() override;
+
     bool supported() const override;
     bool read(ThermalReading& out) override;
 };

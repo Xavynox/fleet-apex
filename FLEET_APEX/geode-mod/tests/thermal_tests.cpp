@@ -170,11 +170,15 @@ void test_state_mapping() {
     CHECK(thermalStateFromAndroidStatus(99) == ThermalState::Unknown);
     CHECK(thermalStateFromAndroidStatus(-1) == ThermalState::Unknown);
 
-    CHECK(thermalStateFromMacStatus(0) == ThermalState::Nominal);
-    CHECK(thermalStateFromMacStatus(1) == ThermalState::Fair);
-    CHECK(thermalStateFromMacStatus(2) == ThermalState::Severe);
-    CHECK(thermalStateFromMacStatus(3) == ThermalState::Critical);
-    CHECK(thermalStateFromMacStatus(9) == ThermalState::Unknown);
+    // iOS shares this enum with macOS: serious is FLEET APEX's Severe, and no
+    // documented level becomes Moderate or Emergency.
+    CHECK(thermalStateFromAppleStatus(0) == ThermalState::Nominal);
+    CHECK(thermalStateFromAppleStatus(1) == ThermalState::Fair);
+    CHECK(thermalStateFromAppleStatus(2) == ThermalState::Severe);
+    CHECK(thermalStateFromAppleStatus(3) == ThermalState::Critical);
+    CHECK(thermalStateFromAppleStatus(4) == ThermalState::Unknown);
+    CHECK(thermalStateFromAppleStatus(9) == ThermalState::Unknown);
+    CHECK(thermalStateFromAppleStatus(-1) == ThermalState::Unknown);
 
     CHECK(std::string(thermalStateName(ThermalState::Unavailable)) == "unavailable");
     CHECK(std::string(thermalStateName(ThermalState::Unknown)) == "unknown");
@@ -194,13 +198,64 @@ void test_state_mapping() {
     CHECK(!hasThermalEvidence(ThermalState::Unknown));
     CHECK(hasThermalEvidence(ThermalState::Nominal));
 
-    // The platform source is honest about this build: no API is wired in on
-    // the desktop, and an unsupported source never returns a reading.
+    // The platform source is honest about this build: no thermal API is wired
+    // in on the desktop, and an unsupported source never returns a reading.
     PlatformThermalSource platform;
     ThermalReading reading;
     if (!platform.supported()) {
         CHECK(!platform.read(reading));
     }
+
+    // An unsupported or failed source keeps the metric unavailable instead of
+    // reporting a nominal device, and it never constrains automation.
+    ThermalProbe unsupportedProbe;
+    unsupportedProbe.setSource(&platform);
+    (void)unsupportedProbe.update(1000);
+    const ThermalSnapshot unsupported = unsupportedProbe.snapshot(1000);
+    CHECK(!unsupported.stateKnown);
+    CHECK(!unsupported.constrained());
+    CHECK(!ThermalPolicy::supportsClassification(unsupported));
+    CHECK(!ThermalPolicy::restrictsAutomation(unsupported));
+
+    // iOS-derived states reach the policy unchanged: fair does not restrict,
+    // serious and critical do, and the reading carries no temperature.
+    FakeThermalSource iosSource;
+    iosSource.reading.state = thermalStateFromAppleStatus(1);
+    iosSource.reading.source = "ios.nsprocessinfo_thermal_state";
+    iosSource.reading.hasTemperature = false;
+    iosSource.reading.celsius = 0.0;
+
+    ThermalProbe iosProbe;
+    iosProbe.setSource(&iosSource);
+    CHECK(iosProbe.update(1000));
+    const ThermalSnapshot fair = iosProbe.snapshot(1000);
+    CHECK(fair.supported);
+    CHECK(fair.stateKnown);
+    CHECK(!fair.stale);
+    CHECK(!fair.hasTemperature);
+    CHECK(fair.celsius == 0.0);
+    CHECK(!fair.constrained());
+    CHECK(ThermalPolicy::supportsClassification(fair));
+    CHECK(!ThermalPolicy::restrictsAutomation(fair));
+
+    iosSource.reading.state = thermalStateFromAppleStatus(2);
+    CHECK(iosProbe.update(3000));
+    const ThermalSnapshot serious = iosProbe.snapshot(3000);
+    CHECK(serious.supported);
+    CHECK(serious.constrained());
+    CHECK(ThermalPolicy::restrictsAutomation(serious));
+
+    iosSource.reading.state = thermalStateFromAppleStatus(3);
+    CHECK(iosProbe.update(5000));
+    const ThermalSnapshot critical = iosProbe.snapshot(5000);
+    CHECK(critical.constrained());
+
+    // A failed iOS-shaped read stays unknown rather than becoming nominal.
+    iosSource.readOk = false;
+    CHECK(!iosProbe.update(7000));
+    const ThermalSnapshot failed = iosProbe.snapshot(7000);
+    CHECK(!failed.stateKnown);
+    CHECK(!failed.constrained());
 }
 
 // ---------------------------------------------------------------------------

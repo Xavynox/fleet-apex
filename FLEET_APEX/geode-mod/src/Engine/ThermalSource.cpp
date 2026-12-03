@@ -1,5 +1,13 @@
 #include "ThermalSource.h"
 
+// iOS reads NSProcessInfo.thermalState through the Objective-C++ bridge in
+// IOSThermalBridge.mm, which only exists in an iOS build. It is public
+// Foundation API, reports a condition (never a temperature), and keeps its
+// cached value current with a change notification between bounded polls.
+#if defined(FLEET_APEX_IOS)
+#include "IOSThermalBridge.h"
+#endif
+
 // The Android thermal API (android/thermal.h) exists from API level 30, but the
 // mod is built with a lower minimum SDK, so calling it directly would break
 // older targets. The three documented NDK entry points are therefore resolved
@@ -43,8 +51,9 @@ ThermalState thermalStateFromAndroidStatus(int status) {
     }
 }
 
-ThermalState thermalStateFromMacStatus(int status) {
-    // NSProcessInfoThermalState: 0 nominal, 1 fair, 2 serious, 3 critical.
+ThermalState thermalStateFromAppleStatus(int status) {
+    // NSProcessInfoThermalState (iOS and macOS): 0 nominal, 1 fair,
+    // 2 serious, 3 critical.
     switch (status) {
         case 0: return ThermalState::Nominal;
         case 1: return ThermalState::Fair;
@@ -106,8 +115,19 @@ bool resolveAndroidThermal() {
 
 } // namespace
 
+PlatformThermalSource::~PlatformThermalSource() {
+#if defined(FLEET_APEX_IOS)
+    // Removes the change-notification observer, if one was registered, so a
+    // mod unload cannot leave a block pointing into an unloaded image.
+    ios_thermal::endObserving();
+#endif
+}
+
 bool PlatformThermalSource::supported() const {
-#if defined(FLEET_APEX_ANDROID_THERMAL)
+#if defined(FLEET_APEX_IOS)
+    // A capability check of the platform: Foundation answers, or it does not.
+    return ios_thermal::available();
+#elif defined(FLEET_APEX_ANDROID_THERMAL)
     return resolveAndroidThermal();
 #else
     return false;
@@ -115,7 +135,22 @@ bool PlatformThermalSource::supported() const {
 }
 
 bool PlatformThermalSource::read(ThermalReading& out) {
-#if defined(FLEET_APEX_ANDROID_THERMAL)
+#if defined(FLEET_APEX_IOS)
+    // Register for change notifications once, then read. The registration
+    // only caches the newest condition, and a failure leaves the direct
+    // property read in charge, so a reading never depends on the observer.
+    (void)ios_thermal::beginObserving();
+
+    const int status = ios_thermal::currentStatus();
+    if (status < 0) return false;
+
+    out.state = thermalStateFromAppleStatus(status);
+    // Foundation reports a condition, not a temperature.
+    out.hasTemperature = false;
+    out.celsius = 0.0;
+    out.source = "ios.nsprocessinfo_thermal_state";
+    return true;
+#elif defined(FLEET_APEX_ANDROID_THERMAL)
     if (!resolveAndroidThermal()) return false;
 
     const AndroidThermalApi& api = androidThermalApi();

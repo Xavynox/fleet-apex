@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Target platform (AllSupported = the four verified targets; iOS is unverified)'
+        description: 'Target platform (AllSupported = every verified target)'
         required: true
         default: 'AllSupported'
         type: choice
@@ -31,11 +31,12 @@ permissions:
 
 env:
   # Single source of truth for the target selection logic used by every job.
-  # Verified targets are the ones with real historical build evidence.
-  SUPPORTED_TARGETS: 'Android64 Android32 Win64 MacOS'
-  # Declared in the dispatch menu for completeness but NEVER treated as supported:
-  # iOS has no recorded successful CI build and mod.json declares no iOS platform.
-  UNVERIFIED_TARGETS: 'iOS'
+  # A verified target is one whose build job verifies the .geode package it
+  # produced - its contents, the architecture of its binary and its metadata -
+  # not merely that the compiler exited successfully.
+  SUPPORTED_TARGETS: 'Android64 Android32 Win64 MacOS iOS'
+  # Kept for the selection script, but empty: no target is unverified.
+  UNVERIFIED_TARGETS: ''
   MOD_PATH: './FLEET_APEX/geode-mod'
 
 jobs:
@@ -68,8 +69,8 @@ jobs:
             requested="AllSupported"
           fi
 
-          # "AllSupported" means the verified matrix only. Unverified targets such
-          # as iOS must be requested explicitly and are never implied.
+          # "AllSupported" means the verified matrix: every platform that has a
+          # build-and-verify job.
           is_selected() {
             case "$requested" in
               AllSupported)
@@ -102,7 +103,7 @@ jobs:
 
           echo "Requested: ${requested}"
           echo "Supported targets: ${SUPPORTED_TARGETS}"
-          echo "Unverified targets (never counted as supported): ${UNVERIFIED_TARGETS}"
+          echo "Unverified targets (none; every supported target is verified by its build job): ${UNVERIFIED_TARGETS}"
 
   # ---------------------------------------------------------------------------
   # Independent engine compilation gate.
@@ -721,33 +722,34 @@ jobs:
           retention-days: 30
 
   # ---------------------------------------------------------------------------
-  # iOS: UNVERIFIED. Never built successfully in recorded CI history and not
-  # declared in mod.json. Kept available for manual investigation only, and
-  # explicitly excluded from the supported verdict.
+  # iOS: a real build-and-verify job. iOS is a verified target because this
+  # job builds the device package and inspects the binary it contains; a run
+  # that only compiles but produces no verified package fails here.
   # ---------------------------------------------------------------------------
   build-ios:
-    name: Build iOS (UNVERIFIED - unsupported)
+    name: Build iOS (arm64)
     runs-on: macos-latest
     needs: select
     if: needs.select.outputs.ios == 'true'
     steps:
-      - name: State iOS support status
-        run: |
-          echo "::warning::iOS is UNVERIFIED and NOT a supported target for this project."
-          echo "::warning::mod.json declares no iOS platform; no successful iOS CI build exists in history."
-          echo "::warning::A success here does not make iOS a supported platform."
-
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Build FLEET APEX Geode Mod (iOS)
+      - name: Report build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version || true
+          echo "Target: iOS arm64 device package; deployment target 14.0"
+
+      - name: Build FLEET APEX Geode Mod (iOS arm64)
         id: build_mod
         uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
           path: ${{ env.MOD_PATH }}
           target: iOS
 
-      - name: Verify .geode artifact was produced
+      - name: Verify exactly one .geode package was produced
         shell: bash
         env:
           BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
@@ -757,17 +759,130 @@ jobs:
             echo "::error::build action reported no output directory"
             exit 1
           fi
-          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
-          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT} (UNVERIFIED target)"
-          if [ "$count" -lt 1 ]; then
-            echo "::error::no .geode artifact produced"
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l | tr -d ' ')
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one .geode package, found ${count}"
             exit 1
           fi
 
-      - name: Upload Geode mod artifact (unverified target)
+      - name: Verify the package is the iOS device package only
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          echo "Inspecting ${geode}"
+          unzip -l "${geode}"
+
+          if ! unzip -Z1 "${geode}" | grep -qx 'xavynox\.fleet-apex\.ios\.dylib'; then
+            echo "::error::${geode} does not contain xavynox.fleet-apex.ios.dylib"
+            exit 1
+          fi
+
+          # A package that also ships a desktop or Android binary is not the
+          # iOS package this job verifies.
+          extra=$(unzip -Z1 "${geode}" | grep -E '\.(dll|dylib|so)$' \
+            | grep -v '^xavynox\.fleet-apex\.ios\.dylib$' || true)
+          if [ -n "${extra}" ]; then
+            echo "::error::${geode} contains non-iOS binaries: ${extra}"
+            exit 1
+          fi
+          echo "verified: the package contains only xavynox.fleet-apex.ios.dylib"
+
+      - name: Verify the binary is iOS arm64 (not a simulator or desktop build)
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          work=$(mktemp -d)
+          unzip -q "${geode}" 'xavynox.fleet-apex.ios.dylib' -d "${work}"
+          binary="${work}/xavynox.fleet-apex.ios.dylib"
+
+          file "${binary}"
+          lipo -info "${binary}"
+
+          archs=$(lipo -archs "${binary}")
+          echo "architectures: ${archs}"
+          if [ "${archs}" != "arm64" ]; then
+            echo "::error::expected the iOS device architecture arm64, got '${archs}'"
+            exit 1
+          fi
+
+          # LC_BUILD_VERSION platform 2 is iOS and 7 is the iOS simulator; a
+          # simulator build can never be shipped as a device package.
+          otool -l "${binary}" | grep -A6 LC_BUILD_VERSION || true
+          platform=$(otool -l "${binary}" \
+            | awk '/LC_BUILD_VERSION/{flag=1} flag && $1=="platform"{print $2; exit}')
+          if [ "${platform}" != "2" ]; then
+            echo "::error::binary is not built for the iOS device platform (LC_BUILD_VERSION platform '${platform}')"
+            exit 1
+          fi
+
+          minos=$(otool -l "${binary}" \
+            | awk '/LC_BUILD_VERSION/{flag=1} flag && $1=="minos"{print $2; exit}')
+          echo "minimum iOS: ${minos}"
+          if [ "${minos}" != "14.0" ]; then
+            echo "::error::expected a 14.0 minimum iOS version, got '${minos}'"
+            exit 1
+          fi
+
+          echo "verified: arm64 Mach-O for the iOS device platform, minimum 14.0"
+
+      - name: Verify the packaged mod.json declares iOS
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          unzip -p "${geode}" mod.json > "${RUNNER_TEMP}/ios-mod.json"
+          python3 - "${RUNNER_TEMP}/ios-mod.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              meta = json.load(handle)
+
+          gd = meta.get("gd")
+          assert isinstance(gd, dict), f"gd must be a per-platform object, got {gd!r}"
+          assert gd.get("ios") == "2.2081", f"ios GD version is {gd.get('ios')!r}"
+          for platform in ("win", "mac", "android"):
+              assert gd.get(platform) == "2.2081", f"{platform} GD version is {gd.get(platform)!r}"
+
+          assert meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}"
+          assert meta.get("version") == "v0.6.1", f"version is {meta.get('version')!r}"
+          assert meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}"
+
+          # requires-patching means "requires JIT" and makes a JIT-less loader
+          # refuse the mod, so this package must not declare it.
+          assert not meta.get("requires-patching"), "requires-patching must not be set"
+
+          print("verified mod.json: iOS", gd["ios"], "| geode", meta["geode"], "| version", meta["version"])
+          PY
+
+      - name: Record the iOS verification in the run summary
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "### iOS arm64 (verified)"
+            echo ""
+            echo "PASSED - one .geode package, containing only the arm64 iOS device"
+            echo "binary \`xavynox.fleet-apex.ios.dylib\`, Mach-O platform iOS,"
+            echo "minimum 14.0, and a mod.json declaring iOS GD 2.2081."
+            echo ""
+            echo "Scope: compilation and package integrity. No iOS device, hook delivery"
+            echo "or in-game rendering is exercised or claimed here."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.6-ios-unverified
+          name: fleet-apex-v0.6-ios-arm64
           path: ${{ steps.build_mod.outputs.build-output }}/*.geode
           if-no-files-found: error
           retention-days: 30
@@ -825,7 +940,8 @@ jobs:
             "Android64|${SEL_A64:-false}|${A64:-missing}" \
             "Android32|${SEL_A32:-false}|${A32:-missing}" \
             "Win64|${SEL_WIN:-false}|${WIN:-missing}" \
-            "MacOS|${SEL_MAC:-false}|${MAC:-missing}" ; do
+            "MacOS|${SEL_MAC:-false}|${MAC:-missing}" \
+            "iOS|${SEL_IOS:-false}|${IOS:-missing}" ; do
             platform="${pair%%|*}"
             rest="${pair#*|}"
             selected="${rest%%|*}"
@@ -897,15 +1013,6 @@ jobs:
             *)       obs_state="FAILED (${OBSERVABILITY:-missing})"; hard_fail=$((hard_fail + 1)) ;;
           esac
 
-          ios_state="not selected"
-          if [ "${SEL_IOS:-false}" = "true" ]; then
-            case "${IOS:-missing}" in
-              success) ios_state="BUILT - UNVERIFIED target (not a supported platform)" ;;
-              skipped) ios_state="NOT RUN (skipped) - UNVERIFIED target" ;;
-              *)       ios_state="FAILED (${IOS:-missing}) - UNVERIFIED target" ;;
-            esac
-          fi
-
           if [ "$hard_fail" -gt 0 ]; then
             verdict="FAILED"
           elif [ "$missing" -gt 0 ]; then
@@ -939,7 +1046,6 @@ jobs:
             echo "| Pipeline analysis tests | ${analysis_state} |"
             echo "| UI presentation tests | ${ui_state} |"
             echo "| Observability completion tests | ${obs_state} |"
-            echo "| iOS (UNVERIFIED) | ${ios_state} |"
             echo ""
             echo "SUCCESS = every required job passed.  "
             echo "PARTIAL = requested target(s) passed but only part of the supported matrix was selected.  "
@@ -947,7 +1053,8 @@ jobs:
             echo "FAILED = a required job failed.  "
             echo "UNVERIFIED = no supported target was selected."
             echo ""
-            echo "Compilation is not runtime validation; no device or in-game test was performed."
+            echo "Compilation and package verification are not runtime validation; no" 
+            echo "device or in-game test was performed."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
           echo "classification=${verdict}" >> "$GITHUB_OUTPUT"
@@ -1026,7 +1133,7 @@ jobs:
             artifacts="${artifacts}- fleet-apex-v0.6-macos"$'\n'
           fi
           if [ "${IOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.6-ios-unverified"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.6-ios-arm64"$'\n'
           fi
           if [ -z "$artifacts" ]; then
             artifacts="none"
@@ -1041,7 +1148,7 @@ jobs:
           Android32: ${ANDROID32_RESULT:-not run}
           Win64: ${WINDOWS_RESULT:-not run}
           MacOS: ${MACOS_RESULT:-not run}
-          iOS: ${IOS_RESULT:-not run} (UNVERIFIED)
+          iOS arm64: ${IOS_RESULT:-not run}
           Engine syntax gate: ${ENGINE_RESULT:-not run}
           Profiler tests: ${PROFILER_RESULT:-not run}
           Performance engine tests: ${PERFORMANCE_RESULT:-not run}

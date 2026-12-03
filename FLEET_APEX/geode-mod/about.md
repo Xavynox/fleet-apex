@@ -5,6 +5,8 @@
 
 FLEET APEX is a performance mod for Geometry Dash. v0.6 keeps everything that v0.4 measured and analysed, keeps the v0.5 actuation layer, and adds thermal intelligence: a device thermal condition that distinguishes throttling from a measured CPU/GPU bottleneck, benchmark environment metadata with comparability rules, and dashboard sections for both.
 
+v0.6.1 makes iOS a first-class target: the mod builds as an iOS arm64 `.geode` package, `NSProcessInfo` provides the thermal condition, and benchmark metadata reports the platform as `iOS` rather than `macOS`.
+
 Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
 
 ## What v0.6 adds: thermal intelligence
@@ -13,7 +15,9 @@ Nothing in this build claims to make Geometry Dash faster in general. Each optim
 - A dedicated thermal probe reads the device's thermal condition behind a platform seam, on a bounded cadence (1.5 s), never on the render thread's critical path and never on every frame.
 - States are explicit: `nominal`, `fair`, `moderate`, `severe`, `critical`, `emergency`, plus `unknown` and `unavailable`. Missing telemetry is never mistaken for a healthy device.
 - A reading older than 5 s is reported **stale** and is never used as current. A failed read leaves the metric unknown, never nominal.
-- **Android** uses the documented NDK thermal entry points, resolved at runtime from `libandroid.so` after a device API-level check: Android 11 (API 30) and newer report a real condition, older devices report unsupported, and the build keeps its existing minimum SDK. **Windows** has no dependable non-invasive API and reports unsupported. **macOS** would need an Objective-C++ translation unit this build does not compile, so it reports unsupported too.
+- **Android** uses the documented NDK thermal entry points, resolved at runtime from `libandroid.so` after a device API-level check: Android 11 (API 30) and newer report a real condition, older devices report unsupported, and the build keeps its existing minimum SDK.
+- **iOS** uses the public `NSProcessInfo.thermalState` (nominal, fair, serious, critical) through an Objective-C++ bridge compiled only for the iOS arm64 target, and `NSProcessInfoThermalStateDidChangeNotification` keeps the cached value current between the bounded polls. It is a condition, not a temperature.
+- **Windows** has no dependable non-invasive API and reports unsupported. **macOS** could read the same `NSProcessInfo` property, but the bridge is compiled by the iOS target only, so this build reports unsupported there too.
 - No root, vendor SDK, shell command or undocumented symbol is used. The platforms here report a **thermal status, not a temperature**, so no temperature is shown where none is reported.
 
 ### Thermal-aware classification
