@@ -35,6 +35,11 @@ const char* BottleneckClassifier::stateName(BottleneckState state) {
 }
 
 BottleneckClassifier::BottleneckReport BottleneckClassifier::classify() {
+    return classify(ThermalCondition{});
+}
+
+BottleneckClassifier::BottleneckReport
+BottleneckClassifier::classify(const ThermalCondition& thermal) {
     const auto& snapshot = m_profiler.getSnapshot();
     const auto& current = snapshot.current;
 
@@ -49,6 +54,13 @@ BottleneckClassifier::BottleneckReport BottleneckClassifier::classify() {
     report.cpuRatioValid = current.cpuTimeValid && current.frameTimeMs > 0.0;
     report.gpuRatioValid = current.gpuTimeValid && current.frameTimeMs > 0.0;
     report.memoryValid = current.memoryValid;
+
+    // Thermal provenance, copied verbatim. A condition that is not a real,
+    // recognised reading is reported as unknown, never as nominal.
+    report.thermalKnown = thermal.known && hasThermalEvidence(thermal.state);
+    report.thermalState = report.thermalKnown ? thermal.state : ThermalState::Unavailable;
+    report.thermallyConstrained =
+        report.thermalKnown && isThermallyConstrained(thermal.state);
 
     report.orderedStatisticsFresh = current.orderedStatisticsFresh;
     report.orderedStatisticsSamples = current.orderedStatisticsSamples;
@@ -135,6 +147,17 @@ BottleneckClassifier::BottleneckReport BottleneckClassifier::classify() {
             report.classificationValid = true;
             report.reason = std::string("frame time above target with a dominant measured GPU "
                                         "share") + unavailable;
+        } else if (report.thermallyConstrained) {
+            // Thermal pressure with no measured CPU/GPU share. The device is
+            // throttling, which is a real cause; reporting CPU- or GPU-bound
+            // here would attribute the slowdown to work nobody measured.
+            report.state = BottleneckState::THERMALLY_CONSTRAINED;
+            report.confidence = ConfidenceLevel::MEDIUM;
+            report.classificationValid = true;
+            report.reason = std::string("frame time above target while the device reports '") +
+                             thermalStateName(report.thermalState) +
+                             "' thermal pressure and no measured CPU/GPU share does" +
+                             unavailable;
         } else {
             // Honest fallback: the slowdown is real, its source is not known.
             report.state = BottleneckState::FRAME_TIME_UNSTABLE;
@@ -142,6 +165,14 @@ BottleneckClassifier::BottleneckReport BottleneckClassifier::classify() {
             report.classificationValid = true;
             report.reason = std::string("frame time above target but no valid CPU/GPU/memory "
                                         "measurement identifies the source") + unavailable;
+        }
+
+        // A measured cause is kept, but the thermal condition is still stated
+        // so a reader never believes the slowdown was purely workload.
+        if (report.thermalKnown && report.thermallyConstrained &&
+            report.state != BottleneckState::THERMALLY_CONSTRAINED) {
+            report.reason += std::string("; the device also reports '") +
+                             thermalStateName(report.thermalState) + "' thermal pressure";
         }
     } else if (marginallyOver) {
         if (report.stabilityScore < 0.8) {

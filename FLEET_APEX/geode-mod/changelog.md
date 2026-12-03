@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.0 — thermal intelligence
+
+### Added
+- **Thermal condition source.** A platform seam behind the device thermal condition, with explicit `nominal`, `fair`, `moderate`, `severe`, `critical`, `emergency`, `unknown` and `unavailable` states. Missing telemetry is never a healthy device. Android uses the NDK thermal API, guarded by the API level so older targets keep building; Windows and macOS report unsupported because this build has no dependable, non-invasive source.
+- **Bounded thermal probe.** At most one read per 1.5 s of monotonic time, O(1) and allocation-free on frames that are not due. A reading older than 5 s is stale and never current; a failed read stays unknown; a backwards clock forces a read instead of stalling the cadence.
+- **Thermal-aware classification.** An over-target frame time under real thermal pressure with no dominant measured CPU/GPU share is classified `THERMALLY_CONSTRAINED` instead of being guessed. A measured CPU/GPU share is kept, with the thermal condition stated alongside it, so throttling is never reported as workload.
+- **Thermal-aware automation policy.** Under real thermal pressure automation may only reduce FLEET APEX's own diagnostics workload; it never runs a rendering experiment or changes the visible frame. Rollback stays permitted, the per-session limits still apply, and the player's diagnostics switch always wins.
+- **Benchmark environment metadata.** Every run records platform, architecture, mod and game version, frame-time target, start/end thermal condition, measurement sources and the player's conditions. No serial number, account or unrelated personal data is recorded.
+- **Benchmark comparability rules.** A pair is rejected when the thermal conditions differ materially, and qualified when one is unknown. Average, median, P95, P99, worst, 1% low and CPU-callback deltas are reported only for a comparable pair, and one pair is still never presented as proven improvement.
+- **`THERMAL INTELLIGENCE` and `BENCHMARK COMPARISON` dashboard sections.** Unavailable metrics say UNAVAILABLE, a missing temperature says N/A, and a measured improvement in one pair is labelled as unconfirmed rather than APPLIED.
+- **242-check thermal host suite** plus the two new translation units in the engine syntax gate (16 units).
+
+### Improved
+- The dashboard no longer states that thermal awareness is only planned; it reports the real condition, its data availability, freshness and platform source.
+- The particle-creation clamp remains explicitly NOT WIRED, and the dashboard says so instead of leaving it ambiguous.
+
 ## v0.5.0 — performance engine
 
 ### Added

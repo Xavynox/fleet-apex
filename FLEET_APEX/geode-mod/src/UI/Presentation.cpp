@@ -388,6 +388,12 @@ const char* valueStateName(ValueState state) {
     return "unavailable";
 }
 
+std::string formatDelta(double ms) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "%+.2f ms", ms);
+    return text;
+}
+
 std::string formatDouble(double value, int decimals) {
     if (!std::isfinite(value)) return "UNAVAILABLE";
     if (decimals < 0) decimals = 0;
@@ -602,6 +608,242 @@ HudModel buildHud(const EngineView& view) {
     return model;
 }
 
+/// The thermal section. A platform without a source, a stale reading and a
+/// missing temperature are each shown explicitly; nothing is invented.
+void pushThermalSection(std::vector<Section>& sections, const EngineView& view) {
+    Section t;
+    t.title = "THERMAL INTELLIGENCE";
+
+    const ThermalView& thermal = view.thermal;
+
+    if (!thermal.supported) {
+        t.metrics.push_back(unavailable(
+            "THERMAL STATUS", "UNAVAILABLE",
+            "no dependable, non-invasive thermal source is wired into this build",
+            ValueState::Unavailable));
+    } else if (thermal.stateKnown && !thermal.stale) {
+        t.metrics.push_back(isThermallyConstrained(thermal.state)
+                                ? measured("THERMAL STATUS", thermal.stateName,
+                                           "the device reports thermal throttling",
+                                           ValueState::Problem)
+                                : measured("THERMAL STATUS", thermal.stateName,
+                                           "the device reports normal thermal operation"));
+    } else if (thermal.stale && thermal.ageMs > 0) {
+        char value[96];
+        std::snprintf(value, sizeof(value), "STALE (+%llu ms)",
+                       static_cast<unsigned long long>(thermal.ageMs));
+        t.metrics.push_back(unavailable("THERMAL STATUS", value,
+                                        "the last reading is older than the staleness bound",
+                                        ValueState::Stale));
+    } else if (!thermal.stateKnown) {
+        t.metrics.push_back(unavailable(
+            "THERMAL STATUS", "UNKNOWN",
+            "the platform returned no usable thermal condition yet",
+            ValueState::Collecting));
+    } else {
+        t.metrics.push_back(unavailable(
+            "THERMAL STATUS", "UNKNOWN",
+            "the reading did not establish a condition",
+            ValueState::Collecting));
+    }
+
+    // Availability and freshness are separate facts.
+    if (!thermal.supported) {
+        t.metrics.push_back(unavailable("DATA AVAILABILITY", "UNAVAILABLE", "",
+                                        ValueState::Unavailable));
+    } else if (thermal.stateKnown) {
+        t.metrics.push_back(measured("DATA AVAILABILITY", "AVAILABLE",
+                                    "a fresh reading was committed"));
+    } else {
+        t.metrics.push_back(unavailable("DATA AVAILABILITY", "NOT AVAILABLE YET", "",
+                                        ValueState::Collecting));
+    }
+
+    if (!thermal.supported) {
+        t.metrics.push_back(unavailable("DATA FRESHNESS", "UNAVAILABLE", "",
+                                        ValueState::Unavailable));
+    } else if (thermal.stale) {
+        t.metrics.push_back(unavailable("DATA FRESHNESS", "STALE",
+                                        "no reading inside the staleness bound",
+                                        ValueState::Stale));
+    } else {
+        t.metrics.push_back(measured("DATA FRESHNESS", "FRESH",
+                                    "read within the bounded polling cadence"));
+    }
+
+    // A temperature exists only where the platform reports one.
+    if (thermal.hasTemperature) {
+        char value[64];
+        std::snprintf(value, sizeof(value), "%.1f C", thermal.celsius);
+        t.metrics.push_back(measured("TEMPERATURE", value,
+                                    "reported by the platform thermal API"));
+    } else {
+        t.metrics.push_back(unavailable(
+            "TEMPERATURE", "N/A",
+            "the platform reports a thermal condition, not a temperature",
+            ValueState::Unavailable));
+    }
+
+    if (!thermal.source.empty() && thermal.source != "none") {
+        t.metrics.push_back(measured("PLATFORM SOURCE", thermal.source));
+    } else {
+        t.metrics.push_back(unavailable("PLATFORM SOURCE", "NONE", "",
+                                        ValueState::Unavailable));
+    }
+
+    // Thermal-aware policy: a real constraint restricts automation.
+    if (thermal.automationRestricted) {
+        t.metrics.push_back(measured(
+            "AUTOMATION RESTRICTION", "RESTRICTED",
+            "thermal pressure: only the diagnostics workload may be adjusted",
+            ValueState::Warning));
+    } else {
+        t.metrics.push_back(measured("AUTOMATION RESTRICTION", "NOT RESTRICTED",
+                                    "no fresh reading currently constrains automation"));
+    }
+
+    if (thermal.diagnosticsReducedByThermal) {
+        t.metrics.push_back(measured(
+            "THERMAL POLICY", "DIAGNOSTICS WORKLOAD REDUCED",
+            "FLEET APEX's own analysis slows; no game work is touched"));
+    } else {
+        t.metrics.push_back(measured("THERMAL POLICY", "NO REDUCTION",
+                                    "the diagnostics workload is at its normal cadence"));
+    }
+
+    sections.push_back(std::move(t));
+}
+
+/// Benchmark comparison section: baseline vs current, qualified.
+void pushBenchmarkSection(std::vector<Section>& sections, const EngineView& view) {
+    Section b;
+    b.title = "BENCHMARK COMPARISON";
+
+    const BenchmarkView& bench = view.optimization.benchmark;
+
+    if (!bench.hasRun && !bench.recording) {
+        for (const char* label : {"BASELINE", "CURRENT RUN", "COMPARABLE",
+                                  "AVERAGE DELTA", "P95 DELTA", "P99 DELTA",
+                                  "WORST FRAME DELTA", "1% LOW DELTA",
+                                  "CPU CALLBACK DELTA", "IMPROVEMENT"}) {
+            b.metrics.push_back(unavailable(
+                label, "UNAVAILABLE",
+                "no benchmark has been recorded in this session",
+                ValueState::Inactive));
+        }
+        b.metrics.push_back(unavailable(
+            "ENVIRONMENT", "UNAVAILABLE", "", ValueState::Inactive));
+        b.metrics.push_back(unavailable(
+            "THERMAL CONDITIONS", "UNAVAILABLE",
+            "a run records the thermal condition at its start and end",
+            ValueState::Inactive));
+        b.metrics.push_back(unavailable(
+            "MEASUREMENT SOURCES", "UNAVAILABLE", "", ValueState::Inactive));
+        sections.push_back(std::move(b));
+        return;
+    }
+
+    b.metrics.push_back(bench.hasComparison
+                            ? measured("BASELINE", "RETAINED RUN")
+                            : unavailable("BASELINE", "NONE",
+                                          "the current run is the first one recorded",
+                                          ValueState::Inactive));
+
+    b.metrics.push_back(measured(
+        "CURRENT RUN",
+        bench.recording ? std::string("RECORDING")
+                        : formatCount(static_cast<uint64_t>(bench.samples)) + " frames"));
+
+    if (!bench.hasComparison) {
+        b.metrics.push_back(unavailable("COMPARABLE", "NO BASELINE",
+                                        "record two comparable runs to compare",
+                                        ValueState::Inactive));
+    } else if (bench.comparisonComparable) {
+        b.metrics.push_back(bench.comparisonThermalDiffer
+                                ? unavailable("COMPARABLE", "NO", bench.comparisonNote,
+                                              ValueState::Warning)
+                                : measured("COMPARABLE", "YES", bench.comparisonNote));
+    } else {
+        b.metrics.push_back(unavailable("COMPARABLE", "NO", bench.comparisonNote,
+                                        ValueState::Warning));
+    }
+
+    // Per-metric deltas. A pair that is not comparable reports none.
+    if (!bench.hasComparison || !bench.comparisonComparable) {
+        for (const char* label : {"AVERAGE DELTA", "P95 DELTA", "P99 DELTA",
+                                  "WORST FRAME DELTA", "1% LOW DELTA",
+                                  "CPU CALLBACK DELTA"}) {
+            b.metrics.push_back(unavailable(label, "UNAVAILABLE", "",
+                                            ValueState::Unavailable));
+        }
+    } else {
+        b.metrics.push_back(measured("AVERAGE DELTA", bench.comparisonAverage));
+        b.metrics.push_back(measured("P95 DELTA", bench.comparisonP95));
+        b.metrics.push_back(measured("P99 DELTA", bench.comparisonP99));
+        b.metrics.push_back(measured("WORST FRAME DELTA", bench.comparisonWorst));
+        b.metrics.push_back(bench.comparisonHasOnePercentLow
+                                ? measured("1% LOW DELTA", bench.comparisonOnePercentLow)
+                                : unavailable("1% LOW DELTA", "N/A",
+                                              "both runs need at least 100 frames",
+                                              ValueState::Insufficient));
+        b.metrics.push_back(bench.comparisonHasCpuCallback
+                                ? measured("CPU CALLBACK DELTA", bench.comparisonCpuCallback)
+                                : unavailable("CPU CALLBACK DELTA", "N/A",
+                                              "no callback duration in both runs",
+                                              ValueState::Insufficient));
+    }
+
+    if (!bench.hasComparison || !bench.comparisonComparable) {
+        b.metrics.push_back(unavailable("IMPROVEMENT", "NOT ESTABLISHED",
+                                        "a comparison is required before any claim",
+                                        ValueState::Inactive));
+    } else if (bench.comparisonImproved) {
+        b.metrics.push_back(unavailable(
+            "IMPROVEMENT", "MEASURED IN THIS PAIR",
+            "repeat the measurement to confirm it is not run-to-run variance",
+            ValueState::Insufficient));
+    } else {
+        b.metrics.push_back(measured("IMPROVEMENT", "NOT OBSERVED",
+                                    "neither the average nor P99 improved beyond noise"));
+    }
+
+    if (!bench.hasRun) {
+        b.metrics.push_back(unavailable("ENVIRONMENT", "UNAVAILABLE", "",
+                                        ValueState::Inactive));
+        b.metrics.push_back(unavailable("THERMAL CONDITIONS", "UNAVAILABLE", "",
+                                        ValueState::Inactive));
+        b.metrics.push_back(unavailable("MEASUREMENT SOURCES", "UNAVAILABLE", "",
+                                        ValueState::Inactive));
+        b.metrics.push_back(unavailable("CONDITIONS", "UNAVAILABLE", "",
+                                        ValueState::Inactive));
+        sections.push_back(std::move(b));
+        return;
+    }
+
+    b.metrics.push_back(measured("ENVIRONMENT", bench.environmentSummary,
+                                "platform and version metadata of the retained run"));
+
+    if (bench.thermalKnown) {
+        b.metrics.push_back(measured(
+            "THERMAL CONDITIONS",
+            std::string(thermalStateName(bench.startThermal)) + " -> " +
+                thermalStateName(bench.endThermal),
+            "thermal condition at the start and end of the run"));
+    } else {
+        b.metrics.push_back(unavailable(
+            "THERMAL CONDITIONS", "UNKNOWN",
+            "the run has no recorded thermal reading",
+            ValueState::Insufficient));
+    }
+
+    b.metrics.push_back(measured("MEASUREMENT SOURCES", bench.measurementSources,
+                                "what actually produced the recorded values"));
+    b.metrics.push_back(measured("CONDITIONS", bench.conditions,
+                                "the player's description of the test situation"));
+
+    sections.push_back(std::move(b));
+}
+
 DashboardModel buildDashboard(const EngineView& view, const PresentationOptions& options) {
     DashboardModel model;
     model.title = "FLEET APEX";
@@ -735,6 +977,12 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         pushEngineSection(model.sections, view);
     }
 
+    // --- THERMAL INTELLIGENCE -----------------------------------------------
+    pushThermalSection(model.sections, view);
+
+    // --- BENCHMARK COMPARISON ------------------------------------------------
+    pushBenchmarkSection(model.sections, view);
+
     // --- OPTIMISATION -------------------------------------------------------
     // Everything here is read from the engine's actuation layer. A feature is
     // only ever shown as APPLIED/AVAILABLE when the capability table says the
@@ -828,7 +1076,7 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
     model.sections.push_back(std::move(optimisation));
 
     // --- NOT IMPLEMENTED IN v0.5 -------------------------------------------
-    model.planned.title = "NOT IMPLEMENTED IN v0.5";
+    model.planned.title = "NOT IMPLEMENTED IN v0.6";
     model.planned.metrics.push_back(unavailable(
         "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
         "no verified compute-shader path exists on the supported platforms",
@@ -844,6 +1092,12 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         "GAMEPLAY SKIPPING", "NEVER",
         "updates, triggers, physics, collision and input are never skipped",
         ValueState::Inactive));
+    model.planned.metrics.push_back(unavailable(
+        "PARTICLE CREATION CAP", "NOT WIRED",
+        "the clamp is implemented and tested, but this Geode 5.11.1 / GD 2.2081 "
+        "build has no verified particle-creation binding, so no particle draw is "
+        "intercepted",
+        ValueState::Unavailable));
 
     model.footer = "measurement, analysis and actuation stay separate | values without a source are marked unavailable";
     return model;

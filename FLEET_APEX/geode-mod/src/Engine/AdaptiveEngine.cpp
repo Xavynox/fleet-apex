@@ -4,8 +4,10 @@
 #include "BottleneckClassifier.h"
 #include "CPULiberationEngine.h"
 #include "GPUAssistEngine.h"
+#include "ThermalProbe.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -13,6 +15,14 @@
 namespace fleetapex {
 
 namespace {
+    /// Monotonic millisecond clock for the bounded thermal cadence.
+    uint64_t thermalNowMs() {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+    }
+
     const char* frameTimeConditionFor(BottleneckClassifier::BottleneckState state) {
         switch (state) {
             case BottleneckClassifier::BottleneckState::STABLE:
@@ -108,6 +118,12 @@ void AdaptiveEngine::endSession() {
 void AdaptiveEngine::update() {
     const auto& snapshot = m_profiler.getSnapshot();
 
+    // Bounded thermal polling: at most one platform read per probe interval.
+    // O(1) and allocation-free on every frame that is not due.
+    const uint64_t thermalNow = thermalNowMs();
+    m_thermal.update(thermalNow);
+    m_optimization->observeThermal(m_thermal.snapshot(thermalNow));
+
     // Feed the adaptive diagnostics workload policy and the optional benchmark
     // with the latest accepted interval. Both are observation only.
     if (snapshot.hasValidData && snapshot.current.frameTimeMs > 0.0) {
@@ -171,8 +187,20 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     result.gpuTimeAvailable = current.gpuTimeValid;
     result.callbackMeasurementCount = current.callbackMeasurements;
 
+    // --- Thermal condition (a device measurement, never level content) --------
+    const ThermalSnapshot thermal = m_thermal.snapshot(thermalNowMs());
+    result.thermalState = thermal.stateKnown ? thermal.state : ThermalState::Unavailable;
+    result.thermalKnown = thermal.stateKnown && !thermal.stale &&
+                          hasThermalEvidence(thermal.state);
+    result.thermalConstrained = result.thermalKnown && isThermallyConstrained(thermal.state);
+    result.thermalStale = thermal.stale;
+    result.thermalHasTemperature = thermal.hasTemperature;
+    result.thermalCelsius = thermal.hasTemperature ? thermal.celsius : 0.0;
+    result.thermalSource = thermal.source;
+
     // --- Classification -----------------------------------------------------
-    const auto report = m_bottleneckClassifier->classify();
+    const auto report = m_bottleneckClassifier->classify(
+        {result.thermalKnown, result.thermalState});
     result.bottleneck = report.state;
     result.bottleneckName = BottleneckClassifier::stateName(report.state);
     result.classificationValid = report.classificationValid;
@@ -241,6 +269,11 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     evidence.worstFrameTimeMs = current.worstFrameTimeMs;
     evidence.hasP99 = result.hasFrameData;
     evidence.p99FrameTimeMs = current.p99FrameTimeMs;
+    // The device thermal condition travels with the evidence, so a decision
+    // that names throttling has a measurement behind it.
+    evidence.thermalKnown = result.thermalKnown;
+    evidence.thermalConstrained = result.thermalConstrained;
+    evidence.thermalState = result.thermalState;
 
     // The measured cause. A slow frame alone must never be turned into a CPU or
     // GPU decision, so the classification (and its confidence) is carried into
@@ -388,6 +421,10 @@ void AdaptiveEngine::setProfile(PerformanceProfile profile) {
     m_optimization->setProfile(profile);
 }
 
+ThermalSnapshot AdaptiveEngine::thermalSnapshot() const {
+    return m_thermal.snapshot(thermalNowMs());
+}
+
 size_t AdaptiveEngine::diagnosticsRescanSlice() const {
     return m_optimization ? m_optimization->diagnosticsRescanSlice()
                           : OptimizationLayer::kFullRescanSlice;
@@ -398,14 +435,48 @@ int AdaptiveEngine::diagnosticsAnalysisCadence() const {
                           : OptimizationLayer::kFullAnalysisCadence;
 }
 
+namespace {
+/// Capture the thermal condition at the start or end of a run. An absent
+/// reading is recorded as "unknown", never as nominal.
+void captureThermal(Benchmark::Environment& environment, bool start,
+                    const ThermalSnapshot& thermal) {
+    const bool usable = thermal.stateKnown && !thermal.stale &&
+                        thermal.state != ThermalState::Unavailable;
+    if (start) {
+        environment.startThermalKnown = usable;
+        environment.startThermal = usable ? thermal.state : ThermalState::Unknown;
+    } else {
+        environment.endThermalKnown = usable;
+        environment.endThermal = usable ? thermal.state : ThermalState::Unknown;
+    }
+}
+} // namespace
+
 bool AdaptiveEngine::beginBenchmark(const std::string& conditions) {
+    Benchmark::Environment environment;
+    return beginBenchmark(conditions, environment);
+}
+
+bool AdaptiveEngine::beginBenchmark(const std::string& conditions,
+                                   const Benchmark::Environment& environment) {
     if (m_benchmark.isRecording()) return false;
-    m_benchmark.begin(conditions, getTargetFrameTimeMs());
+
+    Benchmark::Environment captured = environment;
+    captured.conditions = conditions;
+    captured.targetFrameTimeMs = getTargetFrameTimeMs();
+    captured.modVersion = environment.modVersion;
+    // The thermal condition the run starts under is part of its environment.
+    captureThermal(captured, true, m_thermal.snapshot(thermalNowMs()));
+    // End conditions are only known once the run stops.
+    captured.endThermalKnown = false;
+    captured.endThermal = ThermalState::Unknown;
+
+    m_benchmark.begin(conditions, getTargetFrameTimeMs(), captured);
     return true;
 }
 
 void AdaptiveEngine::stopBenchmark() {
-    m_benchmark.stop();
+    m_benchmark.stop(m_thermal.snapshot(thermalNowMs()));
 }
 
 } // namespace fleetapex

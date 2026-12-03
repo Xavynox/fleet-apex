@@ -1,5 +1,6 @@
 #include "UI/EngineView.h"
 #include "CPULiberationEngine.h"
+#include "ThermalProbe.h"
 
 namespace fleetapex {
 namespace ui {
@@ -39,6 +40,23 @@ EngineView makeEngineView(FleetCore& core) {
     view.version = core.getFullVersion();
     view.platform = core.getPlatformString();
 
+    // --- Thermal condition: live reading, never a guess --------------------
+    const ThermalSnapshot thermal = core.thermalSnapshot();
+    view.thermal.supported = thermal.supported;
+    view.thermal.stateKnown = thermal.stateKnown;
+    view.thermal.stale = thermal.stale;
+    view.thermal.ageMs = thermal.ageMs;
+    view.thermal.state = thermal.stateKnown ? thermal.state : ThermalState::Unavailable;
+    view.thermal.stateName = thermal.stateKnown ? thermalStateName(thermal.state)
+                                               : std::string("unknown");
+    view.thermal.hasTemperature = thermal.hasTemperature;
+    view.thermal.celsius = thermal.hasTemperature ? thermal.celsius : 0.0;
+    view.thermal.source = thermal.source;
+    view.thermal.automationRestricted = ThermalPolicy::restrictsAutomation(thermal);
+    view.thermal.diagnosticsReducedByThermal =
+        core.optimization().diagnosticsReduced() &&
+        ThermalPolicy::restrictsAutomation(thermal);
+
     // --- Actuation layer: live state, never a config flag ------------------
     view.optimization = makeOptimizationView(core);
 
@@ -71,6 +89,66 @@ OptimizationView makeOptimizationView(FleetCore& core) {
 
     const auto& bench = core.benchmark();
     o.benchmarkRecording = bench.isRecording();
+
+    // --- Retained benchmark run and its comparison ------------------------
+    {
+        BenchmarkView& b = o.benchmark;
+        const auto& environment = bench.environment();
+        b.recording = bench.isRecording();
+        b.hasRun = environment.captured || bench.hasPreviousRun();
+        b.platform = environment.platform;
+        b.architecture = environment.architecture;
+        b.modVersion = environment.modVersion;
+        b.gameVersion = environment.gameVersion;
+        b.conditions = environment.conditions;
+        b.measurementSources = environment.measurementSources;
+        b.targetMs = environment.targetFrameTimeMs;
+        b.samples = bench.sampleCount();
+        b.thermalKnown =
+            environment.startThermalKnown || environment.endThermalKnown;
+        b.startThermal = environment.startThermalKnown ? environment.startThermal
+                                                       : ThermalState::Unavailable;
+        b.endThermal = environment.endThermalKnown ? environment.endThermal
+                                                  : ThermalState::Unavailable;
+
+        std::string env;
+        if (!b.platform.empty()) env = b.platform;
+        if (!b.architecture.empty()) env += env.empty() ? b.architecture
+                                                        : " / " + b.architecture;
+        if (!b.modVersion.empty()) {
+            env += " | APEX " + b.modVersion;
+        }
+        if (!b.gameVersion.empty()) {
+            env += " | GD " + b.gameVersion;
+        }
+        if (b.targetMs > 0.0) {
+            env += env.empty() ? "target " + formatMs(b.targetMs) + " ms"
+                               : " | target " + formatMs(b.targetMs) + " ms";
+        }
+        b.environmentSummary = env.empty() ? std::string("NOT RECORDED") : env;
+
+        const auto comparison = bench.comparisonToPrevious();
+        b.hasComparison = bench.hasPreviousRun();
+        b.comparisonComparable = comparison.comparable;
+        b.comparisonImproved = comparison.frameTimeImproved;
+        b.comparisonThermalKnown = comparison.thermalKnown;
+        b.comparisonThermalDiffer = comparison.thermalConditionsDiffer;
+        b.comparisonNote = comparison.note;
+        if (comparison.comparable) {
+            b.comparisonAverage = formatDelta(comparison.averageFrameTimeDeltaMs);
+            b.comparisonP95 = formatDelta(comparison.p95FrameTimeDeltaMs);
+            b.comparisonP99 = formatDelta(comparison.p99FrameTimeDeltaMs);
+            b.comparisonWorst = formatDelta(comparison.worstFrameTimeDeltaMs);
+            b.comparisonHasOnePercentLow = comparison.hasOnePercentLowDelta;
+            if (comparison.hasOnePercentLowDelta) {
+                b.comparisonOnePercentLow = formatDelta(comparison.onePercentLowDeltaMs);
+            }
+            b.comparisonHasCpuCallback = comparison.hasCpuCallbackDelta;
+            if (comparison.hasCpuCallbackDelta) {
+                b.comparisonCpuCallback = formatDelta(comparison.cpuCallbackDeltaMs);
+            }
+        }
+    }
     const auto summary = bench.summary();
     o.benchmarkHasData = summary.hasData && !bench.isRecording();
     o.benchmarkSamples = summary.samples;

@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.5.0 LANGUAGES CXX)
+project(fleet-apex VERSION 0.6.0 LANGUAGES CXX)
 
 # Single authoritative version source: the project() version above. The engine
 # string is compiled from it (FleetCore.h uses FLEET_APEX_VERSION), so the
@@ -52,6 +52,8 @@ set(APEX_CORE_SOURCES
     src/Engine/Benchmark.cpp
     src/Engine/MemoryProbe.cpp
     src/Engine/ProcessMemorySource.cpp
+    src/Engine/ThermalSource.cpp
+    src/Engine/ThermalProbe.cpp
 )
 
 # Header files
@@ -70,6 +72,8 @@ set(APEX_CORE_HEADERS
     include/Engine/Benchmark.h
     include/Engine/MemoryProbe.h
     include/Engine/ProcessMemorySource.h
+    include/Engine/ThermalSource.h
+    include/Engine/ThermalProbe.h
     include/APEXMod.h
 )
 

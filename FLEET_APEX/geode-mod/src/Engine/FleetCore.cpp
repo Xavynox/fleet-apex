@@ -325,8 +325,52 @@ void FleetCore::setMemorySource(MemorySource* source) {
     if (m_adaptiveEngine) m_adaptiveEngine->setMemorySource(source);
 }
 
+namespace {
+/// Compile-time architecture, descriptive only.
+const char* architectureName() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64";
+#elif defined(__arm__) || defined(_M_ARM)
+    return "arm32";
+#elif defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#else
+    return "unknown";
+#endif
+}
+} // namespace
+
 bool FleetCore::beginBenchmark(const std::string& conditions) {
-    return m_adaptiveEngine && m_adaptiveEngine->beginBenchmark(conditions);
+    if (!m_adaptiveEngine) return false;
+
+    // The environment is descriptive metadata about where the run was taken.
+    // It never contains a serial number, account or other personal data.
+    Benchmark::Environment environment;
+    environment.platform = getPlatformString();
+    environment.architecture = architectureName();
+    environment.modVersion = m_version;
+    environment.gameVersion = m_gameVersion;
+    environment.measurementSources =
+        std::string("frame interval; cpu callback; gpu: ") +
+        ((m_gpuTimer != nullptr && m_gpuTimer->available()) ? "timer" : "unavailable");
+
+    return m_adaptiveEngine->beginBenchmark(conditions, environment);
+}
+
+void FleetCore::setThermalSource(ThermalSource* source) {
+    if (m_adaptiveEngine) m_adaptiveEngine->setThermalSource(source);
+}
+
+ThermalProbe& FleetCore::thermalProbe() {
+    return m_adaptiveEngine->thermalProbe();
+}
+
+const ThermalProbe& FleetCore::thermalProbe() const {
+    return m_adaptiveEngine->thermalProbe();
+}
+
+ThermalSnapshot FleetCore::thermalSnapshot() const {
+    return m_adaptiveEngine->thermalSnapshot();
 }
 
 void FleetCore::stopBenchmark() {

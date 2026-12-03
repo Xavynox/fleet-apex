@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.4 - BottleneckClassifier
+ * FLEET APEX v0.6 - BottleneckClassifier (thermal-aware)
  *
  * Interprets MEASURED evidence. It consumes the Profiler snapshot and nothing
  * else: level structure, object counts and estimated complexity are deliberately
@@ -38,6 +38,7 @@
 #define FLEET_APEX_BOTTLENECK_CLASSIFIER_H
 
 #include "Profiler.h"
+#include "ThermalSource.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +71,16 @@ public:
         MEDIUM,
         LOW,
         UNKNOWN
+    };
+
+    /**
+     * The device thermal condition offered to the classifier. `known` is false
+     * whenever no fresh reading exists, and an unknown condition therefore
+     * never contributes a thermal verdict.
+     */
+    struct ThermalCondition {
+        bool known = false;
+        ThermalState state = ThermalState::Unavailable;
     };
 
     struct SpikeCorrelation {
@@ -108,6 +119,12 @@ public:
         double p99FrameTimeMs = 0.0;
         double worstFrameTimeMs = 0.0;
 
+        // Thermal provenance. `thermalKnown` is false when no fresh reading
+        // exists, so "unknown" can never be read as "nominal".
+        bool thermalKnown = false;
+        ThermalState thermalState = ThermalState::Unavailable;
+        bool thermallyConstrained = false;
+
         std::vector<SpikeCorrelation> spikeCorrelations;
         std::string primaryCpuCostSource;
         std::string primaryGpuCostSource;
@@ -144,6 +161,10 @@ public:
     double getTargetFrameTime() const { return m_targetFrameTime; }
 
     BottleneckReport classify();
+    /// Classify with the device thermal condition available as evidence. A slow
+    /// frame under thermal pressure is NOT turned into a CPU or GPU verdict,
+    /// and a measured CPU/GPU share is never overridden by heat.
+    BottleneckReport classify(const ThermalCondition& thermal);
 
     const std::vector<BottleneckReport>& getHistory() const;
     const BottleneckReport* getLastReport() const;

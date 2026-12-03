@@ -1,19 +1,21 @@
 /**
- * FLEET APEX v0.4 - Adaptive Engine
+ * FLEET APEX v0.6 - Adaptive Engine
  *
- * Coordinator of the PASSIVE analysis pipeline.
+ * Coordinator of the analysis pipeline and of the thermal probe.
  *
  * ---------------------------------------------------------------------------
- * OBSERVATION vs ACTUATION
+ * OBSERVATION AND ACTUATION
  * ---------------------------------------------------------------------------
- * This class performs observation only:
+ * The pass itself observes and interprets:
  *
  *   Profiler measurements -> validity/freshness check -> BottleneckClassifier
- *   -> AnalysisResult (diagnostics)
+ *   (with the device thermal condition) -> AnalysisResult (diagnostics)
  *
  * It also drives the ACTIVE optimization layer (`OptimizationLayer`), but only
  * through an explicit, opt-in policy: automatic optimisation is OFF by default,
- * every action passes a capability check, and every action is reversible.
+ * every action passes a capability check, and every action is reversible. An
+ * applied action is only ever reported after the executor confirmed it. Under
+ * measured thermal pressure automation is limited to the diagnostics workload.
  * `shouldOptimize` reports whether the automation chose to act, and `isOptimized()`
  * whether anything is currently applied - both false on a fresh install.
  *
@@ -45,6 +47,7 @@
 #include "GpuTimer.h"
 #include "MemoryProbe.h"
 #include "OptimizationLayer.h"
+#include "ThermalProbe.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -145,6 +148,18 @@ public:
         std::string structuralHint;
         bool structuralRegionsTruncated = false;
 
+        // --- Thermal condition (device, not level content) ---
+        ThermalState thermalState = ThermalState::Unavailable;
+        /// True only when a fresh reading established a real condition.
+        bool thermalKnown = false;
+        /// True when that condition must constrain automation.
+        bool thermalConstrained = false;
+        /// The retained reading is older than the probe's staleness bound.
+        bool thermalStale = true;
+        bool thermalHasTemperature = false;
+        double thermalCelsius = 0.0;
+        const char* thermalSource = "none";
+
         // --- Diagnostics ---
         bool hasEnoughData = false;
         std::string diagnostic;
@@ -199,10 +214,22 @@ public:
     Benchmark& benchmark() { return m_benchmark; }
     const Benchmark& benchmark() const { return m_benchmark; }
     bool beginBenchmark(const std::string& conditions);
+    /// Start a run with the environment captured by the caller (platform,
+    /// versions, target, thermal condition at the start).
+    bool beginBenchmark(const std::string& conditions,
+                        const Benchmark::Environment& environment);
     void stopBenchmark();
     bool benchmarkRecording() const { return m_benchmark.isRecording(); }
 
     MemoryProbe& memoryProbe() { return m_memoryProbe; }
+
+    // --- Thermal intelligence (v0.6) ------------------------------------
+    /// The probe is NOT owned and its source must outlive the engine.
+    void setThermalSource(ThermalSource* source) { m_thermal.setSource(source); }
+    ThermalProbe& thermalProbe() { return m_thermal; }
+    const ThermalProbe& thermalProbe() const { return m_thermal; }
+    /// Current thermal snapshot, computed from monotonic time. O(1).
+    ThermalSnapshot thermalSnapshot() const;
     void setMemorySource(MemorySource* source) { m_memoryProbe.setSource(source); }
 
     /// The timer ring is NOT owned and must outlive the engine.
@@ -276,6 +303,7 @@ private:
     std::unique_ptr<GPUAssistEngine> m_gpuAssist;
     Benchmark m_benchmark;
     MemoryProbe m_memoryProbe;
+    ThermalProbe m_thermal;
     GpuTimerRing* m_timerRing = nullptr;
 
     PerformanceMode m_mode = PerformanceMode::SAFE;

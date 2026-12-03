@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.4 - UI presentation model
+ * FLEET APEX v0.6 - UI presentation model
  *
  * Turns the engine's REAL state into display-ready text. This translation layer
  * is deliberately free of Geode and Cocos2d so that every presentation rule can
@@ -148,6 +148,64 @@ struct OptimizationFeatureView {
     std::string note;
 };
 
+/// The device thermal condition, read from the engine's thermal probe. Nothing
+/// here invents a temperature or a state: an unsupported platform and a stale
+/// reading are both shown explicitly.
+struct ThermalView {
+    bool supported = false;
+    bool stateKnown = false;
+    bool stale = true;
+    uint64_t ageMs = 0;
+    fleetapex::ThermalState state = fleetapex::ThermalState::Unavailable;
+    /// nominal / fair / moderate / severe / critical / emergency / unknown.
+    std::string stateName;
+    bool hasTemperature = false;
+    double celsius = 0.0;
+    std::string source;
+    /// True when that condition currently restricts automatic optimisation.
+    bool automationRestricted = false;
+    /// True when the diagnostics workload was reduced because of a reading.
+    bool diagnosticsReducedByThermal = false;
+};
+
+/// The retained benchmark's environment, so a comparison can be qualified.
+struct BenchmarkView {
+    bool hasRun = false;
+    bool recording = false;
+    std::string platform;
+    std::string architecture;
+    std::string modVersion;
+    std::string gameVersion;
+    std::string conditions;
+    std::string measurementSources;
+    double targetMs = 0.0;
+    bool thermalKnown = false;
+    fleetapex::ThermalState startThermal = fleetapex::ThermalState::Unavailable;
+    fleetapex::ThermalState endThermal = fleetapex::ThermalState::Unavailable;
+    size_t samples = 0;
+    std::string summary;
+
+    bool hasComparison = false;
+    bool comparisonComparable = false;
+    bool comparisonImproved = false;
+    bool comparisonThermalKnown = false;
+    bool comparisonThermalDiffer = false;
+    std::string comparisonNote;
+
+    /// Percentile deltas (after - before), pre-formatted with a sign.
+    std::string comparisonAverage;
+    std::string comparisonP95;
+    std::string comparisonP99;
+    std::string comparisonWorst;
+    bool comparisonHasOnePercentLow = false;
+    std::string comparisonOnePercentLow;
+    bool comparisonHasCpuCallback = false;
+    std::string comparisonCpuCallback;
+
+    /// Platform and version metadata, pre-formatted for one row.
+    std::string environmentSummary;
+};
+
 /// The actuation layer's live state. Everything here comes from the engine,
 /// never from a config flag, so ENABLED is never shown for missing code.
 struct OptimizationView {
@@ -169,6 +227,9 @@ struct OptimizationView {
     std::string benchmarkSummary;
     std::string lastAction;
     std::vector<OptimizationFeatureView> features;
+
+    /// Retained benchmark run and its comparison against the previous one.
+    BenchmarkView benchmark;
 };
 
 /// Read-only view of engine state. Pointers are NOT owned and must outlive the
@@ -209,6 +270,9 @@ struct EngineView {
     /// Live actuation state, built from the engine's OptimizationLayer.
     OptimizationView optimization;
 
+    /// Device thermal condition, built from the engine's ThermalProbe.
+    ThermalView thermal;
+
     std::string version;
     std::string platform;
 };
@@ -247,6 +311,8 @@ std::vector<std::string> wrapText(const std::string& text, size_t maxChars);
 
 /// "16.67" (no unit). Deterministic, locale-independent decimal point.
 std::string formatMs(double ms, int decimals = 2);
+/// "-1.20 ms". A delta is always signed, so its direction is explicit.
+std::string formatDelta(double ms);
 /// "59.9" (no unit).
 std::string formatFps(double fps);
 std::string formatDouble(double value, int decimals);

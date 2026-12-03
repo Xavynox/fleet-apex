@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.4 - FleetCore Header
+ * FLEET APEX v0.6 - FleetCore Header
  *
  * Orchestration and SESSION LIFECYCLE.
  *
@@ -57,7 +57,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.5.0"
+#define FLEET_APEX_VERSION "0.6.0"
 #endif
 
 namespace fleetapex {
@@ -150,6 +150,7 @@ private:
     uint64_t m_sessionGeneration = 0;
     int32_t m_sessionLevelId = 0;
     std::string m_sessionLevelName;
+    std::string m_gameVersion;
     bool m_paused = false;
     bool m_objectCountPublished = false;
 
@@ -274,6 +275,20 @@ public:
 
     // Update loop (manual analysis tick; passive analysis only)
     void update();
+
+    // --- Thermal intelligence (v0.6) ---------------------------------------
+    /// The source is NOT owned and must outlive the core. A platform without a
+    /// dependable source simply reports unsupported; nothing is invented.
+    void setThermalSource(ThermalSource* source);
+    ThermalProbe& thermalProbe();
+    const ThermalProbe& thermalProbe() const;
+    /// Current thermal snapshot from the engine's bounded probe. O(1).
+    ThermalSnapshot thermalSnapshot() const;
+
+    /// Descriptive game version for benchmark environment metadata (recorded by
+    /// the entry point when the loader exposes it). Empty means unavailable.
+    void setGameVersion(const std::string& version) { m_gameVersion = version; }
+    const std::string& getGameVersion() const { return m_gameVersion; }
 
     // --- Performance engine (v0.5) ----------------------------------------
     /// Re-apply the configuration to the actuation policy. Called after init

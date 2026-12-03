@@ -1,4 +1,5 @@
 #include "OptimizationLayer.h"
+#include "ThermalProbe.h"
 
 #include <algorithm>
 #include <cmath>
@@ -461,6 +462,13 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
         return decision;
     }
 
+    // Real thermal pressure with no measured CPU/GPU cause: throttling is a
+    // real cause, but no optimisation experiment is attempted, because an
+    // experiment would add work to a device that is already throttling.
+    const bool thermalRestricted = m_policy.thermalAwareAutomation &&
+                                   evidence.thermalKnown &&
+                                   evidence.thermalConstrained;
+
     // Deterministic priority: the safest, most certain optimisation first.
     const OptimizationFeature priority[] = {
         OptimizationFeature::CpuSpriteFastPath,
@@ -472,6 +480,13 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
     };
 
     for (OptimizationFeature feature : priority) {
+        // Under thermal pressure only the diagnostics workload may change: it
+        // reduces FLEET APEX's own analysis work without adding a rendering
+        // or gameplay experiment to a throttling device.
+        if (thermalRestricted &&
+            feature != OptimizationFeature::DiagnosticsWorkload) {
+            continue;
+        }
         if (!canExecute(feature)) continue;
         if (!evidenceSupports(feature, evidence)) continue;
         decision.act = true;
@@ -479,13 +494,42 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
         decision.feature = feature;
         decision.reason = std::string("frame time sustained above target; applying ") +
                           spec(feature).id;
+        if (thermalRestricted) {
+            decision.reason += std::string("; the device reports '") +
+                               thermalStateName(evidence.thermalState) +
+                               "' thermal pressure, so automation is limited to the "
+                               "diagnostics workload and runs no rendering experiment";
+        }
         m_sustainedBadPasses = 0;
         m_cooldownPasses = kCooldownPasses;
         return decision;
     }
 
-    decision.reason = "over target, but no implemented and permitted action is available";
+    decision.reason = thermalRestricted
+                          ? std::string("over target while the device reports '") +
+                                thermalStateName(evidence.thermalState) +
+                                "' thermal pressure; no permitted action remains, so "
+                                "no experiment is run"
+                          : std::string("over target, but no implemented and permitted "
+                                        "action is available");
     return decision;
+}
+
+void OptimizationLayer::observeThermal(const ThermalSnapshot& thermal) {
+    // The player's diagnosticsWorkload switch is a real switch: with it off no
+    // analysis work is reduced for any reason.
+    if (!m_policy.diagnosticsWorkload) return;
+    if (!m_policy.thermalAwareAutomation) return;
+    // No fresh reading is not evidence of pressure.
+    if (!thermal.stateKnown || thermal.stale) return;
+
+    if (isThermallyConstrained(thermal.state)) {
+        m_workloadReduced = true;
+        m_degradedFrames = 0;
+        m_recoveredFrames = 0;
+    }
+    // Recovery is left to the frame-time rule: a single cool reading must not
+    // flip the cadence back and forth while the device is still settling.
 }
 
 void OptimizationLayer::observeFrame(double frameTimeMs, double targetFrameTimeMs) {

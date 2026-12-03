@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.5 - Geode Mod Entry Point
+ * FLEET APEX v0.6 - Geode Mod Entry Point
  *
  * Runtime instrumentation, passive analysis and the user-facing interface.
  *
@@ -55,6 +55,7 @@
 #include "GpuTimer.h"
 #include "PerformanceHUD.h"
 #include "ProcessMemorySource.h"
+#include "ThermalSource.h"
 #include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
@@ -81,6 +82,10 @@ fleetapex::GpuTimerRing g_gpuTimer;
 /// "process memory" metric is a real measurement on Android, Windows and
 /// macOS, and stays unavailable on a target with no supported API.
 fleetapex::ProcessMemorySource g_memorySource;
+
+/// Device thermal source. It reports unsupported wherever this build has no
+/// dependable, non-invasive thermal API; it never invents a temperature.
+fleetapex::PlatformThermalSource g_thermalSource;
 
 } // namespace
 
@@ -135,6 +140,11 @@ $on_mod(Loaded) {
         // Process memory is read from the OS; it is never labelled game heap
         // memory and never filled in with a fabricated value.
         g_core->setMemorySource(&g_memorySource);
+        // Thermal condition is a device measurement: the source reports
+        // unsupported rather than a guessed state when the platform has no API.
+        g_core->setThermalSource(&g_thermalSource);
+        // Descriptive game version for benchmark environment metadata only.
+        g_core->setGameVersion(Loader::getGameVersion().toNonSemverString());
 
         if (!g_core->initialize()) {
             log::error("{} mod: engine failed to initialize", kUiLog);
@@ -155,6 +165,8 @@ $on_mod(Loaded) {
                   ui::current().showGraph, ui::current().showLevelDetails,
                   ui::current().showEngineStatus, ui::current().refreshHz);
         log::info("{} mod: engine initialized successfully", kUiLog);
+        log::info("{} mod: thermal source supported={}", kUiLog,
+                  g_thermalSource.supported());
 
     #if defined(ANDROID)
         log::info("Running on Android platform");

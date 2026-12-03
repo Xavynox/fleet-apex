@@ -3,11 +3,31 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
-FLEET APEX is a performance mod for Geometry Dash. v0.5 keeps everything that v0.4 measured and analysed, and adds a real, reversible optimisation layer: a narrow set of CPU and GPU-side improvements that either cannot change the visible frame, or are opt-in and clearly disclosed.
+FLEET APEX is a performance mod for Geometry Dash. v0.6 keeps everything that v0.4 measured and analysed, keeps the v0.5 actuation layer, and adds thermal intelligence: a device thermal condition that distinguishes throttling from a measured CPU/GPU bottleneck, benchmark environment metadata with comparability rules, and dashboard sections for both.
 
 Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
 
-## What v0.5 measures
+## What v0.6 adds: thermal intelligence
+
+### Device thermal condition
+- A dedicated thermal probe reads the device's thermal condition behind a platform seam, on a bounded cadence (1.5 s), never on the render thread's critical path and never on every frame.
+- States are explicit: `nominal`, `fair`, `moderate`, `severe`, `critical`, `emergency`, plus `unknown` and `unavailable`. Missing telemetry is never mistaken for a healthy device.
+- A reading older than 5 s is reported **stale** and is never used as current. A failed read leaves the metric unknown, never nominal.
+- **Android** uses the NDK thermal API (`AThermal_getCurrentThermalStatus`), guarded by the API level, so older Android targets keep building and report unsupported. **Windows** has no dependable non-invasive API and reports unsupported. **macOS** would need an Objective-C++ translation unit this build does not compile, so it reports unsupported too.
+- No root, vendor SDK, shell command or undocumented symbol is used. The platforms here report a **thermal status, not a temperature**, so no temperature is shown where none is reported.
+
+### Thermal-aware classification
+- An over-target frame time under thermal pressure, with no measured CPU/GPU share, is classified **thermally constrained** instead of being guessed as CPU- or GPU-bound.
+- A measured CPU/GPU share is never overridden by heat; the thermal condition is stated alongside it so the slowdown is not attributed to workload alone.
+- Thermal pressure never constrains automation beyond the diagnostics workload: an experiment that could add heat is not attempted, while a rollback stays allowed.
+- The dashboard’s **THERMAL INTELLIGENCE** section reports the condition, data availability, freshness, platform source, temperature (or N/A), automation restriction and the thermal policy.
+
+### Benchmark environment and comparability
+- Every run records platform, architecture, mod version, game version, frame-time target, start/end thermal condition, measurement sources and the player's conditions. No serial number, account or other personal data is recorded.
+- Two runs are only compared when both hold enough samples, share the target, and their thermal conditions are compatible. A materially different thermal condition **rejects** the pair; an unknown one qualifies it.
+- The **BENCHMARK COMPARISON** section reports the retained run, its environment, and average/P95/P99/worst/1% low/CPU-callback deltas. A single pair is still never presented as proven improvement.
+
+## What v0.6 measures
 
 ### Frame timing
 - Frame intervals observed during active gameplay, with FPS derived from valid intervals only.
@@ -44,7 +64,7 @@ Nothing in this build claims to make Geometry Dash faster in general. Each optim
 - Average, median, P95, P99, worst and 1% low frame times, plus the CPU callback duration and GPU time when measured.
 - A before/after comparison that is only offered when both runs hold enough samples and share a frame-time target. A single pair of runs is reported as a comparison, **not** as proven improvement.
 
-## What v0.5 optimises
+## What v0.6 optimises
 
 ### CPU Liberation — sprite draw fast-path
 A sprite is not drawn when its draw provably cannot produce a pixel: an empty drawable, a zero scale on either axis, or fully transparent output.
@@ -57,7 +77,7 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 - The hook consults the **confirmed applied state**, not a configuration flag: a manual setting, an automatic apply and a rollback all take effect.
 - Enabled by default because it cannot change the visible frame.
 
-### CPU Liberation — particle budget (not wired in v0.5)
+### CPU Liberation — particle budget (not wired in v0.6)
 - The clamp rule is implemented and unit-tested: a requested particle count can be reduced before buffers would be allocated, and an invalid cap fails open instead of deleting an effect.
 - It is **not wired into particle creation** in this build. Geode 5.11.1 exposes no particle-creation binding that is verified on all four supported targets, so no particle creation is intercepted and no particle count is changed.
 - It is therefore reported as **NOT IMPLEMENTED**, not as an available feature that simply happens to be off.
@@ -99,7 +119,7 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 ## In-game interface
 
 - A compact performance HUD with dedicated **FPS**, **FRAME**, **STATE**, **CPU CALLBACK**, **GPU** and **STATS** lines.
-- A scrollable dashboard with frame timing, level structure, session, engine, and a new **OPTIMISATION** section showing the profile, automation state, applied actions, per-session actions and rollbacks, diagnostics workload, GPU timer availability, process-memory availability, benchmark state and per-feature status.
+- A scrollable dashboard with frame timing, level structure, session, engine, **THERMAL INTELLIGENCE**, **BENCHMARK COMPARISON** and **OPTIMISATION** sections showing the profile, automation state and restriction, applied actions, per-session actions and rollbacks, diagnostics workload, GPU timer availability, process-memory availability, benchmark state and per-feature status.
 - Every feature reports one of **APPLIED**, **AVAILABLE**, **DISABLED BY POLICY** or **NOT IMPLEMENTED**. ENABLED is never shown for code that does not exist.
 - Controls for HUD visibility, graph visibility, level details, engine status, HUD position and refresh rate, plus a draggable APEX entry in the pause menu whose position is saved.
 

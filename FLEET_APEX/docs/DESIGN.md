@@ -1,6 +1,6 @@
-# FLEET APEX Architecture (v0.5)
+# FLEET APEX Architecture (v0.6)
 
-This document describes the **C++ / Geode** mod as it exists at v0.5.0. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.6.0. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
@@ -153,6 +153,47 @@ FLEET APEX's own diagnostics workload.
   functions, so the reject-empty/reject-non-numeric/reject-overflow rules are
   unit-tested on the host compiler.
 
+### ThermalSource, ThermalProbe — device thermal condition
+
+- **`ThermalSource`** is the platform seam for the device thermal condition.
+  States are `Unavailable`, `Unknown`, `Nominal`, `Fair`, `Moderate`, `Severe`,
+  `Critical` and `Emergency`. `Unavailable` and `Unknown` are distinct from
+  `Nominal`, so missing telemetry is never read as a healthy device. It reports
+  a **condition, not a temperature**, so no temperature is invented.
+- **`PlatformThermalSource`** uses the Android NDK thermal API
+  (`AThermal_getCurrentThermalStatus`), guarded by `__ANDROID_API__ >= 30` and
+  a runtime `android_get_device_api_level()` check, so older Android targets
+  keep building and report unsupported. Windows has no documented,
+  non-invasive per-application thermal API; macOS needs an Objective-C++
+  translation unit this build does not compile. Both report unsupported rather
+  than a guessed value. No root, vendor SDK, shell command or undocumented
+  symbol is used.
+- **`ThermalProbe`** polls at most once per 1.5 s of monotonic time. The
+  per-frame call is O(1) and allocation-free when the interval has not
+  elapsed. A reading older than 5 s is **stale** and never used as current; a
+  failed read leaves the condition `Unknown` and increments a failure counter;
+  a backwards clock forces a read instead of stalling the cadence.
+- **`ThermalPolicy`** holds the only thermal rule: a real constraint limits
+  automation to the diagnostics workload and never enables an experiment that
+  could add heat. `OptimizationLayer::observeThermal()` reduces only FLEET
+  APEX's own analysis work under pressure, and recovery follows the frame-time
+  rule so a single cool reading does not oscillate the cadence. The player's
+  `diagnosticsWorkload` switch always wins.
+
+**Classification.** `BottleneckClassifier::classify(ThermalCondition)` turns an
+over-target frame time under real thermal pressure into `THERMALLY_CONSTRAINED`
+only when no measured CPU/GPU share dominates. A measured share is kept, with
+the thermal condition stated alongside it, so throttling is never reported as
+workload and heat never overrides a measurement.
+
+**Benchmark environment.** A run records platform, architecture, mod and game
+version, target, start/end thermal condition, measurement sources and the
+player's conditions — never a serial number, account or other personal data.
+`Benchmark::compare` rejects a pair with materially different thermal
+conditions and qualifies a pair whose thermal condition is unknown; every
+percentile delta (average, median, P95, P99, worst, 1% low, CPU callback) is
+reported only for a comparable pair.
+
 ### Presentation — Geode-free display models
 
 `Presentation.h/.cpp`, `UIPreferences`, `UIInteraction` and `EngineView` contain
@@ -185,10 +226,14 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - render-filter predicates and the per-frame processing budget;
 - particle-cap clamping, the GPU query ring, benchmark statistics and the
   process-memory platform source with its parsing rules;
+- thermal status mapping, bounded polling and staleness, failed reads staying
+  unknown, thermal-aware classification and automation restriction, benchmark
+  environment metadata and comparability rules, and the thermal and benchmark
+  dashboard sections;
 - presentation of every measurement state and every optimisation state;
 - HUD suppression, draggable entry and dashboard scroll restoration.
 
-## Implemented in v0.5
+## Implemented in v0.6
 
 - **CPU Liberation sprite draw fast-path** (`CCSprite::draw`), enabled by
   default because it cannot change the visible frame.
@@ -197,7 +242,13 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - **Batch render filter predicate**, plus the GPU query ring and the process
   memory probe, behind seams that report unavailable when unsupported. Process
   memory is a real platform read on all four supported targets.
-- **Automatic optimisation**, opt-in and off by default, with rollback.
+- **Automatic optimisation**, opt-in and off by default, with rollback, and
+  restricted to the diagnostics workload under measured thermal pressure.
+- **Thermal intelligence**: a real Android thermal-condition source, an honest
+  unsupported result elsewhere, a bounded probe with staleness, thermal-aware
+  classification and policy, and the `THERMAL INTELLIGENCE` dashboard section.
+- **Benchmark intelligence**: environment metadata, thermal-compatible
+  comparability rules and the `BENCHMARK COMPARISON` dashboard section.
 
 ## Not implemented (stated, not simulated)
 
@@ -212,6 +263,10 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - **Particle creation hook.** Geode 5.11.1 exposes no creation binding that is
   verified on all four targets, so the budget is not wired into particle
   creation in this build.
+- **Thermal telemetry on Windows and macOS.** No dependable, non-invasive API
+  is wired into this build (macOS would need an Objective-C++ unit), so both
+  report `THERMAL STATUS: UNAVAILABLE` and automation is never restricted by
+  an invented reading.
 
 ## Known limitations
 
@@ -235,17 +290,19 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   supported platform.
 - **Device verification for the rendering filters.** Until then they cannot
   replace the draw path.
-- **Mobile diagnostics.** Thermal awareness and sustained-performance reporting
-  through supported platform APIs.
+- **Thermal sources for the remaining platforms.** Only if a documented,
+  non-invasive API can be shown to work on the supported target.
+- **Verified particle-creation interception.** Only with a binding verified on
+  all four targets.
 
-Stages 5–7 are now implemented at the scope described above; nothing remaining
-is claimed to exist.
+Stages 5–7 and v0.6 are implemented at the scope described above; nothing
+remaining is claimed to exist.
 
 ## Tests
 
 Host suites (no Geode, no device): `profiler`, `level_analyzer`,
 `bottleneck_classifier`, `adaptive_engine`, `performance_engine`,
-`pipeline_integration`, `ui_presentation`, `ui_interaction` and
+`thermal`, `pipeline_integration`, `ui_presentation`, `ui_interaction` and
 `observability`. CI builds and runs each one, plus the engine syntax gate and
 the four platform builds.
 

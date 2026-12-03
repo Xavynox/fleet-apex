@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.5 - OptimizationLayer
+ * FLEET APEX v0.6 - OptimizationLayer
  *
  * The actuation layer: it owns which optimisation is APPLIED, records why, and
  * rolls it back. It is deliberately free of Geode and Cocos2d so every rule is
@@ -40,12 +40,18 @@
 #ifndef FLEET_APEX_OPTIMIZATION_LAYER_H
 #define FLEET_APEX_OPTIMIZATION_LAYER_H
 
+#include "ThermalSource.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace fleetapex {
+
+/// Defined in ThermalProbe.h. Only referenced here, so the thermal probe can
+/// depend on this layer without a circular include.
+struct ThermalSnapshot;
 
 enum class PerformanceProfile {
     /// Normal visual quality; only no-visual-change optimisations.
@@ -137,6 +143,12 @@ struct Evidence {
     double averageFrameTimeMs = 0.0;
     double targetFrameTimeMs = 0.0;
     bool orderedFresh = false;
+
+    /// Device thermal evidence. `thermalKnown` is false when no fresh reading
+    /// exists, so unknown telemetry can never justify a thermal decision.
+    bool thermalKnown = false;
+    bool thermalConstrained = false;
+    ThermalState thermalState = ThermalState::Unavailable;
     double worstFrameTimeMs = 0.0;
     bool hasWorst = false;
     double p99FrameTimeMs = 0.0;
@@ -196,6 +208,12 @@ public:
         /// Set only after a real device verification showed visual equivalence
         /// for the rendering features. Never enabled by a preset.
         bool gpuRenderingVerified = false;
+
+        /// Thermal-aware automation. On by default: a measured thermal
+        /// constraint always wins over an experiment, because that is a safety
+        /// rule rather than a taste. Switching it off only widens what
+        /// automation may try; it can never enable an unimplemented feature.
+        bool thermalAwareAutomation = true;
     };
 
     // --- Decision thresholds ----------------------------------------------
@@ -285,6 +303,12 @@ public:
     // --- Diagnostics workload --------------------------------------------
     /// Feed one observed frame interval so the workload policy can adapt.
     void observeFrame(double frameTimeMs, double targetFrameTimeMs);
+    /// Feed the device thermal condition. Under real thermal pressure the
+    /// diagnostics workload is reduced (it lowers only FLEET APEX's own work).
+    /// Recovery follows the frame-time rule, so a single cool reading does not
+    /// oscillate the cadence back and forth. No game work is touched.
+    void observeThermal(const ThermalSnapshot& thermal);
+
     size_t diagnosticsRescanSlice() const {
         return m_workloadReduced ? kReducedRescanSlice : kFullRescanSlice;
     }

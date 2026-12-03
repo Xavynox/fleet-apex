@@ -691,7 +691,7 @@ void test_optimisationFeaturesUnavailable() {
     const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
     REQUIRE(batch != nullptr);
     CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
-    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.5");
+    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.6");
 }
 
 // ---------------------------------------------------------------------------
