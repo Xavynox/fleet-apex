@@ -375,6 +375,7 @@ jobs:
             src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp \
             src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp \
             src/Engine/Benchmark.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
             tests/adaptive_engine_tests.cpp \
             -o "${RUNNER_TEMP}/adaptive_engine_tests"
           "${RUNNER_TEMP}/adaptive_engine_tests"

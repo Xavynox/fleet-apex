@@ -48,6 +48,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/binding/GameObject.hpp>
+#include <Geode/loader/Loader.hpp>
 #include <chrono>
 #include <string>
 
@@ -144,7 +145,11 @@ $on_mod(Loaded) {
         // unsupported rather than a guessed state when the platform has no API.
         g_core->setThermalSource(&g_thermalSource);
         // Descriptive game version for benchmark environment metadata only.
-        g_core->setGameVersion(Loader::getGameVersion().toNonSemverString());
+        // Loader::getGameVersion() is a member of the loader singleton in
+        // Geode 5.11.1 and returns a plain string.
+        if (auto* loader = Loader::get()) {
+            g_core->setGameVersion(loader->getGameVersion());
+        }
 
         if (!g_core->initialize()) {
             log::error("{} mod: engine failed to initialize", kUiLog);
