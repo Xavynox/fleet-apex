@@ -13,7 +13,7 @@ Nothing in this build claims to make Geometry Dash faster in general. Each optim
 - A dedicated thermal probe reads the device's thermal condition behind a platform seam, on a bounded cadence (1.5 s), never on the render thread's critical path and never on every frame.
 - States are explicit: `nominal`, `fair`, `moderate`, `severe`, `critical`, `emergency`, plus `unknown` and `unavailable`. Missing telemetry is never mistaken for a healthy device.
 - A reading older than 5 s is reported **stale** and is never used as current. A failed read leaves the metric unknown, never nominal.
-- **Android** uses the NDK thermal API (`AThermal_getCurrentThermalStatus`), guarded by the API level, so older Android targets keep building and report unsupported. **Windows** has no dependable non-invasive API and reports unsupported. **macOS** would need an Objective-C++ translation unit this build does not compile, so it reports unsupported too.
+- **Android** uses the documented NDK thermal entry points, resolved at runtime from `libandroid.so` after a device API-level check: Android 11 (API 30) and newer report a real condition, older devices report unsupported, and the build keeps its existing minimum SDK. **Windows** has no dependable non-invasive API and reports unsupported. **macOS** would need an Objective-C++ translation unit this build does not compile, so it reports unsupported too.
 - No root, vendor SDK, shell command or undocumented symbol is used. The platforms here report a **thermal status, not a temperature**, so no temperature is shown where none is reported.
 
 ### Thermal-aware classification

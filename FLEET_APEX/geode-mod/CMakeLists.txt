@@ -132,6 +132,11 @@ add_library(fleet-apex SHARED ${MOD_SOURCES})
 
 target_link_libraries(fleet-apex PRIVATE fleet-apex-core fleet-apex-presentation)
 
+# The Android thermal source resolves documented NDK entry points at runtime,
+# so the platform's dynamic-loading library is linked where the platform has
+# one (empty on Windows and macOS).
+target_link_libraries(fleet-apex PRIVATE ${CMAKE_DL_LIBS})
+
 # Include the core headers for the main file
 target_include_directories(fleet-apex PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include

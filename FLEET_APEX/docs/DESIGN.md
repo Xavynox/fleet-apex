@@ -160,14 +160,16 @@ FLEET APEX's own diagnostics workload.
   `Critical` and `Emergency`. `Unavailable` and `Unknown` are distinct from
   `Nominal`, so missing telemetry is never read as a healthy device. It reports
   a **condition, not a temperature**, so no temperature is invented.
-- **`PlatformThermalSource`** uses the Android NDK thermal API
-  (`AThermal_getCurrentThermalStatus`), guarded by `__ANDROID_API__ >= 30` and
-  a runtime `android_get_device_api_level()` check, so older Android targets
-  keep building and report unsupported. Windows has no documented,
-  non-invasive per-application thermal API; macOS needs an Objective-C++
-  translation unit this build does not compile. Both report unsupported rather
-  than a guessed value. No root, vendor SDK, shell command or undocumented
-  symbol is used.
+- **`PlatformThermalSource`** uses the documented Android NDK thermal entry
+  points (`AThermal_acquireManager`, `AThermal_getCurrentThermalStatus`,
+  `AThermal_releaseManager`). They only exist from API 30 while the mod is
+  built with a lower minimum SDK, so they are resolved at runtime from
+  `libandroid.so` after an `android_get_device_api_level() >= 30` check: an
+  API 30+ device reports a real condition, an older one reports unsupported,
+  and neither breaks the build. Windows has no documented, non-invasive
+  per-application thermal API; macOS needs an Objective-C++ translation unit
+  this build does not compile. Both report unsupported rather than a guessed
+  value. No root, vendor SDK, shell command or undocumented symbol is used.
 - **`ThermalProbe`** polls at most once per 1.5 s of monotonic time. The
   per-frame call is O(1) and allocation-free when the interval has not
   elapsed. A reading older than 5 s is **stale** and never used as current; a

@@ -1,13 +1,14 @@
 #include "ThermalSource.h"
 
-#include <cmath>
-
-// The Android thermal API is available from API level 30. Compiling against a
-// lower __ANDROID_API__ must keep working, so the whole section is guarded
-// and the source simply reports unsupported there.
-#if defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ >= 30
+// The Android thermal API (android/thermal.h) exists from API level 30, but the
+// mod is built with a lower minimum SDK, so calling it directly would break
+// older targets. The three documented NDK entry points are therefore resolved
+// at runtime from libandroid.so: on an API 30+ device the condition is real, and
+// on an older device the resolution fails and the source reports unsupported.
+// No vendor API, root access, shell command or system file is involved.
+#if defined(__ANDROID__)
+#include <dlfcn.h>
 #include <android/api-level.h>
-#include <android/thermal.h>
 #define FLEET_APEX_ANDROID_THERMAL 1
 #endif
 
@@ -53,11 +54,61 @@ ThermalState thermalStateFromMacStatus(int status) {
     }
 }
 
+namespace {
+
+#if defined(FLEET_APEX_ANDROID_THERMAL)
+
+typedef void* (*AcquireFn)();
+typedef int (*StatusFn)(void*);
+typedef void (*ReleaseFn)(void*);
+
+/// Resolved once per process. `attempted` guarantees a failed resolution is
+/// not retried on every poll.
+struct AndroidThermalApi {
+    void* handle = nullptr;
+    AcquireFn acquire = nullptr;
+    StatusFn currentStatus = nullptr;
+    ReleaseFn release = nullptr;
+    bool attempted = false;
+    bool resolved = false;
+};
+
+AndroidThermalApi& androidThermalApi() {
+    static AndroidThermalApi api;
+    return api;
+}
+
+/// Resolve the documented NDK thermal entry points at runtime.
+bool resolveAndroidThermal() {
+    AndroidThermalApi& api = androidThermalApi();
+    if (api.attempted) return api.resolved;
+    api.attempted = true;
+
+    // A device older than API 30 simply has no such symbols. The device level
+    // is checked first so the common case does not even open the library.
+    if (android_get_device_api_level() < 30) return false;
+
+    api.handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    if (api.handle == nullptr) return false;
+
+    api.acquire = reinterpret_cast<AcquireFn>(dlsym(api.handle, "AThermal_acquireManager"));
+    api.currentStatus =
+        reinterpret_cast<StatusFn>(dlsym(api.handle, "AThermal_getCurrentThermalStatus"));
+    api.release =
+        reinterpret_cast<ReleaseFn>(dlsym(api.handle, "AThermal_releaseManager"));
+
+    api.resolved = api.acquire != nullptr && api.currentStatus != nullptr &&
+                   api.release != nullptr;
+    return api.resolved;
+}
+
+#endif // FLEET_APEX_ANDROID_THERMAL
+
+} // namespace
+
 bool PlatformThermalSource::supported() const {
 #if defined(FLEET_APEX_ANDROID_THERMAL)
-    // The symbols exist from API 30. The device may still run an older
-    // release, so the runtime level is checked before the first call.
-    return android_get_device_api_level() >= 30;
+    return resolveAndroidThermal();
 #else
     return false;
 #endif
@@ -65,18 +116,20 @@ bool PlatformThermalSource::supported() const {
 
 bool PlatformThermalSource::read(ThermalReading& out) {
 #if defined(FLEET_APEX_ANDROID_THERMAL)
-    if (android_get_device_api_level() < 30) return false;
+    if (!resolveAndroidThermal()) return false;
 
-    AThermalManager* manager = AThermal_acquireManager();
+    const AndroidThermalApi& api = androidThermalApi();
+    void* manager = api.acquire();
     if (manager == nullptr) return false;
 
-    const AThermalStatus status = AThermal_getCurrentThermalStatus(manager);
-    AThermal_releaseManager(manager);
+    const int status = api.currentStatus(manager);
+    api.release(manager);
 
-    // An error status is not a healthy device: report no reading at all.
-    if (status == ATHERMAL_STATUS_ERROR) return false;
+    // ATHERMAL_STATUS_ERROR is -1: an error is not a healthy device, so no
+    // reading is reported at all.
+    if (status < 0) return false;
 
-    out.state = thermalStateFromAndroidStatus(static_cast<int>(status));
+    out.state = thermalStateFromAndroidStatus(status);
     // The platform reports a status, not a temperature.
     out.hasTemperature = false;
     out.celsius = 0.0;

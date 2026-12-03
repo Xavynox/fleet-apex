@@ -22,11 +22,14 @@
  * ---------------------------------------------------------------------------
  * PLATFORM SOURCES (investigated, not assumed)
  * ---------------------------------------------------------------------------
- *   Android (API 30+)  AThermal_getCurrentThermalStatus() from the NDK.
- *                      Reports a thermal STATUS, not a temperature. Guarded by
- *                      __ANDROID_API__ and a runtime device-level check, so
- *                      older Android targets keep building and simply report
- *                      unsupported.
+ *   Android (API 30+)  The documented NDK thermal entry points
+ *                      (AThermal_acquireManager / AThermal_getCurrentThermalStatus
+ *                      / AThermal_releaseManager) resolved at runtime from
+ *                      libandroid.so. They exist only from API 30, and the mod
+ *                      is built with a lower minimum SDK, so a runtime device
+ *                      level check decides availability: API 30+ devices report
+ *                      a real STATUS (not a temperature), older devices report
+ *                      unsupported without breaking the build.
  *   Windows            no documented, non-invasive per-application thermal API
  *                      exists; reports unsupported.
  *   macOS              only NSProcessInfo.thermalState exists, and reading it
