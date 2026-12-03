@@ -33,8 +33,9 @@ Mach-O build platform and minimum version on Apple targets, and the packaged
   process memory, never Geometry Dash heap memory.
 - **GPU time.** Unavailable everywhere until a verified timer backend exists.
 - **Unimplemented features are stated, not simulated:** GPU compute filtering,
-  batch-filter and particle-render-assist activation, and the particle-creation
-  clamp (implemented and tested, not wired into particle creation).
+  batch-filter and particle-render-assist activation, and the particle-allocation
+  budget on Android and Windows (the binding is inlined there, so there is no
+  safe interception point). The budget is wired on macOS and iOS.
 
 ## Builds
 

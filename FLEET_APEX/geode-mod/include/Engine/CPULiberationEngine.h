@@ -84,6 +84,9 @@ private:
 
     bool m_isActive = false;
     ParticleBudgetConfig m_particleBudget;
+    size_t m_particleBudgetApplications = 0;
+    size_t m_particleBudgetRequestedTotal = 0;
+    size_t m_particleBudgetEffectiveTotal = 0;
     float m_clipMargin = kDefaultClipMargin;
     std::vector<std::string> m_optimizationHistory;
 
@@ -117,6 +120,18 @@ public:
     // --- Particle budget ---------------------------------------------------
     void setParticleBudget(const ParticleBudgetConfig& config) { m_particleBudget = config; }
     const ParticleBudgetConfig& particleBudget() const { return m_particleBudget; }
+
+    // Diagnostics: how often the budget actually clamped a request. Incremented
+    // only when the effective count differs from the request, so it stays
+    // bounded by the number of particle systems created, not by frames.
+    void recordParticleBudget(size_t requested, size_t effective) {
+        ++m_particleBudgetApplications;
+        m_particleBudgetRequestedTotal += requested;
+        m_particleBudgetEffectiveTotal += effective;
+    }
+    size_t particleBudgetApplications() const { return m_particleBudgetApplications; }
+    size_t particleBudgetRequestedTotal() const { return m_particleBudgetRequestedTotal; }
+    size_t particleBudgetEffectiveTotal() const { return m_particleBudgetEffectiveTotal; }
     /// The count the caller may allocate: the request after the budget. Applied
     /// before the particle buffers are allocated.
     size_t budgetParticleCount(size_t requested) const {

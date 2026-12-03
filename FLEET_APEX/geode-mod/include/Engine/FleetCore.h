@@ -57,7 +57,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.6.1"
+#define FLEET_APEX_VERSION "0.7.0"
 #endif
 
 namespace fleetapex {
@@ -166,6 +166,8 @@ private:
     bool m_spriteFastPathActive = false;
     /// True while FLEET APEX's own diagnostics workload reduction is on.
     bool m_diagnosticsWorkloadActive = false;
+    /// True while the particle allocation budget is really on.
+    bool m_particleBudgetActive = false;
 
     /// True between a successful beginCallbackMeasurement() and its matching
     /// endCallbackMeasurement(). Guarantees at most one callback measurement is
@@ -213,6 +215,7 @@ public:
     bool spriteFastPathActive() const { return m_spriteFastPathActive; }
     /// True while the diagnostics workload reduction is really on.
     bool diagnosticsWorkloadActive() const { return m_diagnosticsWorkloadActive; }
+    bool particleBudgetActive() const { return m_particleBudgetActive; }
 
     // Accessors
     Profiler& getProfiler() const { return *m_profiler; }

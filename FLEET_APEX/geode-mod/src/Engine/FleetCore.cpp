@@ -113,8 +113,15 @@ bool FleetCore::available(OptimizationFeature feature) const {
             // Only when a real timer backend is installed and supported.
             return m_gpuTimer != nullptr && m_gpuTimer->available();
         case OptimizationFeature::CpuParticleBudget:
-            // No verified particle-creation binding exists on all four targets.
+            // Verified on Apple platforms, where CCParticleSystemQuad::
+            // initWithTotalParticles has a hookable address. The binding is
+            // inlined on Android and Windows, so there is no safe interception
+            // point there.
+#if defined(__APPLE__)
+            return true;
+#else
             return false;
+#endif
         case OptimizationFeature::GpuBatchFilter:
             // No verified CCSpriteBatchNode rendering path exists.
             return false;
@@ -148,6 +155,20 @@ bool FleetCore::apply(OptimizationFeature feature) {
             m_gpuTimer->setRecording(true);
             return true;
         case OptimizationFeature::CpuParticleBudget:
+#if defined(__APPLE__)
+            if (m_particleBudgetActive) return false;
+            m_particleBudgetActive = true;
+            // Keep the allocation cap in sync with the confirmed state.
+            if (m_adaptiveEngine) {
+                ParticleBudgetConfig budget;
+                budget.enabled = true;
+                budget.maxParticles = m_config.particleBudget;
+                m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
+            }
+            return true;
+#else
+            return false;
+#endif
         case OptimizationFeature::GpuBatchFilter:
         case OptimizationFeature::GpuParticleRenderAssist:
         case OptimizationFeature::GpuCompute:
@@ -172,6 +193,19 @@ bool FleetCore::rollback(OptimizationFeature feature) {
             m_gpuTimer->setRecording(false);
             return true;
         case OptimizationFeature::CpuParticleBudget:
+#if defined(__APPLE__)
+            if (!m_particleBudgetActive) return false;
+            m_particleBudgetActive = false;
+            if (m_adaptiveEngine) {
+                ParticleBudgetConfig budget;
+                budget.enabled = false;
+                budget.maxParticles = m_config.particleBudget;
+                m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
+            }
+            return true;
+#else
+            return false;
+#endif
         case OptimizationFeature::GpuBatchFilter:
         case OptimizationFeature::GpuParticleRenderAssist:
         case OptimizationFeature::GpuCompute:
@@ -191,6 +225,11 @@ bool FleetCore::active(OptimizationFeature feature) const {
             return m_gpuTimer != nullptr && m_gpuTimer->available() &&
                    m_gpuTimer->recording();
         case OptimizationFeature::CpuParticleBudget:
+#if defined(__APPLE__)
+            return m_particleBudgetActive;
+#else
+            return false;
+#endif
         case OptimizationFeature::GpuBatchFilter:
         case OptimizationFeature::GpuParticleRenderAssist:
         case OptimizationFeature::GpuCompute:
@@ -295,6 +334,7 @@ void FleetCore::applyOptimizationPolicy() {
         {OptimizationFeature::CpuSpriteFastPath, m_config.enableSpriteFastPath},
         {OptimizationFeature::DiagnosticsWorkload, m_config.enableDiagnosticsWorkload},
         {OptimizationFeature::GpuTimer, m_config.enableGpuTimer},
+        {OptimizationFeature::CpuParticleBudget, m_config.enableParticleBudget},
     };
 
     OptimizationLayer& layer = m_adaptiveEngine->optimization();

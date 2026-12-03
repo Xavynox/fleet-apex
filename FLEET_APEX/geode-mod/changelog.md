@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.7.0 — verified runtime optimization
+
+### Added
+- **Particle allocation budget, wired (macOS + iOS).** `CCParticleSystemQuad::initWithTotalParticles` is now intercepted on the platforms where the Geode 5.11.1 binding exposes a real, non-inlined address (macOS and iOS). The requested count is clamped before `allocMemory()` runs, so the engine never allocates a larger buffer than it uses; simulation, emission and motion are untouched, and only newly created systems are affected. OFF by default and consent-gated (PERFORMANCE profile) because it reduces visual density; automatic optimisation never enables it independently. On Android and Windows the binding is inlined, so there is no safe interception point and the capability reports unavailable there. Requested and effective counts are recorded for diagnostics without per-frame allocations.
+- **Executor-confirmed particle budget.** `FleetCore::available/apply/rollback/active` now handle `CpuParticleBudget` instead of refusing it, syncing the allocation cap with the confirmed state, so an action is only recorded APPLIED after the runtime change is confirmed.
+- **Capability reporting.** `CpuParticleBudget` is now `implemented`, with per-platform `available()` and a limitation that names the inlined binding on Android and Windows.
+- **Device validation procedure.** `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.md` documents a repeatable manual test plan (Android arm64 first, iOS kept separate) and requires device evidence before any runtime claim.
+
+### Changed
+- Artifact names use `v0.7.0` (`fleet-apex-v0.7.0-*`).
+- Version metadata is `0.7.0` / `v0.7.0` everywhere.
+
+### Unchanged
+- Android arm64, Android arm32, Windows x64, macOS and iOS ARM64 builds remain green; the particle-budget hook is compiled only on Apple platforms.
+- GPU timing remains UNAVAILABLE: no verified disjoint-timer-query backend is integrated.
+
 ## v0.6.1 — iOS platform
 
 ### Added

@@ -47,6 +47,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/CCParticleSystemQuad.hpp>
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/loader/Loader.hpp>
 #include <chrono>
@@ -57,6 +58,7 @@
 #include "PerformanceHUD.h"
 #include "ProcessMemorySource.h"
 #include "ThermalSource.h"
+#include "ParticleBudget.h"
 #include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
@@ -325,6 +327,52 @@ class $modify(APEXSprite, cocos2d::CCSprite) {
         cocos2d::CCSprite::draw();
     }
 };
+
+// ---------------------------------------------------------------------------
+// CPU particle allocation budget (v0.7)
+// ---------------------------------------------------------------------------
+// MEASUREMENT POINT: CCParticleSystemQuad::initWithTotalParticles, the
+// virtual entry that runs before allocMemory(). The requested count is
+// clamped here, so the engine never allocates a larger buffer than it uses.
+//
+// This hook exists only on platforms where the binding exposes a real,
+// non-inlined address (macOS and iOS in Geode 5.11.1). On Android and
+// Windows the binding is inlined, so there is no safe interception point and
+// the capability reports unavailable there instead of guessing.
+//
+// Safety:
+//   - OFF by default; the hook only acts when the confirmed applied state is
+//     on, so a manual setting, an apply and a rollback all take effect here.
+//   - Never raises the request; applyParticleBudget returns min(request, cap)
+//     and fails open on a zero cap.
+//   - Simulation is untouched: only the allocated count changes.
+//   - Only newly created systems are affected.
+//   - No per-frame work: this runs at creation time only.
+#if defined(__APPLE__)
+class $modify(APEXParticleSystemQuad, cocos2d::CCParticleSystemQuad) {
+    bool initWithTotalParticles(unsigned int numberOfParticles, bool doNotCreateArray) {
+        unsigned int effective = numberOfParticles;
+        if (g_core && g_core->isReady() &&
+            g_core->optimization().isApplied(
+                fleetapex::OptimizationFeature::CpuParticleBudget)) {
+            try {
+                auto& liberation = g_core->getAdaptiveEngine().cpuLiberation();
+                const auto requested = numberOfParticles;
+                effective = static_cast<unsigned int>(
+                    fleetapex::applyParticleBudget(requested, liberation.particleBudget()));
+                if (effective != requested) {
+                    liberation.recordParticleBudget(requested, effective);
+                }
+            } catch (...) {
+                // Fail open: never break particle creation.
+                effective = numberOfParticles;
+            }
+        }
+        return cocos2d::CCParticleSystemQuad::initWithTotalParticles(
+            effective, doNotCreateArray);
+    }
+};
+#endif
 
 // ---------------------------------------------------------------------------
 // CPU callback measurement (Stage 4B)

@@ -81,10 +81,10 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 - The hook consults the **confirmed applied state**, not a configuration flag: a manual setting, an automatic apply and a rollback all take effect.
 - Enabled by default because it cannot change the visible frame.
 
-### CPU Liberation — particle budget (not wired in v0.6)
+### CPU Liberation — particle budget (wired in v0.7 on macOS and iOS)
 - The clamp rule is implemented and unit-tested: a requested particle count can be reduced before buffers would be allocated, and an invalid cap fails open instead of deleting an effect.
-- It is **not wired into particle creation** in this build. Geode 5.11.1 exposes no particle-creation binding that is verified on all four supported targets, so no particle creation is intercepted and no particle count is changed.
-- It is therefore reported as **NOT IMPLEMENTED**, not as an available feature that simply happens to be off.
+- It is now wired into `CCParticleSystemQuad::initWithTotalParticles` on macOS and iOS, where the binding exposes a real, non-inlined address. On Android and Windows the binding is inlined, so there is no safe interception point and the capability reports unavailable there.
+- OFF by default and consent-gated (PERFORMANCE profile) because it reduces visual density. Automatic optimisation never enables it independently.
 
 ### Adaptive diagnostics workload
 - When frame intervals deteriorate, FLEET APEX slows **its own** analysis cadence and position-rescan slice, and restores them when performance recovers.
@@ -116,7 +116,7 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 ## Profiles
 
 - **BALANCED** — normal visual quality, only optimisations with no visible change.
-- **PERFORMANCE** — permits the disclosed particle budget (still not wired in this build) and, once device-verified, the rendering filters.
+- **PERFORMANCE** — permits the disclosed particle budget (on macOS and iOS) and, once device-verified, the rendering filters.
 - **CUSTOM** — individual feature controls.
 - **AUTO** — selects supported actions from valid runtime evidence, with every safety check intact.
 

@@ -16,10 +16,11 @@ const FeatureSpec kSpecs[kFeatureCount] = {
      "skips only sprites that provably cannot produce a pixel; batched level "
      "quads are not affected"},
     /* CpuParticleBudget */
-    {"cpu.particleBudget", "Particle allocation budget", false, true, true,
-     "the clamp is implemented and tested, but Geode 5.11.1 exposes no "
-     "particle-creation binding verified on all four targets, so it is not "
-     "wired into particle creation in this build"},
+    {"cpu.particleBudget", "Particle allocation budget", true, true, true,
+     "clamps the requested particle count in CCParticleSystemQuad::"
+     "initWithTotalParticles before allocation; available on macOS and iOS "
+     "(the binding is inlined on Android and Windows); requires explicit "
+     "consent because it reduces visual density"},
     /* DiagnosticsWorkload */
     {"diag.workload", "Diagnostics workload reduction", true, false, false,
      "lowers only FLEET APEX's own analysis overhead; it changes neither game "

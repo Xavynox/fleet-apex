@@ -245,7 +245,10 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 
 - **CPU Liberation sprite draw fast-path** (`CCSprite::draw`), enabled by
   default because it cannot change the visible frame.
-- **Particle allocation budget clamp**, tested but not wired into particle creation.
+- **Particle allocation budget**, wired into `CCParticleSystemQuad::initWithTotalParticles`
+  on macOS and iOS (the binding is inlined on Android and Windows, so it is
+  unavailable there). OFF by default and consent-gated because it reduces visual
+  density.
 - **Adaptive diagnostics workload**, reducing only FLEET APEX's own work.
 - **Batch render filter predicate**, plus the GPU query ring and the process
   memory probe, behind seams that report unavailable when unsupported. Process
@@ -302,9 +305,9 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - **Structural legacy actions.** Object pooling, static caching and the other
   structural proposals still report NOT IMPLEMENTED and change nothing.
 - **Draw calls, visible objects, particle counts.** No verified collector.
-- **Particle creation hook.** Geode 5.11.1 exposes no creation binding that is
-  verified on all four targets, so the budget is not wired into particle
-  creation in this build.
+- **Particle creation hook on Android and Windows.** The binding is inlined on
+  those targets, so there is no hookable allocation entry point; the budget is
+  unavailable there and is never reported as applied.
 - **Thermal telemetry on Windows and macOS.** Windows has no dependable,
   non-invasive per-application API, and the iOS-only Foundation bridge is not
   compiled into the macOS target, so both report
@@ -335,8 +338,8 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   replace the draw path.
 - **Thermal sources for the remaining platforms.** Only if a documented,
   non-invasive API can be shown to work on the supported target.
-- **Verified particle-creation interception.** Only with a binding verified on
-  all four targets.
+- **Verified particle-creation interception on Android and Windows.** Only if a
+  non-inlined binding appears in a future Geode release.
 
 Stages 5–7 and v0.6 are implemented at the scope described above; nothing
 remaining is claimed to exist.
