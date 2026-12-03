@@ -59,6 +59,7 @@
 #include "ProcessMemorySource.h"
 #include "ThermalSource.h"
 #include "ParticleBudget.h"
+#include "CPULiberationEngine.h"
 #include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
