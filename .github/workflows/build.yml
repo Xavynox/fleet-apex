@@ -740,39 +740,100 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
           echo "Target: iOS arm64 device package; deployment target 14.0"
 
-      - name: Build FLEET APEX Geode Mod (iOS arm64)
-        id: build_mod
-        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+      - name: Install Ninja
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -L https://github.com/ninja-build/ninja/releases/latest/download/ninja-mac.zip -o ninja.zip
+          7z x ninja.zip -o"${RUNNER_TEMP}/ninja"
+          echo "${RUNNER_TEMP}/ninja" >> "$GITHUB_PATH"
+
+      - name: Setup Geode CLI
+        uses: geode-sdk/cli/.github/actions/setup@main
         with:
-          path: ${{ env.MOD_PATH }}
-          target: iOS
+          version: latest
+
+      - name: Install the Geode SDK and the iOS binaries
+        shell: bash
+        env:
+          CLI_PROFILE: ${{ github.workspace }}/cli-profile
+          SDK_CLONE: ${{ github.workspace }}/geode-sdk-clone
+        run: |
+          set -euo pipefail
+          mkdir -p "${CLI_PROFILE}/geode/mods"
+          mkdir -p "${CLI_PROFILE}/Contents/geode/mods"
+          geode profile add --name GithubActions "${CLI_PROFILE}/GeometryDash.exe" win
+          geode sdk install "${SDK_CLONE}"
+          export GEODE_SDK="${SDK_CLONE}"
+          echo "GEODE_SDK=${GEODE_SDK}" >> "$GITHUB_ENV"
+
+          # The exact Geode version this mod targets, never "latest": an iOS
+          # binary set for a different SDK is not the SDK the mod builds with.
+          version=$(jq -r '.geode' "${{ env.MOD_PATH }}/mod.json")
+          echo "mod.json targets Geode ${version}"
+          geode sdk update "${version}"
+          geode sdk install-binaries --platform ios --version "${version}"
+
+      - name: Configure and build the iOS package
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -uo pipefail
+
+          # Every command is logged, and a failure prints the tail of its log
+          # and raises annotations, so the reason is never hidden behind a
+          # green-looking step.
+          run_logged() {
+            name=$1
+            shift
+            echo "### ${name}"
+            "$@" > "${RUNNER_TEMP}/${name}.log" 2>&1
+            status=$?
+            if [ ${status} -ne 0 ]; then
+              echo "::error::${name} failed with status ${status}"
+              tail -n 200 "${RUNNER_TEMP}/${name}.log"
+              grep -m 8 -E "CMake Error|error:|Error:|fatal error|cannot|undefined|ld: " \
+                "${RUNNER_TEMP}/${name}.log" | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+              exit ${status}
+            fi
+            tail -n 15 "${RUNNER_TEMP}/${name}.log"
+          }
+
+          run_logged configure cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DGEODE_TARGET_PLATFORM=iOS \
+            -DGEODE_DISABLE_PRECOMPILED_HEADERS=OFF \
+            -DGEODE_DONT_INSTALL_MODS=ON \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++
+
+          run_logged build cmake --build build --parallel
 
       - name: Verify exactly one .geode package was produced
         shell: bash
-        env:
-          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        working-directory: ${{ env.MOD_PATH }}
         run: |
           set -euo pipefail
-          if [ -z "${BUILD_OUTPUT}" ]; then
-            echo "::error::build action reported no output directory"
-            exit 1
-          fi
-          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l | tr -d ' ')
-          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          count=$(find build -name '*.geode' -type f | wc -l | tr -d ' ')
+          echo "Found ${count} .geode file(s) in build"
           if [ "$count" -ne 1 ]; then
             echo "::error::expected exactly one .geode package, found ${count}"
+            find build -name '*.geode' -type f
             exit 1
           fi
 
       - name: Verify the package is the iOS device package only
         shell: bash
-        env:
-          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        working-directory: ${{ env.MOD_PATH }}
         run: |
           set -euo pipefail
-          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          geode=$(find build -name '*.geode' -type f | head -n 1)
           echo "Inspecting ${geode}"
           unzip -l "${geode}"
 
@@ -793,11 +854,10 @@ jobs:
 
       - name: Verify the binary is iOS arm64 (not a simulator or desktop build)
         shell: bash
-        env:
-          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        working-directory: ${{ env.MOD_PATH }}
         run: |
           set -euo pipefail
-          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          geode=$(find build -name '*.geode' -type f | head -n 1)
           work=$(mktemp -d)
           unzip -q "${geode}" 'xavynox.fleet-apex.ios.dylib' -d "${work}"
           binary="${work}/xavynox.fleet-apex.ios.dylib"
@@ -834,11 +894,10 @@ jobs:
 
       - name: Verify the packaged mod.json declares iOS
         shell: bash
-        env:
-          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        working-directory: ${{ env.MOD_PATH }}
         run: |
           set -euo pipefail
-          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          geode=$(find build -name '*.geode' -type f | head -n 1)
           unzip -p "${geode}" mod.json > "${RUNNER_TEMP}/ios-mod.json"
           python3 - "${RUNNER_TEMP}/ios-mod.json" <<'PY'
           import json
@@ -883,7 +942,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fleet-apex-v0.6-ios-arm64
-          path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          path: ${{ env.MOD_PATH }}/build/*.geode
           if-no-files-found: error
           retention-days: 30
 
