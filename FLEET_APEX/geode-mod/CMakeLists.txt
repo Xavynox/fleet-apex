@@ -179,6 +179,20 @@ else()
     add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
 endif()
 
+# iOS bindings gap, worked around at configure time: for Geometry Dash 2.2081
+# the bindings describe the standalone FMOD entry points on iOS only (FMOD.bro
+# gives them "ios" addresses), so the generated Geode/GeneratedSource.cpp
+# declares FMOD_RESULT, FMOD_DEBUG_MODE and FMOD_DEBUG_CALLBACK without
+# including <fmod.hpp>. The SDK registers Geode/Bindings.hpp - which includes
+# the FMOD headers - as an INTERFACE precompiled header, and an INTERFACE
+# header reaches consumers only, not the bindings library's own sources, so
+# that file cannot compile on iOS. Force-including the same header for the
+# bindings target fixes it, and it is a no-op on every other platform, whose
+# generated source contains no FMOD declarations at all.
+if(GEODE_TARGET_PLATFORM STREQUAL "iOS" AND TARGET GeodeBindings)
+    target_compile_options(GeodeBindings PRIVATE "-include" "Geode/Bindings.hpp")
+endif()
+
 # Configure the mod target using Geode's setup function
 # Use LINK_TYPE PRIVATE to match the existing keyword-signature target_link_libraries call
 setup_geode_mod(fleet-apex LINK_TYPE PRIVATE)
