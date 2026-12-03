@@ -175,6 +175,8 @@ $on_mod(Loaded) {
 
     #if defined(ANDROID)
         log::info("Running on Android platform");
+    #elif defined(FLEET_APEX_IOS)
+        log::info("Running on iOS platform");
     #elif defined(_WIN32)
         log::info("Running on Windows platform");
     #elif defined(__linux__)

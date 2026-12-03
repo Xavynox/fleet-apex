@@ -1,14 +1,15 @@
 {
   "geode": "5.11.1",
-  "version": "v0.6.0",
+  "version": "v0.6.1",
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations: a sprite draw fast-path, an optional particle budget, an adaptive diagnostics workload, and a verification-gated batch render filter. Automatic optimisation is opt-in, off by default, and is restricted to the diagnostics workload under measured thermal pressure. Benchmark runs record their environment and are only compared when their thermal conditions allow it. GPU compute filtering and the particle-creation clamp are NOT implemented.",
+  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations: a sprite draw fast-path, an optional particle budget, an adaptive diagnostics workload, and a verification-gated batch render filter. The thermal condition is read from the Android NDK thermal status on Android 11+ and from NSProcessInfo on iOS, and is reported as UNAVAILABLE on Windows and macOS. Automatic optimisation is opt-in, off by default, and is restricted to the diagnostics workload under measured thermal pressure. Benchmark runs record their environment and are only compared when their thermal conditions allow it. GPU compute filtering and the particle-creation clamp are NOT implemented.",
   "gd": {
     "android": "2.2081",
     "win": "2.2081",
-    "mac": "2.2081"
+    "mac": "2.2081",
+    "ios": "2.2081"
   },
   "dependencies": {}
 }

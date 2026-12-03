@@ -203,6 +203,8 @@ bool FleetCore::active(OptimizationFeature feature) const {
 void FleetCore::updatePlatform() {
 #if defined(__ANDROID__)
     m_platform = Platform::Android;
+#elif defined(FLEET_APEX_IOS)
+    m_platform = Platform::IOS;
 #elif defined(_WIN32)
     m_platform = Platform::DESKTOP_WINDOWS;
 #elif defined(__linux__)
@@ -220,6 +222,7 @@ std::string FleetCore::getPlatformString() const {
         case Platform::DESKTOP_WINDOWS: return "Windows";
         case Platform::DESKTOP_LINUX: return "Linux";
         case Platform::DESKTOP_MACOS: return "macOS";
+        case Platform::IOS: return "iOS";
         default: return "Unknown";
     }
 }

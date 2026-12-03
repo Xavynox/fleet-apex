@@ -4,7 +4,15 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.6.0 LANGUAGES CXX)
+project(fleet-apex VERSION 0.6.1 LANGUAGES CXX)
+
+# iOS is an arm64 device target. Xcode's default for an Apple build is a
+# universal arm64;x86_64 binary, which cannot be loaded on a device, so the
+# device architecture is pinned before any target is created. This is the
+# documented CMake change existing mods need for iOS.
+if("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR GEODE_TARGET_PLATFORM STREQUAL "iOS")
+    set(CMAKE_OSX_ARCHITECTURES "arm64")
+endif()
 
 # Single authoritative version source: the project() version above. The engine
 # string is compiled from it (FleetCore.h uses FLEET_APEX_VERSION), so the
@@ -77,6 +85,17 @@ set(APEX_CORE_HEADERS
     include/APEXMod.h
 )
 
+# The iOS thermal bridge is Objective-C++ (NSProcessInfo), so the language and
+# the two files exist only when the target platform is iOS: every other platform
+# configures without Objective-C++ and without a Foundation dependency.
+set(APEX_IOS_SOURCES)
+set(APEX_IOS_HEADERS)
+if(GEODE_TARGET_PLATFORM STREQUAL "iOS")
+    enable_language(OBJCXX)
+    list(APPEND APEX_IOS_SOURCES src/Engine/IOSThermalBridge.mm)
+    list(APPEND APEX_IOS_HEADERS include/Engine/IOSThermalBridge.h)
+endif()
+
 # Presentation layer - Geode-independent, so it is unit-tested on the desktop.
 # It only reads the engine through public accessors.
 set(APEX_PRESENTATION_SOURCES
@@ -110,7 +129,8 @@ set(MOD_HEADERS
 )
 
 # Add the engine library
-add_library(fleet-apex-core STATIC ${APEX_CORE_SOURCES} ${APEX_CORE_HEADERS})
+add_library(fleet-apex-core STATIC ${APEX_CORE_SOURCES} ${APEX_CORE_HEADERS}
+    ${APEX_IOS_SOURCES} ${APEX_IOS_HEADERS})
 
 target_include_directories(fleet-apex-core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -137,6 +157,14 @@ target_link_libraries(fleet-apex PRIVATE fleet-apex-core fleet-apex-presentation
 # one (empty on Windows and macOS).
 target_link_libraries(fleet-apex PRIVATE ${CMAKE_DL_LIBS})
 
+# The iOS thermal bridge calls the public NSProcessInfo API, so Foundation is
+# linked explicitly. The compile definition reaches the mod target through the
+# core library's PUBLIC scope, and it is never defined on another platform.
+if(GEODE_TARGET_PLATFORM STREQUAL "iOS")
+    target_compile_definitions(fleet-apex-core PUBLIC FLEET_APEX_IOS=1)
+    target_link_libraries(fleet-apex PRIVATE "-framework Foundation")
+endif()
+
 # Include the core headers for the main file
 target_include_directories(fleet-apex PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -149,6 +177,20 @@ if(NOT DEFINED ENV{GEODE_SDK})
 else()
     message(STATUS "Found Geode: $ENV{GEODE_SDK}")
     add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
+endif()
+
+# iOS bindings gap, worked around at configure time: for Geometry Dash 2.2081
+# the bindings describe the standalone FMOD entry points on iOS only (FMOD.bro
+# gives them "ios" addresses), so the generated Geode/GeneratedSource.cpp
+# declares FMOD_RESULT, FMOD_DEBUG_MODE and FMOD_DEBUG_CALLBACK without
+# including <fmod.hpp>. The SDK registers Geode/Bindings.hpp - which includes
+# the FMOD headers - as an INTERFACE precompiled header, and an INTERFACE
+# header reaches consumers only, not the bindings library's own sources, so
+# that file cannot compile on iOS. Force-including the same header for the
+# bindings target fixes it, and it is a no-op on every other platform, whose
+# generated source contains no FMOD declarations at all.
+if(GEODE_TARGET_PLATFORM STREQUAL "iOS" AND TARGET GeodeBindings)
+    target_compile_options(GeodeBindings PRIVATE "-include" "Geode/Bindings.hpp")
 endif()
 
 # Configure the mod target using Geode's setup function
