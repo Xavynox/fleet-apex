@@ -436,6 +436,44 @@ void test_processMemorySource() {
     }
 }
 
+/// The real executor seam, faked so the layer's rules are testable without a
+/// graphics context. Every capability is available and implemented by default.
+struct FakeExecutor : OptimizationExecutor {
+    bool availableFlags[static_cast<size_t>(OptimizationFeature::Count)] = {};
+    bool activeFlags[static_cast<size_t>(OptimizationFeature::Count)] = {};
+    bool refuseApply = false;
+    int applyCalls = 0;
+    int rollbackCalls = 0;
+
+    FakeExecutor() {
+        for (size_t i = 0; i < static_cast<size_t>(OptimizationFeature::Count); ++i) {
+            availableFlags[i] = true;
+        }
+    }
+
+    size_t index(OptimizationFeature feature) const {
+        return static_cast<size_t>(feature);
+    }
+
+    bool available(OptimizationFeature feature) const override {
+        return availableFlags[index(feature)];
+    }
+    bool apply(OptimizationFeature feature) override {
+        ++applyCalls;
+        if (refuseApply) return false;
+        activeFlags[index(feature)] = true;
+        return true;
+    }
+    bool rollback(OptimizationFeature feature) override {
+        ++rollbackCalls;
+        activeFlags[index(feature)] = false;
+        return true;
+    }
+    bool active(OptimizationFeature feature) const override {
+        return activeFlags[index(feature)];
+    }
+};
+
 void test_optimizationLayer() {
     g_currentTest = "optimization layer";
 
@@ -454,9 +492,31 @@ void test_optimizationLayer() {
     CHECK(!layer.canApply(OptimizationFeature::GpuCompute));
     CHECK(!layer.canApply(OptimizationFeature::GpuBatchFilter));  // needs verification
 
-    // Apply + record.
+    // No executor: the layer must never record a bookkeeping-only action.
+    CHECK(!layer.apply(OptimizationFeature::CpuSpriteFastPath, "no executor"));
+    CHECK(!layer.anyApplied());
+    CHECK(layer.history().empty());
+
+    FakeExecutor executor;
+    layer.setExecutor(&executor);
+
+    // An executor that does not confirm the change is undone and unrecorded.
+    executor.refuseApply = true;
+    CHECK(!layer.apply(OptimizationFeature::CpuSpriteFastPath, "unconfirmed"));
+    CHECK(!layer.anyApplied());
+    CHECK(!executor.active(OptimizationFeature::CpuSpriteFastPath));
+    executor.refuseApply = false;
+
+    // An unavailable capability is refused even with a permission.
+    executor.availableFlags[static_cast<size_t>(OptimizationFeature::GpuTimer)] = false;
+    CHECK(!layer.apply(OptimizationFeature::GpuTimer, "unavailable"));
+    CHECK(!layer.isApplied(OptimizationFeature::GpuTimer));
+    executor.availableFlags[static_cast<size_t>(OptimizationFeature::GpuTimer)] = true;
+
+    // Apply + record, with the real runtime change confirmed.
     CHECK(layer.apply(OptimizationFeature::CpuSpriteFastPath,
                       "frame time above target", 20.0, true));
+    CHECK(executor.active(OptimizationFeature::CpuSpriteFastPath));
     CHECK(layer.isApplied(OptimizationFeature::CpuSpriteFastPath));
     CHECK(layer.appliedCount() == 1);
     CHECK(layer.recordIdFor(OptimizationFeature::CpuSpriteFastPath) != 0);
@@ -468,8 +528,10 @@ void test_optimizationLayer() {
     CHECK(!layer.apply(OptimizationFeature::CpuSpriteFastPath, "again"));
     CHECK(layer.appliedCount() == 1);
 
-    // Rollback records the after value and clears the state.
+    // Rollback records the after value, restores the runtime and clears state.
     CHECK(layer.rollback(OptimizationFeature::CpuSpriteFastPath, 16.1, true));
+    CHECK(!executor.active(OptimizationFeature::CpuSpriteFastPath));
+    CHECK(executor.rollbackCalls > 0);
     CHECK(!layer.isApplied(OptimizationFeature::CpuSpriteFastPath));
     CHECK(layer.anyApplied() == false);
     CHECK(layer.rollbacksPerformed() == 1);
@@ -500,6 +562,10 @@ Evidence evidenceFor(double averageMs, size_t samples, bool sufficient = true) {
     e.sufficient = sufficient;
     e.averageFrameTimeMs = averageMs;
     e.targetFrameTimeMs = 16.67;
+    // A measured CPU bottleneck: an over-target frame alone is not evidence.
+    e.hasBottleneckEvidence = true;
+    e.bottleneckConfident = true;
+    e.bottleneck = BottleneckEvidence::CpuBound;
     return e;
 }
 
@@ -507,6 +573,8 @@ void test_decisions() {
     g_currentTest = "automatic decisions";
 
     OptimizationLayer layer;
+    FakeExecutor executor;
+    layer.setExecutor(&executor);
     // Disabled automation never acts, however bad the frames are.
     for (int i = 0; i < 10; ++i) {
         const auto decision = layer.evaluate(evidenceFor(40.0, 200));
@@ -550,11 +618,53 @@ void test_decisions() {
     OptimizationLayer::Policy freshPolicy = fresh.policy();
     freshPolicy.automationEnabled = true;
     fresh.setPolicy(freshPolicy);
+    FakeExecutor freshExecutor;
+    fresh.setExecutor(&freshExecutor);
     CHECK(fresh.apply(OptimizationFeature::CpuSpriteFastPath, "test", 20.0, true));
     const auto worsening = fresh.evaluate(evidenceFor(80.0, 200));
     CHECK(worsening.act);
     CHECK(worsening.rollback);
     CHECK(worsening.feature == OptimizationFeature::CpuSpriteFastPath);
+
+    // A slow frame with no measured cause never justifies a CPU or GPU action:
+    // only FLEET APEX's own diagnostics workload may be reduced.
+    OptimizationLayer unknown;
+    OptimizationLayer::Policy unknownPolicy = unknown.policy();
+    unknownPolicy.automationEnabled = true;
+    unknown.setPolicy(unknownPolicy);
+    FakeExecutor unknownExecutor;
+    unknown.setExecutor(&unknownExecutor);
+
+    Evidence noCause = evidenceFor(40.0, 200);
+    noCause.hasBottleneckEvidence = false;
+    noCause.bottleneckConfident = false;
+    noCause.bottleneck = BottleneckEvidence::None;
+
+    Decision unknownDecision;
+    for (int pass = 0; pass < 4; ++pass) {
+        unknownDecision = unknown.evaluate(noCause);
+        if (unknownDecision.act) break;
+    }
+    CHECK(unknownDecision.act);
+    CHECK(unknownDecision.feature == OptimizationFeature::DiagnosticsWorkload);
+
+    // A GPU bottleneck never selects the CPU sprite fast-path.
+    OptimizationLayer gpu;
+    OptimizationLayer::Policy gpuPolicy = gpu.policy();
+    gpuPolicy.automationEnabled = true;
+    gpu.setPolicy(gpuPolicy);
+    FakeExecutor gpuExecutor;
+    gpu.setExecutor(&gpuExecutor);
+
+    Evidence gpuEvidence = evidenceFor(40.0, 200);
+    gpuEvidence.bottleneck = BottleneckEvidence::GpuBound;
+    Decision gpuDecision;
+    for (int pass = 0; pass < 4; ++pass) {
+        gpuDecision = gpu.evaluate(gpuEvidence);
+        if (gpuDecision.act) break;
+    }
+    CHECK(gpuDecision.act);
+    CHECK(gpuDecision.feature != OptimizationFeature::CpuSpriteFastPath);
 }
 
 // ---------------------------------------------------------------------------

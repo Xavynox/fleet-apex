@@ -1,5 +1,5 @@
 /**
- * FLEET APEX v0.4 - Geode Mod Entry Point
+ * FLEET APEX v0.5 - Geode Mod Entry Point
  *
  * Runtime instrumentation, passive analysis and the user-facing interface.
  *
@@ -106,18 +106,26 @@ $on_mod(Loaded) {
     log::info("{} mod: Loaded event entered", kUiLog);
 
     try {
-        // Initialize core with v0.4 diagnostic defaults. All optimisations
-        // remain disabled: they are not implemented in this stage.
+        // Initialize core with the v0.5 defaults: measurement on, automatic
+        // optimisation opt-in and therefore off, and only the switches that
+        // cannot change the visible frame enabled by default.
         auto config = FleetCore::Config();
         config.enableProfiling = true;
         config.enableLevelAnalysis = true;
-        config.enableAutoOptimization = false;  // DISABLED by default for v0.4
+        config.enableAutoOptimization = false;  // opt-in, OFF on a fresh install
 
-        // v0.4 diagnostic mode: SAFE mode, all optimizations OFF
         config.defaultMode = AdaptiveEngine::PerformanceMode::SAFE;
-        config.enableCPULiberation = false;   // DISABLED by default
-        config.enableGPUAssist = false;       // DISABLED by default
-        config.enableDebugLogging = false;    // Diagnostic output only when needed
+        config.enableCPULiberation = false;
+        config.enableGPUAssist = false;
+        config.enableDebugLogging = false;
+        // The safe switches are on; every visible or verification-dependent
+        // switch starts off (the Config defaults say so).
+        config.enableSpriteFastPath = true;
+        config.enableDiagnosticsWorkload = true;
+        config.enableGpuTimer = true;
+        config.enableParticleBudget = false;
+        config.enableGpuBatchFilter = false;
+        config.enableGpuParticleRenderAssist = false;
 
         g_core = std::make_unique<FleetCore>();
         g_core->setConfig(config);
@@ -129,7 +137,7 @@ $on_mod(Loaded) {
         g_core->setMemorySource(&g_memorySource);
 
         if (!g_core->initialize()) {
-            log::error("FLEET APEX v0.4 failed to initialize");
+            log::error("{} mod: engine failed to initialize", kUiLog);
             g_core.reset();
             // The interface is now unreachable, so say so loudly rather than
             // disappearing silently.
@@ -146,7 +154,7 @@ $on_mod(Loaded) {
                   kUiLog, ui::current().hudVisible, static_cast<int>(ui::current().hudAnchor),
                   ui::current().showGraph, ui::current().showLevelDetails,
                   ui::current().showEngineStatus, ui::current().refreshHz);
-        log::info("FLEET APEX v0.4 initialized successfully (diagnostic mode)");
+        log::info("{} mod: engine initialized successfully", kUiLog);
 
     #if defined(ANDROID)
         log::info("Running on Android platform");
@@ -159,7 +167,7 @@ $on_mod(Loaded) {
     #endif
 
     } catch (const std::exception& e) {
-        log::error("FLEET APEX v0.4 exception during load: {}", e.what());
+        log::error("{} mod: exception during load: {}", kUiLog, e.what());
         log::error("{} mod: load aborted - UI will not be created", kUiLog);
     }
 }
@@ -257,15 +265,18 @@ class $modify(APEXDirector, CCDirector) {
 //     calls the original draw.
 //   - A strict per-frame budget bounds the work: past it, the hook falls back
 //     to the stock path for the rest of that frame.
-//   - Disabled by configuration wins: with `enableSpriteFastPath` clear the
-//     hook only calls the original.
+//   - The EFFECTIVE state wins: the hook consults the confirmed applied state
+//     of the CpuSpriteFastPath capability. A manual setting, an automatic
+//     apply and a rollback therefore all take effect here, and a switch that
+//     was never confirmed applied leaves the stock path in charge.
 class $modify(APEXSprite, cocos2d::CCSprite) {
     void draw() {
         if (!g_core || !g_core->isReady()) {
             cocos2d::CCSprite::draw();
             return;
         }
-        if (!g_core->getConfig().enableSpriteFastPath) {
+        if (!g_core->optimization().isApplied(
+                fleetapex::OptimizationFeature::CpuSpriteFastPath)) {
             cocos2d::CCSprite::draw();
             return;
         }
@@ -316,8 +327,10 @@ class $modify(APEXSprite, cocos2d::CCSprite) {
 namespace {
 /// Objects whose positions are re-read per gameplay frame. A full sweep of a
 /// large level is therefore spread over several frames instead of costing a scan
-/// on every frame.
-constexpr size_t kPositionRescanSlice = 192;
+/// on every frame. The live budget comes from the actuation layer, so the
+/// diagnostics workload switch really reduces it; this constant is only the
+/// fallback used when no engine exists.
+constexpr size_t kPositionRescanSliceFallback = 192;
 
 size_t s_rescanCursor = 0;
 uint64_t s_rescanGeneration = 0;
@@ -394,7 +407,10 @@ class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
         const unsigned int total = this->m_objects->count();
         if (total == 0) return;
 
-        for (size_t i = 0; i < kPositionRescanSlice && s_rescanCursor < total;
+        const size_t sliceBudget = g_core
+            ? g_core->optimization().diagnosticsRescanSlice()
+            : kPositionRescanSliceFallback;
+        for (size_t i = 0; i < sliceBudget && s_rescanCursor < total;
              ++i, ++s_rescanCursor) {
             auto* object =
                 static_cast<GameObject*>(this->m_objects->objectAtIndex(s_rescanCursor));

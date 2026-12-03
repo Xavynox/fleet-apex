@@ -54,6 +54,7 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 - No object state is written; the hook only decides whether to call the original draw.
 - Every uncertain case (NaN, infinity, unexpected state) fails open.
 - A strict per-frame budget falls back to the stock path for the rest of the frame.
+- The hook consults the **confirmed applied state**, not a configuration flag: a manual setting, an automatic apply and a rollback all take effect.
 - Enabled by default because it cannot change the visible frame.
 
 ### CPU Liberation — particle budget (not wired in v0.5)
@@ -65,6 +66,7 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 - When frame intervals deteriorate, FLEET APEX slows **its own** analysis cadence and position-rescan slice, and restores them when performance recovers.
 - Hysteresis prevents it from reacting to a single slow frame.
 - It is labelled a **diagnostics workload** policy. It is not an FPS improvement guarantee, and it never discards an authoritative frame measurement.
+- It is a real switch: clearing the player's diagnostics-workload preference stops it, and the live rescan slice and analysis cadence come from the engine.
 
 ### GPU Assist — batch render filter (verification-gated)
 - A conservative, independently tested clipping predicate over quad bounds and the clipped viewport, with a strict per-frame processing budget.
@@ -78,9 +80,11 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 ## Automatic optimisation (opt-in)
 
 - Off on a fresh install. Selecting it in the profile is the player's consent.
-- Decisions use valid measurements only: frame-interval statistics and a valid classification. Missing GPU data is never treated as a GPU bottleneck.
+- Decisions use valid measurements only: frame-interval statistics **and a confident classification of the cause**. A slow frame alone is never turned into a CPU or GPU decision; when the cause is not identified, only FLEET APEX's own diagnostics workload may react.
+- Missing GPU data is never treated as a GPU bottleneck.
 - Requires sustained evidence (several consecutive over-target passes), a minimum sample basis, a cooldown after each action, and a per-session action limit.
-- Every action passes a capability check first. An unimplemented feature can never be applied, and a rendering feature needs verification.
+- Every action passes a capability check first. An unimplemented feature can never be applied, a feature with no real executor cannot be applied, and a rendering feature needs verification.
+- An action is reported **APPLIED** only after the executor confirms the runtime change. A rollback restores the previous runtime behaviour.
 - Every action is recorded with an explanation and, where measured, the before/after frame time.
 - A materially worse frame time after an action rolls that action back.
 - The level session ending, the mod shutting down, or the player disabling automation rolls everything back. A temporary automatic decision never overwrites saved preferences.

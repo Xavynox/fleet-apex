@@ -242,6 +242,39 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     evidence.hasP99 = result.hasFrameData;
     evidence.p99FrameTimeMs = current.p99FrameTimeMs;
 
+    // The measured cause. A slow frame alone must never be turned into a CPU or
+    // GPU decision, so the classification (and its confidence) is carried into
+    // the decision as evidence rather than assumed.
+    switch (report.state) {
+        case BottleneckClassifier::BottleneckState::CPU_BOUND:
+            evidence.bottleneck = BottleneckEvidence::CpuBound;
+            break;
+        case BottleneckClassifier::BottleneckState::GPU_BOUND:
+            evidence.bottleneck = BottleneckEvidence::GpuBound;
+            break;
+        case BottleneckClassifier::BottleneckState::HYBRID:
+            evidence.bottleneck = BottleneckEvidence::Hybrid;
+            break;
+        case BottleneckClassifier::BottleneckState::MEMORY_BOUND:
+        case BottleneckClassifier::BottleneckState::LOADING_BOUND:
+        case BottleneckClassifier::BottleneckState::THERMALLY_CONSTRAINED:
+        case BottleneckClassifier::BottleneckState::FRAME_TIME_UNSTABLE:
+            // Over target, but not a cause our optimisations address.
+            evidence.bottleneck = BottleneckEvidence::FrameTimeUnstable;
+            break;
+        case BottleneckClassifier::BottleneckState::STABLE:
+        case BottleneckClassifier::BottleneckState::INSUFFICIENT_DATA:
+        case BottleneckClassifier::BottleneckState::UNKNOWN:
+            evidence.bottleneck = BottleneckEvidence::None;
+            break;
+    }
+    evidence.hasBottleneckEvidence =
+        report.classificationValid && evidence.bottleneck != BottleneckEvidence::None;
+    evidence.bottleneckConfident =
+        report.classificationValid &&
+        (report.confidence == BottleneckClassifier::ConfidenceLevel::HIGH ||
+         report.confidence == BottleneckClassifier::ConfidenceLevel::MEDIUM);
+
     const Decision decision = m_optimization->evaluate(evidence);
     if (decision.act) {
         const bool hasMeasurement =

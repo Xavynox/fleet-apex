@@ -107,8 +107,30 @@ struct ActionRecord {
     uint32_t session = 0;
 };
 
+/**
+ * The measured cause of an over-target frame time. A slow frame on its own is
+ * NOT evidence of a CPU bottleneck, so a decision that names a cause must cite
+ * one of these values.
+ */
+enum class BottleneckEvidence {
+    /// No valid classification: the cause is not identified.
+    None = 0,
+    CpuBound,
+    GpuBound,
+    /// Both are measured, so either kind of action is supported.
+    Hybrid,
+    /// Frame time is measurably over target, but no valid cause was found.
+    FrameTimeUnstable
+};
+
 /// Measured evidence. Missing values arrive as `has* == false`, never as 0.
 struct Evidence {
+    /// Which cause the measured evidence identifies. Without a confident
+    /// classification an automatic CPU/GPU decision would be a guess.
+    bool hasBottleneckEvidence = false;
+    bool bottleneckConfident = false;
+    BottleneckEvidence bottleneck = BottleneckEvidence::None;
+
     bool hasFrameData = false;
     size_t sampleCount = 0;
     bool sufficient = false;
@@ -119,6 +141,28 @@ struct Evidence {
     bool hasWorst = false;
     double p99FrameTimeMs = 0.0;
     bool hasP99 = false;
+};
+
+/**
+ * The real executor for one capability.
+ *
+ * The layer owns the DECISION and the RECORD; the executor owns the RUNTIME
+ * change. `apply()` must return true only when it really changed the runtime,
+ * and `active()` must return true only when that change is confirmed present.
+ * A bookkeeping flag alone is therefore never reported as APPLIED.
+ */
+class OptimizationExecutor {
+public:
+    virtual ~OptimizationExecutor() = default;
+    /// True only when this capability can really be switched on right now
+    /// (platform support, hook installed, measurement backend present).
+    virtual bool available(OptimizationFeature feature) const = 0;
+    /// Perform the runtime change. False means nothing may be recorded.
+    virtual bool apply(OptimizationFeature feature) = 0;
+    /// Restore the previous runtime behaviour. False means it is still on.
+    virtual bool rollback(OptimizationFeature feature) = 0;
+    /// True only when the runtime change is confirmed present now.
+    virtual bool active(OptimizationFeature feature) const = 0;
 };
 
 struct Decision {
@@ -180,6 +224,12 @@ public:
     OptimizationLayer() = default;
     ~OptimizationLayer() = default;
 
+    // --- Executor ----------------------------------------------------------
+    /// The executor is NOT owned and must outlive the layer. Without one the
+    /// layer never reports an optimisation as applied.
+    void setExecutor(OptimizationExecutor* executor) { m_executor = executor; }
+    OptimizationExecutor* executor() const { return m_executor; }
+
     // --- Policy -----------------------------------------------------------
     void setPolicy(const Policy& policy) { m_policy = policy; }
     const Policy& policy() const { return m_policy; }
@@ -202,6 +252,10 @@ public:
     // --- Capability checks ------------------------------------------------
     /// True when this feature is implemented AND permitted by the policy.
     bool canApply(OptimizationFeature feature) const;
+    /// True when this feature is implemented, permitted by the policy AND has a
+    /// real executor that can switch it on right now.
+    bool canExecute(OptimizationFeature feature) const;
+
     /// Human-readable reason "canApply()" is false. Empty when it is true.
     std::string whyNot(OptimizationFeature feature) const;
 
@@ -250,6 +304,7 @@ private:
     void capHistory();
 
     Policy m_policy;
+    OptimizationExecutor* m_executor = nullptr;
 
     bool m_applied[static_cast<size_t>(OptimizationFeature::Count)] = {};
     uint32_t m_recordIds[static_cast<size_t>(OptimizationFeature::Count)] = {};

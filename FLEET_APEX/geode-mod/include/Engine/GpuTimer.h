@@ -94,6 +94,12 @@ public:
     /// Poll completed queries. Returns at most one committed sample.
     Status poll(double& outMs);
 
+    /// True while GPU samples are being recorded. Applying the GPU timer
+    /// capability turns this on; rolling it back turns it off. The ring keeps
+    /// working either way, it simply records nothing while off.
+    bool recording() const { return m_recording; }
+    void setRecording(bool on) { m_recording = on; }
+
     uint64_t samples() const { return m_samples; }
     uint64_t disjoints() const { return m_disjoints; }
     uint64_t dropped() const { return m_dropped; }
@@ -112,6 +118,9 @@ private:
     uint64_t m_disjoints = 0;
     uint64_t m_dropped = 0;
     uint64_t m_invalid = 0;
+
+    /// On by default: the ring only measures when a backend is installed.
+    bool m_recording = true;
 };
 
 } // namespace fleetapex

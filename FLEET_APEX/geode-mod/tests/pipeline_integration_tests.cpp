@@ -320,9 +320,20 @@ void test_scenario7_passiveWithOptimizationOff() {
     CHECK(r.classificationValid);
     CHECK(r.bottleneck == State::STABLE);
 
-    // ... and produced no optimization side effects of any kind.
+    // ... and produced no AUTOMATIC optimisation side effect. The only applied
+    // action is the player's own safe setting: the sprite fast-path cannot
+    // change the visible frame, so it is on without any automation decision.
     CHECK(!r.shouldOptimize);
-    CHECK(!h.core.getAdaptiveEngine().isOptimized());
+    CHECK(h.core.getAdaptiveEngine().isOptimized());
+    // Two player defaults are really on: the sprite fast-path and the
+    // diagnostics workload. Both cannot change the visible frame.
+    CHECK(h.core.optimization().appliedCount() == 2);
+    CHECK(h.core.optimization().isApplied(
+        fleetapex::OptimizationFeature::CpuSpriteFastPath));
+    CHECK(h.core.optimization().isApplied(
+        fleetapex::OptimizationFeature::DiagnosticsWorkload));
+    CHECK(h.core.optimization().history().back().explanation.find("player") !=
+          std::string::npos);
     CHECK(h.core.getAdaptiveEngine().getPendingDecisions().empty());
     CHECK(!h.core.getConfig().enableCPULiberation);
     CHECK(!h.core.getConfig().enableGPUAssist);

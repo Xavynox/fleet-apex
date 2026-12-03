@@ -62,7 +62,10 @@
 
 namespace fleetapex {
 
-class FleetCore {
+/// The core IS the executor: it owns the runtime switches and their confirmed
+/// state, so the optimisation layer can never record an action that did not
+/// actually change the game.
+class FleetCore : public OptimizationExecutor {
 public:
     enum class InitStatus {
         NOT_INITIALIZED,
@@ -155,6 +158,12 @@ private:
     /// Frames between process-memory polls, so the read is bounded.
     uint32_t m_framesSinceMemoryPoll = 0;
 
+    /// True while the CPU sprite fast-path switch is really on. Only a
+    /// confirmed apply() sets it; rollback clears it.
+    bool m_spriteFastPathActive = false;
+    /// True while FLEET APEX's own diagnostics workload reduction is on.
+    bool m_diagnosticsWorkloadActive = false;
+
     /// True between a successful beginCallbackMeasurement() and its matching
     /// endCallbackMeasurement(). Guarantees at most one callback measurement is
     /// in flight, so a repeated, nested or duplicated entry cannot bracket the
@@ -187,6 +196,20 @@ public:
     void setConfig(const Config& config);
     const Config& getConfig() const { return m_config; }
     Config& getConfig() { return m_config; }
+
+    // --- OptimizationExecutor -------------------------------------------------
+    // The runtime switches behind the optimisation layer. `available()` says
+    // whether the capability can really be switched on now, `apply()`/
+    // `rollback()` perform the change and `active()` confirms its state.
+    bool available(OptimizationFeature feature) const override;
+    bool apply(OptimizationFeature feature) override;
+    bool rollback(OptimizationFeature feature) override;
+    bool active(OptimizationFeature feature) const override;
+
+    /// True while the CPU sprite draw fast-path switch is really on.
+    bool spriteFastPathActive() const { return m_spriteFastPathActive; }
+    /// True while the diagnostics workload reduction is really on.
+    bool diagnosticsWorkloadActive() const { return m_diagnosticsWorkloadActive; }
 
     // Accessors
     Profiler& getProfiler() const { return *m_profiler; }

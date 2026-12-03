@@ -112,6 +112,21 @@ worse. `apply()`/`rollback()` record an explanation and, when measured, the
 before/after frame time. `endSession()` rolls everything back; `beginSession()`
 restarts the per-session counters without touching the saved policy.
 
+The layer owns the decision and the record; an `OptimizationExecutor` owns the
+runtime change. `FleetCore` is that executor: `available()` says whether a
+capability can really be switched on now, `apply()`/`rollback()` perform the
+change and `active()` confirms it. `apply()` records APPLIED only after the
+executor confirmed the change, and rollback restores the previous runtime
+behaviour before clearing state, so bookkeeping alone is never reported. The
+`CCSprite::draw` hook and the rescan slice read this confirmed state, so a
+manual setting, an automatic apply and a rollback all have one effect.
+
+Automatic decisions are evidence-gated: `Evidence` carries the measured
+`BottleneckEvidence` and its confidence. A CPU action needs a confident CPU or
+hybrid classification, a GPU action needs a confident GPU or hybrid
+classification, and an over-target frame with no valid cause may only reduce
+FLEET APEX's own diagnostics workload.
+
 ### RenderFilter, ParticleBudget, GpuTimer, Benchmark, MemoryProbe
 
 - **RenderFilter** holds the fail-open sprite and quad predicates plus the
@@ -164,8 +179,8 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - level structure, spatial distribution, add/duplicate/move/remove;
 - classification and its validity rules;
 - analysis and its provenance;
-- actuation: capability table, apply/rollback, sustained decisions,
-  cooldowns and per-session limits;
+- actuation: capability table, executor-confirmed apply/rollback, sustained
+  decisions, evidence gating, cooldowns and per-session limits;
 - adaptive diagnostics workload with hysteresis;
 - render-filter predicates and the per-frame processing budget;
 - particle-cap clamping, the GPU query ring, benchmark statistics and the

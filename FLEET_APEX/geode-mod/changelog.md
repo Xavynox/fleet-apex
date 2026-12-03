@@ -15,7 +15,10 @@
 - **Process-memory collection.** The resident set of the process, read on a bounded cadence and labelled process memory, never the game's heap.
 - **An OPTIMISATION dashboard section** reporting the profile, automation state, applied actions, per-session actions and rollbacks, diagnostics workload, GPU timer and process-memory availability, benchmark state, per-feature status and the last recorded action.
 - **Platform process-memory source**: `/proc/self/statm` on Android/Linux, `K32GetProcessMemoryInfo` on Windows, `task_info` on macOS. Empty, non-numeric, overflowing and zero readings are rejected rather than shown.
-- **192-check performance-engine host suite** covering fail-open predicates, the processing budget, the particle cap, the query ring, benchmark statistics, the process-memory platform source and its parsing rules, the capability table, apply/rollback and sustained decisions.
+- **A real actuation contract.** The optimisation layer no longer records bookkeeping-only state: an action is APPLIED only after a real executor confirms the runtime change, and a rollback restores the previous runtime behaviour, not a flag.
+- **Effective sprite fast-path.** The `CCSprite::draw` hook consults the confirmed applied state, so a manual setting, an automatic apply and a rollback all take effect, and a switch that was never confirmed leaves the stock path in charge.
+- **Evidence-gated automation.** An over-target frame time is no longer enough on its own: a CPU action needs a confident CPU or hybrid classification, a GPU action needs a confident GPU or hybrid classification, and only FLEET APEX's own diagnostics workload may react when the cause is not identified.
+- **207-check performance-engine host suite** covering fail-open predicates, the processing budget, the particle cap, the query ring, benchmark statistics, the process-memory platform source and its parsing rules, the capability table, executor-confirmed apply/rollback, evidence-gated decisions and sustained conditions.
 
 ### Improved
 - Every optimisation reports **APPLIED**, **AVAILABLE**, **DISABLED BY POLICY** or **NOT IMPLEMENTED** from the engine's own capability table, so a configuration flag can never make a missing feature look active.

@@ -47,6 +47,42 @@ const FeatureSpec& OptimizationLayer::spec(OptimizationFeature feature) {
     return kSpecs[index];
 }
 
+namespace {
+
+/// True only when the measured evidence supports this kind of action. A frame
+/// time that is over target without a valid cause never justifies an invented
+/// CPU or GPU optimisation: only FLEET APEX's own diagnostics workload may be
+/// reduced, because that changes no game behaviour.
+bool evidenceSupports(OptimizationFeature feature,
+                      const Evidence& evidence) {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            if (!evidence.hasBottleneckEvidence || !evidence.bottleneckConfident) {
+                return false;
+            }
+            return evidence.bottleneck == BottleneckEvidence::CpuBound ||
+                   evidence.bottleneck == BottleneckEvidence::Hybrid;
+        case OptimizationFeature::GpuTimer:
+        case OptimizationFeature::GpuBatchFilter:
+        case OptimizationFeature::GpuParticleRenderAssist:
+            if (!evidence.hasBottleneckEvidence || !evidence.bottleneckConfident) {
+                return false;
+            }
+            return evidence.bottleneck == BottleneckEvidence::GpuBound ||
+                   evidence.bottleneck == BottleneckEvidence::Hybrid;
+        case OptimizationFeature::DiagnosticsWorkload:
+            // FLEET APEX's own analysis work: never touches game behaviour.
+            return true;
+        case OptimizationFeature::CpuParticleBudget:
+        case OptimizationFeature::GpuCompute:
+        case OptimizationFeature::Count:
+            return false;
+    }
+    return false;
+}
+
+} // namespace
+
 ActionRisk OptimizationLayer::riskOf(OptimizationFeature feature) const {
     const FeatureSpec& s = spec(feature);
     if (s.requiresConsent) return ActionRisk::Low;
@@ -138,6 +174,13 @@ std::string OptimizationLayer::whyNot(OptimizationFeature feature) const {
     }
     if (m_applied[index]) return "already applied";
 
+    if (m_executor == nullptr) {
+        return std::string("no executor is installed: ") + s.limitation;
+    }
+    if (!m_executor->available(feature)) {
+        return std::string("unavailable on this build: ") + s.limitation;
+    }
+
     if (feature == OptimizationFeature::GpuBatchFilter ||
         feature == OptimizationFeature::GpuParticleRenderAssist) {
         if (!m_policy.gpuRenderingVerified) {
@@ -147,9 +190,27 @@ std::string OptimizationLayer::whyNot(OptimizationFeature feature) const {
     return std::string("disabled by the current profile or preference: ") + s.id;
 }
 
+bool OptimizationLayer::canExecute(OptimizationFeature feature) const {
+    if (!canApply(feature)) return false;
+    if (m_executor == nullptr) return false;
+    return m_executor->available(feature);
+}
+
 bool OptimizationLayer::apply(OptimizationFeature feature, const std::string& explanation,
                               double beforeValue, bool hasBefore) {
     if (!canApply(feature)) return false;
+
+    // Bookkeeping state alone is NOT an applied optimisation. The runtime
+    // change has to be executed and then confirmed before anything is
+    // recorded, otherwise the dashboard would report a change that never
+    // happened.
+    if (m_executor == nullptr || !m_executor->available(feature)) return false;
+    if (!m_executor->apply(feature)) return false;
+    if (!m_executor->active(feature)) {
+        // The executor did not confirm the change: undo it and record nothing.
+        m_executor->rollback(feature);
+        return false;
+    }
 
     const size_t index = static_cast<size_t>(feature);
 
@@ -177,6 +238,13 @@ bool OptimizationLayer::rollback(OptimizationFeature feature, double afterValue,
     const size_t index = static_cast<size_t>(feature);
     if (index >= kFeatureCount) return false;
     if (!m_applied[index]) return false;
+
+    // Restore the actual runtime behaviour first. If the executor cannot
+    // restore it, or the capability is still active afterwards, the feature
+    // stays recorded as applied because that is the truth.
+    if (m_executor == nullptr) return false;
+    if (!m_executor->rollback(feature)) return false;
+    if (m_executor->active(feature)) return false;
 
     m_applied[index] = false;
 
@@ -255,9 +323,14 @@ void OptimizationLayer::capHistory() {
 }
 
 void OptimizationLayer::beginSession() {
+    // A new level starts clean: restore every runtime change first, so an
+    // applied optimisation cannot leak into the next level.
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+        if (!m_applied[i]) continue;
+        rollback(static_cast<OptimizationFeature>(i));
+    }
+
     ++m_session;
-    // A new level starts clean: no optimisation carries over, and the
-    // per-session action counters restart.
     for (size_t i = 0; i < kFeatureCount; ++i) {
         m_applied[i] = false;
         m_recordIds[i] = 0;
@@ -273,9 +346,14 @@ void OptimizationLayer::beginSession() {
 
 void OptimizationLayer::endSession() {
     // Roll back silently: no measurement exists after the level ended, so the
-    // record must not invent an after value.
+    // record must not invent an after value. The runtime change is restored
+    // first; a capability the executor cannot restore stays recorded as
+    // applied.
     for (size_t i = 0; i < kFeatureCount; ++i) {
         if (!m_applied[i]) continue;
+        const auto feature = static_cast<OptimizationFeature>(i);
+        if (m_executor == nullptr || !m_executor->rollback(feature)) continue;
+        if (m_executor->active(feature)) continue;
         m_applied[i] = false;
         m_recordIds[i] = 0;
         ActionRecord record;
@@ -394,7 +472,8 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
     };
 
     for (OptimizationFeature feature : priority) {
-        if (!canApply(feature)) continue;
+        if (!canExecute(feature)) continue;
+        if (!evidenceSupports(feature, evidence)) continue;
         decision.act = true;
         decision.rollback = false;
         decision.feature = feature;
@@ -412,6 +491,15 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
 void OptimizationLayer::observeFrame(double frameTimeMs, double targetFrameTimeMs) {
     if (!std::isfinite(frameTimeMs) || !std::isfinite(targetFrameTimeMs)) return;
     if (!(targetFrameTimeMs > 0.0)) return;
+
+    // The player's diagnosticsWorkload preference is a real switch: with it
+    // cleared no analysis work is reduced, whatever the frame time does.
+    if (!m_policy.diagnosticsWorkload) {
+        m_workloadReduced = false;
+        m_degradedFrames = 0;
+        m_recoveredFrames = 0;
+        return;
+    }
 
     const bool overTarget = frameTimeMs > targetFrameTimeMs * kOverTargetFactor;
 

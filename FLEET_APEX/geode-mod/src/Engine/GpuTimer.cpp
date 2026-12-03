@@ -15,8 +15,10 @@ void GpuTimerRing::reset() {
 }
 
 void GpuTimerRing::beginFrame() {
-    // No support, or a query is still open: never issue a second one.
+    // No support, a disabled timer capability, or a query is still open:
+    // never issue a second one.
     if (!available()) return;
+    if (!m_recording) return;
     if (m_recordingSlot != kRingSize) return;
 
     // Find a free slot. If every slot is ready-but-unpolled the ring is full;

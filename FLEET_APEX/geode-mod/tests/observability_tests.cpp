@@ -515,9 +515,16 @@ void test_optimisationStubs() {
     h.frames(20, 16.67);
     const auto result = h.core.getAdaptiveEngine().analyze();
     CHECK(!result.shouldOptimize);
-    // Automatic optimisation is off by default, so nothing is applied, even
-    // though both subsystems now carry real actuation code.
-    CHECK(!h.core.getAdaptiveEngine().isOptimized());
+    // Automatic optimisation is off by default, so nothing was applied
+    // automatically. The player's own safe settings are real switches and are
+    // confirmed applied: the sprite fast-path and the diagnostics workload,
+    // neither of which can change the visible frame.
+    CHECK(h.core.getAdaptiveEngine().isOptimized());
+    CHECK(h.core.optimization().appliedCount() == 2);
+    CHECK(h.core.optimization().isApplied(
+        fleetapex::OptimizationFeature::CpuSpriteFastPath));
+    CHECK(h.core.optimization().isApplied(
+        fleetapex::OptimizationFeature::DiagnosticsWorkload));
     CHECK(h.core.getAdaptiveEngine().cpuLiberationImplemented());
     CHECK(h.core.getAdaptiveEngine().gpuAssistImplemented());
 
@@ -529,12 +536,13 @@ void test_optimisationStubs() {
     const auto* gpuCapability = findDashboardMetric(dashboard, "Batch render filter");
     REQUIRE(cpuCapability != nullptr);
     REQUIRE(gpuCapability != nullptr);
-    CHECK_EQ_STR(cpuCapability->value, "AVAILABLE");
+    // The sprite fast-path is the player's safe default, so it is really on.
+    CHECK_EQ_STR(cpuCapability->value, "APPLIED");
     // The batch filter needs device verification, so it is not permitted yet.
     CHECK_EQ_STR(gpuCapability->value, "DISABLED BY POLICY");
     const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
     REQUIRE(applied != nullptr);
-    CHECK_EQ_STR(applied->value, "NONE");
+    CHECK_EQ_STR(applied->value, "2");
 
     // GPU compute is genuinely not implemented, and the dashboard says so.
     const auto* compute = findMetric(dashboard.planned.metrics, "GPU COMPUTE FILTERING");

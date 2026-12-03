@@ -94,7 +94,110 @@ bool FleetCore::initializeAnalyzer() {
 bool FleetCore::initializeAdaptiveEngine() {
     if (!m_adaptiveEngine) return false;
     m_adaptiveEngine->initialize();
+    // THIS core is the executor of the optimisation layer: the layer can only
+    // record an action once this core confirms the real runtime change.
+    m_adaptiveEngine->optimization().setExecutor(this);
     return true;
+}
+
+bool FleetCore::available(OptimizationFeature feature) const {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            // The CCSprite::draw hook is compiled into the mod and fails open;
+            // the switch itself is always switchable.
+            return true;
+        case OptimizationFeature::DiagnosticsWorkload:
+            // FLEET APEX's own analysis work: always switchable.
+            return true;
+        case OptimizationFeature::GpuTimer:
+            // Only when a real timer backend is installed and supported.
+            return m_gpuTimer != nullptr && m_gpuTimer->available();
+        case OptimizationFeature::CpuParticleBudget:
+            // No verified particle-creation binding exists on all four targets.
+            return false;
+        case OptimizationFeature::GpuBatchFilter:
+            // No verified CCSpriteBatchNode rendering path exists.
+            return false;
+        case OptimizationFeature::GpuParticleRenderAssist:
+            // No verified particle draw path exists.
+            return false;
+        case OptimizationFeature::GpuCompute:
+            // No verified compute-shader path exists.
+            return false;
+        case OptimizationFeature::Count:
+            break;
+    }
+    return false;
+}
+
+bool FleetCore::apply(OptimizationFeature feature) {
+    if (!available(feature)) return false;
+
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            if (m_spriteFastPathActive) return false;
+            m_spriteFastPathActive = true;
+            return true;
+        case OptimizationFeature::DiagnosticsWorkload:
+            if (m_diagnosticsWorkloadActive) return false;
+            m_diagnosticsWorkloadActive = true;
+            return true;
+        case OptimizationFeature::GpuTimer:
+            if (m_gpuTimer == nullptr || !m_gpuTimer->available()) return false;
+            if (m_gpuTimer->recording()) return false;
+            m_gpuTimer->setRecording(true);
+            return true;
+        case OptimizationFeature::CpuParticleBudget:
+        case OptimizationFeature::GpuBatchFilter:
+        case OptimizationFeature::GpuParticleRenderAssist:
+        case OptimizationFeature::GpuCompute:
+        case OptimizationFeature::Count:
+            return false;
+    }
+    return false;
+}
+
+bool FleetCore::rollback(OptimizationFeature feature) {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            if (!m_spriteFastPathActive) return false;
+            m_spriteFastPathActive = false;
+            return true;
+        case OptimizationFeature::DiagnosticsWorkload:
+            if (!m_diagnosticsWorkloadActive) return false;
+            m_diagnosticsWorkloadActive = false;
+            return true;
+        case OptimizationFeature::GpuTimer:
+            if (m_gpuTimer == nullptr || !m_gpuTimer->recording()) return false;
+            m_gpuTimer->setRecording(false);
+            return true;
+        case OptimizationFeature::CpuParticleBudget:
+        case OptimizationFeature::GpuBatchFilter:
+        case OptimizationFeature::GpuParticleRenderAssist:
+        case OptimizationFeature::GpuCompute:
+        case OptimizationFeature::Count:
+            return false;
+    }
+    return false;
+}
+
+bool FleetCore::active(OptimizationFeature feature) const {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            return m_spriteFastPathActive;
+        case OptimizationFeature::DiagnosticsWorkload:
+            return m_diagnosticsWorkloadActive;
+        case OptimizationFeature::GpuTimer:
+            return m_gpuTimer != nullptr && m_gpuTimer->available() &&
+                   m_gpuTimer->recording();
+        case OptimizationFeature::CpuParticleBudget:
+        case OptimizationFeature::GpuBatchFilter:
+        case OptimizationFeature::GpuParticleRenderAssist:
+        case OptimizationFeature::GpuCompute:
+        case OptimizationFeature::Count:
+            return false;
+    }
+    return false;
 }
 
 void FleetCore::updatePlatform() {
@@ -177,6 +280,29 @@ void FleetCore::applyOptimizationPolicy() {
     budget.enabled = m_config.enableParticleBudget;
     budget.maxParticles = m_config.particleBudget;
     m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
+
+    // A manual setting is a real switch, not a wish: reconcile the confirmed
+    // runtime state with it. Nothing is recorded unless the executor confirms
+    // the change, so a capability that is unavailable stays off.
+    struct Wanted {
+        OptimizationFeature feature;
+        bool want;
+    };
+    const Wanted wanted[] = {
+        {OptimizationFeature::CpuSpriteFastPath, m_config.enableSpriteFastPath},
+        {OptimizationFeature::DiagnosticsWorkload, m_config.enableDiagnosticsWorkload},
+        {OptimizationFeature::GpuTimer, m_config.enableGpuTimer},
+    };
+
+    OptimizationLayer& layer = m_adaptiveEngine->optimization();
+    for (const Wanted& entry : wanted) {
+        const bool isApplied = layer.isApplied(entry.feature);
+        if (entry.want && !isApplied) {
+            layer.apply(entry.feature, "enabled by the player's setting");
+        } else if (!entry.want && isApplied) {
+            layer.rollback(entry.feature);
+        }
+    }
 }
 
 OptimizationLayer& FleetCore::optimization() {
@@ -261,6 +387,10 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
 
     // No analysis result may survive into the new session.
     m_adaptiveEngine->beginSession(m_sessionGeneration);
+    // The session start rolled the runtime back to a clean state (an
+    // optimisation must never leak into the next level). The player's manual
+    // switches are re-established here, and only if the executor confirms them.
+    applyOptimizationPolicy();
 }
 
 void FleetCore::onObjectAdded(int32_t objectId, int32_t x, int32_t y, int32_t type) {
