@@ -900,6 +900,17 @@ void test_preferencePersistence() {
     MemoryStore fresh;
     CHECK(!loadPreferences(fresh, false).particleBudgetEnabled);
 
+    // Explicit consent can be granted and cleared, and the cleared state is
+    // what persists afterwards.
+    MemoryStore consentStore;
+    Preferences consented;
+    consented.particleBudgetEnabled = true;
+    savePreferences(consentStore, consented);
+    CHECK(loadPreferences(consentStore, false).particleBudgetEnabled);
+    consented.particleBudgetEnabled = false;
+    savePreferences(consentStore, consented);
+    CHECK(!loadPreferences(consentStore, false).particleBudgetEnabled);
+
     // Changing unrelated presentation preferences never enables consent.
     Preferences unrelated;
     unrelated.hudVisible = true;
