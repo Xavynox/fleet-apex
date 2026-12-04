@@ -3,17 +3,26 @@
 namespace fleetapex {
 
 bool particleBudgetActive(const ParticleBudgetConfig& config) {
-    return config.enabled && config.maxParticles > 0;
+    if (!config.enabled) return false;
+    // The same validity rule as applyParticleBudget(): an out-of-range cap
+    // (including zero) does nothing, so the budget is not active. Reporting
+    // it as active would claim a change that applyParticleBudget() refuses.
+    return config.maxParticles >= kMinParticleBudgetCap &&
+           config.maxParticles <= kMaxParticleBudgetCap;
 }
 
 size_t applyParticleBudget(size_t requested, const ParticleBudgetConfig& config) {
     if (!config.enabled) return requested;
-    // A zero or out-of-range cap is a misconfiguration, not "remove every
-    // particle". Fail open so a corrupt saved value cannot silently delete an
-    // effect.
-    const size_t cap = sanitiseParticleBudgetCap(config.maxParticles);
-    if (config.maxParticles == 0) return requested;
-    return requested < cap ? requested : cap;
+    // An out-of-range cap, including zero, is a misconfiguration, not
+    // "remove every particle". The documented contract fails open: the
+    // request is returned unchanged. Clamping it to an unrelated default
+    // would silently change the visible density, which is exactly what the
+    // validation pass is meant to prevent.
+    if (config.maxParticles < kMinParticleBudgetCap ||
+        config.maxParticles > kMaxParticleBudgetCap) {
+        return requested;
+    }
+    return requested < config.maxParticles ? requested : config.maxParticles;
 }
 
 bool particleBudgetReducesDensity(size_t requested, const ParticleBudgetConfig& config) {

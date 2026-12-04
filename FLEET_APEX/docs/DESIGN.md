@@ -1,6 +1,6 @@
-# FLEET APEX Architecture (v0.7.1)
+# FLEET APEX Architecture (v0.7.2)
 
-This document describes the **C++ / Geode** mod as it exists at v0.7.1. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.7.2. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
@@ -242,6 +242,23 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   dashboard sections;
 - presentation of every measurement state and every optimisation state;
 - HUD suppression, draggable entry and dashboard scroll restoration.
+
+## Stability fixes in v0.7.2
+
+- **Retained-window provenance.** Evicting the oldest sample shifts the
+  published spike index; evicting the recorded spike clears it; re-thresholding
+  recomputes it. A window resize republishes the exact mean, variance, spike
+  count and ordered-statistics freshness of the retained samples.
+- **Session boundaries.** A level load ends an in-progress benchmark run, so a
+  run always describes one level. Shutdown and destruction stop the GPU timer
+  and free its ring slots, so the next session can re-confirm the applied state.
+- **Configuration contract.** An out-of-range nonzero particle cap fails open
+  (`applyParticleBudget` returns the request unchanged), matching the
+  documented rule; it is not silently clamped to the default.
+- **Presentation truth.** The HUD footer names the running version, the ENGINE
+  STATUS optimisation-layer row reports the live actuation layer, a measured
+  GPU sample is shown as measured, and the HUD rebuilds its row set when the
+  line set changes.
 
 ## Implemented in v0.6–v0.7.1
 

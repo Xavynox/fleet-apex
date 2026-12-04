@@ -778,6 +778,81 @@ void test_disabledProfiling() {
     CHECK(p.getSampleCount() == 1);
 }
 
+// ---------------------------------------------------------------------------
+// 22. Retained-window provenance: the spike index follows eviction
+// ---------------------------------------------------------------------------
+void test_spikeIndexFollowsWindow() {
+    g_currentTest = "spike index follows the window";
+
+    // Capacity 4, then one sample past capacity: the window becomes
+    // [10, 50, 10, 10]. The spike is at index 1.
+    fleetapex::Profiler p;
+    p.setHistorySize(4);
+    p.setSpikeThreshold(20.0);
+    for (double v : {10.0, 10.0, 50.0, 10.0, 10.0}) p.recordFrameInterval(v);
+
+    const auto& snap = p.getSnapshot();
+    CHECK(snap.frameHistory.size() == 4);
+    CHECK(snap.current.spikeCount == 1);
+    // An unshifted index (2) would point at an ordinary 10 ms frame.
+    CHECK(snap.recentSpikeIndex == 1);
+    CHECK_NEAR(snap.frameHistory[static_cast<size_t>(snap.recentSpikeIndex)], 50.0, kTol);
+
+    // A window with no spike has no recorded index at all.
+    fleetapex::Profiler q;
+    q.setHistorySize(3);
+    q.setSpikeThreshold(20.0);
+    q.recordFrameInterval(50.0);
+    for (int i = 0; i < 3; ++i) q.recordFrameInterval(10.0);
+    CHECK(q.getSnapshot().current.spikeCount == 0);
+    CHECK(q.getSnapshot().recentSpikeIndex == -1);
+
+    // Re-thresholding reclassifies the recorded index: no spike stays a spike
+    // only because the threshold used to classify it.
+    fleetapex::Profiler r;
+    r.setHistorySize(8);
+    r.setSpikeThreshold(20.0);
+    for (int i = 0; i < 8; ++i) r.recordFrameInterval(10.0);
+    r.recordFrameInterval(50.0);
+    CHECK(r.getSnapshot().recentSpikeIndex ==
+          static_cast<int>(r.getSampleCount()) - 1);
+    r.setSpikeThreshold(100.0);
+    CHECK(r.getSnapshot().recentSpikeIndex == -1);
+    CHECK(r.getSnapshot().current.spikeCount == 0);
+}
+
+// ---------------------------------------------------------------------------
+// 23. Resizing the window republishes statistics for the retained samples
+// ---------------------------------------------------------------------------
+void test_historyResizeRepublishesStatistics() {
+    g_currentTest = "history resize republishes statistics";
+
+    fleetapex::Profiler p;
+    p.setHistorySize(200);
+    for (int i = 1; i <= 10; ++i) p.recordFrameInterval(static_cast<double>(i));
+
+    p.setHistorySize(3);
+    CHECK(p.getSampleCount() == 3);
+    // Retained window is [8, 9, 10]: mean 9, population variance 2/3.
+    CHECK_NEAR(p.getSnapshot().current.averageFrameTimeMs, 9.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.frameTimeVariance, 2.0 / 3.0, kTol);
+    CHECK_NEAR(p.getSnapshot().current.worstFrameTimeMs, 10.0, kTol);
+    CHECK(p.getSnapshot().current.orderedStatisticsFresh);
+    CHECK(p.getSnapshot().current.orderedStatisticsSamples == 3);
+    CHECK(p.getSnapshot().current.samplesSinceOrderedRecompute == 0);
+
+    // The spike count describes the trimmed window, not the 5 spikes that
+    // were dropped with it.
+    fleetapex::Profiler q;
+    q.setHistorySize(10);
+    q.setSpikeThreshold(20.0);
+    for (int i = 0; i < 10; ++i) q.recordFrameInterval(i < 5 ? 50.0 : 10.0);
+    CHECK(q.getSnapshot().current.spikeCount == 5);
+    q.setHistorySize(3);
+    CHECK(q.getSnapshot().current.spikeCount == 0);
+    CHECK(q.getSnapshot().recentSpikeIndex == -1);
+}
+
 } // namespace
 
 int main() {
@@ -800,6 +875,8 @@ int main() {
     test_threeSampleMedianRegression();
     test_orderedStatisticsParity();
     test_hitchVisibleDuringWarmUp();
+    test_spikeIndexFollowsWindow();
+    test_historyResizeRepublishesStatistics();
     test_capacityTransitionAndCadence();
     test_resetClearsOrderedStatistics();
     test_duplicateRecorderPrevention();

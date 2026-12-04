@@ -100,6 +100,17 @@ void Profiler::evictOldest() {
     // sorting. Chosen over a ring buffer to keep the sample store in
     // observation order for a single-pass snapshot synchronisation.
     m_frameHistory.erase(m_frameHistory.begin());
+
+    // recentSpikeIndex is an index into the retained window, so it shifts
+    // with it: dropping the oldest sample moves every later index down by
+    // one. If the dropped sample *was* the recorded spike, that spike has
+    // left the window, and publishing the old index would point a consumer
+    // at a frame that is not a spike at all.
+    if (m_snapshot.recentSpikeIndex > 0) {
+        --m_snapshot.recentSpikeIndex;
+    } else if (m_snapshot.recentSpikeIndex == 0) {
+        m_snapshot.recentSpikeIndex = -1;
+    }
 }
 
 void Profiler::commitInterval(double frameTimeMs) {
@@ -415,17 +426,49 @@ void Profiler::setHistorySize(size_t size) {
     } else {
         recomputeOrderedStatistics();
         m_samplesSinceRecompute = 0;
+
+        // Trimming changed the retained window, so the exact statistics that
+        // describe it are republished here. Without this, the published mean,
+        // variance and spike count would still describe the larger window
+        // that was dropped.
+        const double n = static_cast<double>(m_frameHistory.size());
+        const double mean = m_sampleSum / n;
+        double variance = (m_sampleSumSq / n) - (mean * mean);
+        if (variance < 0.0) variance = 0.0;
+        m_snapshot.current.averageFrameTimeMs = mean;
+        m_snapshot.current.frameTimeVariance = variance;
+
+        int spikes = 0;
+        for (double v : m_frameHistory) {
+            if (v > m_spikeThresholdMs) ++spikes;
+        }
+        m_windowSpikeCount = spikes;
+        m_snapshot.current.spikeCount = spikes;
+
+        // The ordered statistics now describe exactly the retained window.
+        m_snapshot.current.orderedStatisticsFresh = true;
+        m_snapshot.current.orderedStatisticsSamples = m_frameHistory.size();
+        m_snapshot.current.samplesSinceOrderedRecompute = 0;
     }
 }
 
 void Profiler::setSpikeThreshold(double ms) {
     m_spikeThresholdMs = ms;
-    // Reclassify the retained window against the new threshold.
+    // Reclassify the retained window against the new threshold, and recompute
+    // the recorded spike index as part of the same pass. Re-thresholding can
+    // make the recorded spike no longer count as a spike, or uncover an
+    // earlier one; keeping the old index would report a frame that the new
+    // threshold does not classify as a spike.
     m_windowSpikeCount = 0;
-    for (double v : m_frameHistory) {
-        if (v > m_spikeThresholdMs) ++m_windowSpikeCount;
+    int mostRecentSpike = -1;
+    for (size_t i = 0; i < m_frameHistory.size(); ++i) {
+        if (m_frameHistory[i] > m_spikeThresholdMs) {
+            ++m_windowSpikeCount;
+            mostRecentSpike = static_cast<int>(i);
+        }
     }
     m_snapshot.current.spikeCount = m_windowSpikeCount;
+    m_snapshot.recentSpikeIndex = mostRecentSpike;
 }
 
 void Profiler::reset() {

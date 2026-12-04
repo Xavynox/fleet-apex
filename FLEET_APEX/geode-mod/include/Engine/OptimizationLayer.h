@@ -169,7 +169,10 @@ public:
     /// True only when this capability can really be switched on right now
     /// (platform support, hook installed, measurement backend present).
     virtual bool available(OptimizationFeature feature) const = 0;
-    /// Perform the runtime change. False means nothing may be recorded.
+    /// Perform the runtime change, or confirm a capability that the runtime
+    /// already has active (the GPU timer records by default when a backend is
+    /// installed). False means nothing may be recorded; a true result is only
+    /// ever accepted after active() confirms the state.
     virtual bool apply(OptimizationFeature feature) = 0;
     /// Restore the previous runtime behaviour. False means it is still on.
     virtual bool rollback(OptimizationFeature feature) = 0;

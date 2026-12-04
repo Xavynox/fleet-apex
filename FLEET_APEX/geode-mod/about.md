@@ -3,11 +3,27 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
-FLEET APEX is a performance mod for Geometry Dash. v0.7.1 makes the v0.7.0 particle allocation budget genuinely usable and consent-controlled: the performance dashboard now has a particle-budget toggle, a validated cap selector, requested/effective diagnostics and an explicit platform availability message. The feature is OFF on a fresh install, requires an explicit player action that discloses the visual-density trade-off, persists across dashboard close, level exit and restart, and is never enabled by a profile, by AUTO optimisation or by thermal pressure.
+FLEET APEX is a performance mod for Geometry Dash. v0.7.2 is a bug-elimination release over v0.7.1: it fixes the retained-window spike index, a benchmark run that could span two levels, GPU-timer state left recording across shutdown, a misconfigured particle cap that was silently clamped instead of failing open, statistics that described dropped samples after a window resize, a HUD whose row set could not change after the engine became ready, and stale version claims in the HUD, the engine-status section and the planned section title. Nothing in the measurement, consent or capability rules is relaxed.
+
+v0.7.1 makes the v0.7.0 particle allocation budget genuinely usable and consent-controlled: the performance dashboard now has a particle-budget toggle, a validated cap selector, requested/effective diagnostics and an explicit platform availability message. The feature is OFF on a fresh install, requires an explicit player action that discloses the visual-density trade-off, persists across dashboard close, level exit and restart, and is never enabled by a profile, by AUTO optimisation or by thermal pressure.
 
 v0.6.1 made iOS a first-class target: the mod builds as an iOS arm64 `.geode` package, `NSProcessInfo` provides the thermal condition, and benchmark metadata reports the platform as `iOS` rather than `macOS`.
 
 Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
+
+## What v0.7.2 fixes
+
+### Measurement accuracy
+- **Spike attribution.** The recorded spike index now follows the retained window: evicting the oldest sample shifts it, evicting the recorded spike clears it, and changing the spike threshold recomputes it. A spike correlation can no longer point at an ordinary frame.
+- **Window resize.** Resizing the retained window republishes the exact mean, variance, spike count and ordered-statistics freshness for the samples that are actually retained, instead of leaving the pre-resize values on screen.
+
+### Lifecycle
+- **Benchmark runs are per level.** A level load, including a restart that does not go through `onLevelExit()`, ends the recording run, so two levels' frames cannot be merged into one reported run.
+- **GPU timer teardown.** Shutdown stops the asynchronous timer and frees its ring slots. Before, the timer stayed recording, so the next session could neither re-confirm the applied state nor issue new queries. The destructor deliberately touches no externally owned object, because Geode has no unload event and static destruction order cannot guarantee that the ring outlives the core.
+
+### Honesty
+- **Particle cap contract.** An out-of-range nonzero cap is a misconfiguration and now fails open exactly as documented, instead of being silently clamped to an unrelated default.
+- **Interface claims.** The HUD footer, the ENGINE STATUS optimisation-layer row and the planned-section title no longer report an older release or claim that the implemented actuation layer does not exist. A measured GPU sample is shown as measured instead of unavailable.
 
 ## What v0.7.1 adds: runtime controls and truthful status
 

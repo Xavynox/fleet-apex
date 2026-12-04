@@ -255,6 +255,10 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         // a duplicated object event from inflating totalObjectCount.
         ObjectInfo& obj = m_objects[existing->second];
         removeFromBuckets(obj);
+
+        const ObjectType previousType = obj.type;
+        const EffectCategory previousEffect = obj.effectCat;
+
         obj.x = x;
         obj.y = y;
         obj.rotation = rotation;
@@ -265,6 +269,21 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         obj.effectCat = analyzeEffects(obj);
         obj.estimatedCost = estimateObjectCost(obj);
         obj.isStatic = isObjectStatic(obj);
+
+        // The published histograms describe the objects that are stored, so a
+        // changed classification moves its entry. Leaving the previous type
+        // and effect counted would make objectDistribution /
+        // effectDistribution disagree with the stored objects, and would skew
+        // the structural hint that endLevelScan() derives from them.
+        if (obj.type != previousType) {
+            decrementHistogram(m_profile.objectDistribution, previousType);
+            ++m_profile.objectDistribution[obj.type];
+        }
+        if (obj.effectCat != previousEffect) {
+            decrementHistogram(m_profile.effectDistribution, previousEffect);
+            ++m_profile.effectDistribution[obj.effectCat];
+        }
+
         addToBuckets(obj);
         return false;
     }

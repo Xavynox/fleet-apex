@@ -66,7 +66,10 @@ using fleetapex::AdaptiveEngine;
 using fleetapex::BottleneckClassifier;
 using fleetapex::FleetCore;
 using fleetapex::FrameClock;
+using fleetapex::GpuQueryBackend;
+using fleetapex::GpuTimerRing;
 using fleetapex::LevelAnalyzer;
+using fleetapex::OptimizationFeature;
 using fleetapex::Profiler;
 
 using State = BottleneckClassifier::BottleneckState;
@@ -494,6 +497,72 @@ void test_shutdown() {
     CHECK(!h.core.getAdaptiveEngine().hasAnalysis());
 }
 
+/// A deterministic GPU query backend. It never blocks: the ring logic, not the
+/// graphics API, is what these tests exercise.
+class FakeGpuBackend final : public GpuQueryBackend {
+public:
+    bool supportsTimerQueries() const override { return true; }
+    bool beginQuery() override { return true; }
+    bool endQuery() override { return true; }
+    Poll poll(double& outMs) override {
+        outMs = 3.0;
+        return Poll::Pending;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// A benchmark run describes exactly one level
+// ---------------------------------------------------------------------------
+void test_benchmarkStopsAtLevelTransition() {
+    g_currentTest = "benchmark stops at a level transition";
+    Harness h;
+    CHECK(h.start());
+
+    CHECK(h.core.beginBenchmark("first level run"));
+    CHECK(h.core.benchmarkRecording());
+    h.frames(0, 16.0);
+
+    // A level load that does not pass through onLevelExit() must still end the
+    // retained run. Otherwise the next level's frames are appended to it and
+    // the reported run describes two different levels.
+    h.core.onLevelLoadStarted("Second", 131);
+    CHECK(!h.core.benchmarkRecording());
+    CHECK(h.core.benchmark().sampleCount() == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Shutdown releases the GPU timer instead of leaving it recording
+// ---------------------------------------------------------------------------
+void test_shutdownReleasesGpuTimer() {
+    g_currentTest = "shutdown releases the GPU timer";
+    Harness h;
+    CHECK(h.start());
+
+    FakeGpuBackend backend;
+    GpuTimerRing ring;
+    ring.setBackend(&backend);
+    CHECK(ring.available());
+
+    h.core.setGpuTimerRing(&ring);
+    h.core.applyOptimizationPolicy();
+    CHECK(ring.recording());
+    CHECK(h.core.optimization().isApplied(OptimizationFeature::GpuTimer));
+
+    // Teardown must release the runtime switch. Leaving `recording` set makes
+    // the next session's apply() refuse to re-enable the capability, so it is
+    // reported as not applied while queries keep flowing, and unpolled ready
+    // slots quietly consume the ring.
+    h.core.shutdown();
+    CHECK(!ring.recording());
+    CHECK(!h.core.optimization().isApplied(OptimizationFeature::GpuTimer));
+    CHECK(ring.samples() == 0);
+
+    // Re-initialising re-establishes the confirmed switch.
+    CHECK(h.core.initialize());
+    CHECK(ring.recording());
+    CHECK(h.core.optimization().isApplied(OptimizationFeature::GpuTimer));
+}
+
 } // namespace
 
 int main() {
@@ -511,6 +580,8 @@ int main() {
     test_scenario10_longSessionBounded();
     test_pausePolicy();
     test_shutdown();
+    test_benchmarkStopsAtLevelTransition();
+    test_shutdownReleasesGpuTimer();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

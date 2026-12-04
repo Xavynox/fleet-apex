@@ -692,7 +692,16 @@ void test_optimisationFeaturesUnavailable() {
     const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
     REQUIRE(batch != nullptr);
     CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
-    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.1");
+    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.2");
+
+    // The ENGINE STATUS row reports the live actuation layer, not a stale
+    // "NOT IMPLEMENTED" claim: the layer exists and applies the safe defaults.
+    const auto* engineSection = findSection(dashboard, "ENGINE STATUS");
+    REQUIRE(engineSection != nullptr);
+    const auto* layer = findMetric(*engineSection, "OPTIMISATION LAYER");
+    REQUIRE(layer != nullptr);
+    CHECK(layer->state == ValueState::Measured);
+    CHECK_EQ_STR(layer->value, "IMPLEMENTED");
 
     // The stale "particle creation cap NOT WIRED" claim is gone: the budget
     // has its own truthful rows in OPTIMISATION instead.
@@ -1116,6 +1125,37 @@ void test_insufficientSampleBasis() {
     CHECK(classification->state != ValueState::Measured);
 }
 
+// ---------------------------------------------------------------------------
+// Test 5b - a validated GPU sample is presented, not claimed unavailable
+// ---------------------------------------------------------------------------
+void test_measuredGpuTiming() {
+    g_currentTest = "measured GPU timing";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Gpu", 16);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+    h.frames(15, 16.67);
+
+    // A validated asynchronous sample, as the production GPU timer would
+    // commit it. Reporting UNAVAILABLE here would deny a measurement that
+    // actually exists.
+    h.core.getProfiler().recordGpuTime(4.5);
+
+    auto view = h.view();
+    const auto hud = buildHud(view);
+    const auto* gpu = findHudLine(hud, "GPU");
+    REQUIRE(gpu != nullptr);
+    CHECK(gpu->state == ValueState::Measured);
+    CHECK_EQ_STR(gpu->value, "4.5 ms");
+
+    const auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* dashGpu = findDashboardMetric(dashboard, "GPU TIME");
+    REQUIRE(dashGpu != nullptr);
+    CHECK(dashGpu->state == ValueState::Measured);
+    CHECK_EQ_STR(dashGpu->value, "4.50 ms");
+}
+
 } // namespace
 
 int main() {
@@ -1126,6 +1166,7 @@ int main() {
     test_staleOrderedStatistics();
     test_missingCpuTiming();
     test_missingGpuTiming();
+    test_measuredGpuTiming();
     test_levelStructure();
     test_classificationStates();
     test_unknownIsNotHealthy();

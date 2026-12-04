@@ -361,8 +361,26 @@ void pushEngineSection(std::vector<Section>& sections, const EngineView& view) {
                                           "no analysis has run for this session",
                                           ValueState::Inactive));
 
-    e.metrics.push_back(unavailable("OPTIMISATION LAYER", "NOT IMPLEMENTED",
-                                    "measurement and optimisation are different capabilities"));
+    // The actuation layer is implemented in v0.7: the row reports what the
+    // engine's layer is actually doing instead of claiming that no optimiser
+    // exists. When the layer is not exposed it is said to be unavailable,
+    // which is a different fact from "not implemented".
+    if (view.optimization.available) {
+        if (view.optimization.appliedNow == 0) {
+            e.metrics.push_back(unavailable(
+                "OPTIMISATION LAYER", "IMPLEMENTED, NONE APPLIED",
+                "the actuation layer is live and currently applies nothing",
+                ValueState::Inactive));
+        } else {
+            e.metrics.push_back(measured(
+                "OPTIMISATION LAYER", "IMPLEMENTED",
+                formatCount(view.optimization.appliedNow) + " currently applied"));
+        }
+    } else {
+        e.metrics.push_back(unavailable("OPTIMISATION LAYER", "UNAVAILABLE",
+                                        "the engine did not expose its actuation layer",
+                                        ValueState::Unavailable));
+    }
     e.metrics.push_back(measured("AUTO OPTIMISATION FLAG",
                                  view.autoOptimizationEnabled ? "SET" : "CLEAR",
                                  "an actuation flag only; no optimiser exists to honour it",
@@ -579,8 +597,18 @@ HudModel buildHud(const EngineView& view) {
                                           ValueState::Unavailable));
     }
 
-    // 5. GPU evidence
-    model.lines.push_back(unavailable("GPU", "UNAVAILABLE"));
+    // 5. GPU evidence: a measured sample when a validated timer produced one;
+    //    otherwise say whether the timer exists at all, instead of reporting
+    //    a measured value as unavailable.
+    if (view.snapshot && view.snapshot->current.gpuTimeValid) {
+        model.lines.push_back(measured("GPU", formatMs(view.snapshot->current.gpuTimeMs, 1) + " ms"));
+    } else if (view.optimization.gpuTimerAvailable) {
+        model.lines.push_back(unavailable("GPU", "WAITING",
+                                          "the timer exists; no query has completed yet",
+                                          ValueState::Collecting));
+    } else {
+        model.lines.push_back(unavailable("GPU", "UNAVAILABLE"));
+    }
 
     // 6. Ordered-statistics freshness, so a stale figure is never implied fresh.
     if (!view.snapshot || !hasSamples(*view.snapshot)) {
@@ -1148,8 +1176,8 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
 
     model.sections.push_back(std::move(optimisation));
 
-    // --- NOT IMPLEMENTED IN v0.7.1 -----------------------------------------
-    model.planned.title = "NOT IMPLEMENTED IN v0.7.1";
+    // --- NOT IMPLEMENTED IN v0.7.2 -----------------------------------------
+    model.planned.title = "NOT IMPLEMENTED IN v0.7.2";
     model.planned.metrics.push_back(unavailable(
         "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
         "no verified compute-shader path exists on the supported platforms",

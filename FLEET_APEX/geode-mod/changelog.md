@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.7.2 — stability and bug elimination
+
+### Fixed
+- **Spike attribution after eviction.** `Profiler::evictOldest()` now shifts `recentSpikeIndex` with the retained window and clears it when the recorded spike itself is evicted. Before, a long session could report an ordinary 10 ms frame as the most recent spike, because the index still pointed at the sample's old position (the retained history had moved under it). Regression test: `test_spikeIndexFollowsWindow`.
+- **Spike attribution after re-thresholding.** `setSpikeThreshold()` recomputes the recorded spike index along with the window's spike count, so a threshold change cannot leave the index on a frame the new threshold does not classify as a spike.
+- **Window resize statistics.** `setHistorySize()` now republishes the exact mean, variance, spike count and ordered-statistics freshness of the retained samples. Before, the published mean, variance and spike count still described the larger window that had just been dropped. Regression test: `test_historyResizeRepublishesStatistics`.
+- **Benchmark runs spanning two levels.** `FleetCore::onLevelLoadStarted()` stops a recording benchmark, so a level load that does not pass through `onLevelExit()` can no longer append another level's frames to the retained run. Regression test: `test_benchmarkStopsAtLevelTransition`.
+- **GPU timer left recording across teardown.** `shutdown()` now stops the timer and frees its ring slots. Before, the next session started with `recording` still set: `apply()` refused to re-enable the capability (so it could never be reported as applied while queries kept flowing) and unpolled ready slots quietly consumed the ring. `~FleetCore()` deliberately touches no externally owned object, because static destruction order cannot guarantee that the ring outlives the core; Geode 5.11.1 has no unload event, so statics live until process exit. Regression test: `test_shutdownReleasesGpuTimer`.
+- **Duplicate object notifications left the histograms stale.** `LevelAnalyzer::addObject()` now moves an object's `objectDistribution` / `effectDistribution` entry when a repeated notification changes its type or effect category. Before, the old classification stayed counted, so the distributions disagreed with the stored objects and `endLevelScan()` could miss a complex-trigger or particle fact. Regression test: `test_duplicateReclassification`.
+- **GPU timer reported as not applied while it recorded.** `FleetCore::apply(GpuTimer)` now confirms an already-recording timer instead of refusing it, and the layer still requires `active()` before recording. Before, the timer recorded by default with a backend installed but the actuation layer reported it as "not applied", so the interface contradicted the runtime.
+- **Invalid particle cap applied instead of failing open.** `applyParticleBudget()` returned a sanitised default for an out-of-range nonzero cap, contradicting the documented rule that an invalid configuration fails open. It now returns the request unchanged, and `particleBudgetActive()` reports the same validity rule. Regression test: extended `test_particleBudget`.
+- **Stale interface claims.** The HUD footer names the running version instead of hard-coded `V0.4`; the ENGINE STATUS row reports the live actuation layer instead of `NOT IMPLEMENTED`; a measured GPU sample is presented as measured; the planned-section title names v0.7.2. Regression tests: `test_measuredGpuTiming`, extended `test_optimisationFeaturesUnavailable`.
+- **HUD rows frozen at build time.** The HUD now rebuilds its node set when the model's labels change, instead of writing a different row set into the old nodes. This can happen when the engine was not ready at attach time and later gains analysis rows.
+
+### Changed
+- Version metadata is `0.7.2` / `v0.7.2` everywhere, including the CI artifact names `fleet-apex-v0.7.2-*`.
+
+### Unchanged
+- **Runtime rules.** Simulation, emission, particle motion, collision and gameplay logic remain untouched; no optimisation is enabled by any of these fixes, and no per-frame allocation is added.
+- **Platform.** Geometry Dash 2.2081 and Geode 5.11.1 are unchanged; the five-platform matrix, `-Werror` gate and full host suites are preserved. No new platform or GPU path is claimed.
+- **GPU timing.** Still unavailable without a verified backend; the ring's availability is unchanged and no measurement is invented.
+
+### Unverified
+- No device test was performed for v0.7.2. Hook delivery, touch arithmetic on hardware and in-game visual density remain unverified; macOS/iOS compilation is not runtime proof.
+
 ## v0.7.1 — runtime controls, capability accuracy and stability
 
 ### Added

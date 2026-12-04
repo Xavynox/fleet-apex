@@ -367,10 +367,14 @@ public:
 
     void setProfilingEnabled(bool enabled) { m_profilingEnabled = enabled; }
     /// Set retained-window capacity. Values below 1 are clamped to 1.
-    /// Existing samples are trimmed oldest-first; stored window shrinks.
+    /// Existing samples are trimmed oldest-first; stored window shrinks. The
+    /// published mean, variance, spike count, spike index and ordered-statistics
+    /// freshness are recomputed for the window that remains.
     void setHistorySize(size_t size);
     size_t getHistorySize() const { return m_historySize; }
     /// Changing the threshold reclassifies the retained window (O(n), rare).
+    /// The published spike count AND the recorded spike index are recomputed,
+    /// so neither describes the previous threshold's classification.
     void setSpikeThreshold(double ms);
     double getSpikeThreshold() const { return m_spikeThresholdMs; }
 

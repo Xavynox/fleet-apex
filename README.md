@@ -7,10 +7,13 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
-Current release: **v0.7.1** on `feature/v0.7.1-runtime-controls`. It makes the
-v0.7.0 particle allocation budget reachable through the performance dashboard,
-with explicit consent, a validated cap, persisted choice and truthful
-platform status.
+Current release: **v0.7.2** on `feature/v0.7.2-stability`. It is a
+bug-elimination release. It fixes retained-window spike attribution after
+eviction and re-thresholding, benchmark runs that could span two levels, the GPU
+timer being left recording across shutdown and mod unload, an invalid particle
+cap being silently clamped instead of failing open as documented, statistics
+that still described dropped samples after a window resize, a HUD that could not
+rebuild its row set, and stale version claims in the interface.
 
 ## Platforms
 
@@ -81,5 +84,6 @@ rendering or touch behaviour is claimed by CI.
 - Only the diagnostics workload can be reduced under measured thermal pressure;
   nothing that changes the visible frame is automated by default.
 - The macOS/iOS particle hook compiles, but no device test has verified hook
-  delivery or visual density on hardware. See
-  `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md`.
+  delivery or visual density on hardware. The v0.7.1 procedure in
+  `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md` still applies; no device run
+  was performed for v0.7.2.

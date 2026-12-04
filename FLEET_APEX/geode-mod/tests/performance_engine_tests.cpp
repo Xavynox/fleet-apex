@@ -236,6 +236,19 @@ void test_particleBudget() {
         CHECK(next == kParticleBudgetOptions[(i + 1) % kParticleBudgetOptionCount]);
     }
     CHECK(nextParticleBudgetCap(0) == kDefaultParticleBudget);
+
+    // An out-of-range NONZERO cap is a misconfiguration too. The documented
+    // contract fails open: the request is returned unchanged. Clamping it to an
+    // unrelated default would silently change the visible density.
+    config.maxParticles = 1;
+    CHECK(!particleBudgetActive(config));
+    CHECK(applyParticleBudget(5000, config) == 5000);
+    CHECK(!particleBudgetReducesDensity(5000, config));
+
+    config.maxParticles = kMaxParticleBudgetCap + 1;
+    CHECK(!particleBudgetActive(config));
+    CHECK(applyParticleBudget(5000, config) == 5000);
+    CHECK(applyParticleBudget(200, config) == 200);
 }
 
 // ---------------------------------------------------------------------------

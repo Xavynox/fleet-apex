@@ -16,6 +16,10 @@ FleetCore::FleetCore()
     , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer)) {
 }
 
+// The destructor deliberately touches no externally owned object: the timer
+// ring and the memory/thermal sources must outlive this core (see their
+// contracts). Static destruction order cannot guarantee that at process exit,
+// so shutdown() is the ONE place that releases the runtime switches.
 FleetCore::~FleetCore() = default;
 
 bool FleetCore::initialize() {
@@ -77,6 +81,15 @@ void FleetCore::shutdown() {
         budget.maxParticles = m_config.particleBudget;
         m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
         m_adaptiveEngine->optimization().reset();
+    }
+    // Release the asynchronous GPU timer's recording state and free every
+    // ring slot. Otherwise the next session starts with `recording` still
+    // set: apply() refuses to re-enable it (so the GpuTimer capability would
+    // report "not applied" while queries keep flowing), and unpolled ready
+    // slots would quietly consume the ring until no free slot remains.
+    if (m_gpuTimer != nullptr) {
+        m_gpuTimer->setRecording(false);
+        m_gpuTimer->reset();
     }
     m_spriteFastPathActive = false;
     m_diagnosticsWorkloadActive = false;
@@ -164,8 +177,14 @@ bool FleetCore::apply(OptimizationFeature feature) {
             m_diagnosticsWorkloadActive = true;
             return true;
         case OptimizationFeature::GpuTimer:
+            // The timer is a measurement capability that records by default
+            // once a backend is installed. If it is already recording, the
+            // executor confirms that state instead of refusing it: refusing
+            // left the actuation layer reporting "not applied" while timer
+            // queries were in fact flowing, so the interface contradicted
+            // the runtime. active() below still has to confirm it.
             if (m_gpuTimer == nullptr || !m_gpuTimer->available()) return false;
-            if (m_gpuTimer->recording()) return false;
+            if (m_gpuTimer->recording()) return true;
             m_gpuTimer->setRecording(true);
             return true;
         case OptimizationFeature::CpuParticleBudget:
@@ -572,6 +591,12 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
         m_sessionLevelName == levelName) {
         return;
     }
+
+    // A benchmark measures ONE level's gameplay. A new level load - including
+    // a restart that never went through onLevelExit() - ends the previous run
+    // here, so another level's frames can never be appended to the retained
+    // run. stopBenchmark() is a no-op when nothing is recording.
+    if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();
 
     ++m_sessionGeneration;
     m_sessionState = SessionState::LOADING;

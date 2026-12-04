@@ -421,6 +421,33 @@ void test_noRemovalSupport() {
     CHECK(a.getProfile().totalObjectCount == 0);
 }
 
+// ---------------------------------------------------------------------------
+// A duplicate notification that changes the classification moves the histograms
+// ---------------------------------------------------------------------------
+void test_duplicateReclassification() {
+    g_currentTest = "duplicate reclassification";
+
+    LevelAnalyzer a;
+    a.beginLevelScan("Dup", 7);
+
+    CHECK(a.addObject(1, 0, 0, 1));     // CUBE / UI_ELEMENT
+    CHECK(!a.addObject(1, 0, 0, 99));   // same id -> TRIGGER / CONTROLLER
+
+    const auto& p = a.getProfile();
+    CHECK(p.totalObjectCount == 1);
+    // The object is a trigger now. Counting the old CUBE/UI_ELEMENT entry as
+    // well would make the distributions disagree with the stored objects, and
+    // endLevelScan() would miss the complex-trigger fact.
+    CHECK(p.objectDistribution.count(LevelAnalyzer::ObjectType::CUBE) == 0);
+    CHECK(p.objectDistribution.at(LevelAnalyzer::ObjectType::TRIGGER) == 1);
+    CHECK(p.effectDistribution.count(LevelAnalyzer::EffectCategory::UI_ELEMENT) == 0);
+    CHECK(p.effectDistribution.at(LevelAnalyzer::EffectCategory::CONTROLLER) == 1);
+
+    a.endLevelScan();
+    CHECK(a.getProfile().hasComplexTriggers);
+    CHECK(!a.getProfile().hasParticleSystems);
+}
+
 } // namespace
 
 int main() {
@@ -430,6 +457,7 @@ int main() {
     test_singleObject();
     test_multipleRegions();
     test_duplicateInsertion();
+    test_duplicateReclassification();
     test_staticAccounting();
     test_counterInvariants();
     test_invalidObjectInput();

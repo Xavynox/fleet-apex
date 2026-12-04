@@ -145,7 +145,12 @@ void PerformanceHUD::buildNodes(const ui::HudModel& model) {
         m_lines.push_back(std::move(line));
     }
 
-    m_footer = ui::makeLabel("V0.4 PASSIVE ANALYSIS", 0.26f);
+    // Name the version that is actually running, from the single build-time
+    // definition: a hard-coded footer would claim an older release than the
+    // package the player installed.
+    m_footer = ui::makeLabel(std::string("FLEET APEX V") + FLEET_APEX_VERSION +
+                                 " - PASSIVE ANALYSIS",
+                             0.26f);
     if (m_footer) {
         m_footer->setColor(ui::colorDim());
         m_footer->setPosition({kPadding, 7.f});
@@ -265,6 +270,33 @@ void PerformanceHUD::refresh() {
         view = ui::makeEngineView(*m_core);
     }
     const auto model = ui::buildHud(view);
+
+    // The row set is fixed when the nodes are built, but the engine state can
+    // change afterwards: a HUD attached before the engine was ready, or a
+    // section that only exists once analysis runs, has a different row set.
+    // Writing new values into the old rows would silently drop or mislabel
+    // metrics, so the node set is rebuilt when the labels differ.
+    bool sameRows = model.lines.size() == m_lines.size();
+    if (sameRows) {
+        for (size_t i = 0; i < model.lines.size(); ++i) {
+            if (model.lines[i].label != m_lines[i].label) {
+                sameRows = false;
+                break;
+            }
+        }
+    }
+    if (!sameRows) {
+        log::info("{} hud: row set changed ({} -> {}), rebuilding nodes", kUiLog,
+                  m_lines.size(), model.lines.size());
+        removeAllChildrenWithCleanup(true);
+        m_panel = nullptr;
+        m_title = nullptr;
+        m_footer = nullptr;
+        m_lines.clear();
+        m_built = false;
+        buildNodes(model);
+        return;
+    }
 
     const size_t count = std::min(model.lines.size(), m_lines.size());
     for (size_t i = 0; i < count; ++i) {
