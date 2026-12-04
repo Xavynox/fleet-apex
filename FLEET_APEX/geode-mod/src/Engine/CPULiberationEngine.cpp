@@ -40,6 +40,7 @@ std::vector<CPULiberationEngine::Capability> CPULiberationEngine::capabilities()
         capability.implemented = spec.implemented;
         capability.applied = m_optimization && m_optimization->isApplied(feature);
         capability.permitted = m_optimization ? m_optimization->canApply(feature) : false;
+        capability.executable = m_optimization ? m_optimization->canExecute(feature) : false;
         capability.reason = m_optimization
                                 ? m_optimization->whyNot(feature)
                                 : std::string("no actuation layer connected");

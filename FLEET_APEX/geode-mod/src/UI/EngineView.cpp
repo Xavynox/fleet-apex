@@ -205,14 +205,22 @@ OptimizationView makeOptimizationView(FleetCore& core) {
             feature.value = "APPLIED";
             feature.state = ValueState::Measured;
             feature.note = "currently applied by the actuation layer";
-        } else if (capability.permitted) {
-            feature.value = "AVAILABLE";
-            feature.state = ValueState::Measured;
-            feature.note = "implemented and permitted; not currently applied";
-        } else {
+        } else if (!capability.permitted) {
             feature.value = "DISABLED BY POLICY";
             feature.state = ValueState::Inactive;
             feature.note = capability.reason;
+        } else if (!capability.executable) {
+            // The policy allows it, but this build has no way to execute it
+            // (no GPU timer ring, no verified GPU path). Claiming AVAILABLE
+            // here contradicted the dedicated status rows, which already
+            // report the capability as unavailable.
+            feature.value = "UNAVAILABLE IN THIS BUILD";
+            feature.state = ValueState::Inactive;
+            feature.note = capability.reason;
+        } else {
+            feature.value = "AVAILABLE";
+            feature.state = ValueState::Measured;
+            feature.note = "implemented and permitted; not currently applied";
         }
         o.features.push_back(std::move(feature));
     }

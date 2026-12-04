@@ -405,6 +405,14 @@ void test_missingGpuTiming() {
     REQUIRE(dashGpu != nullptr);
     CHECK(dashGpu->state == ValueState::Unavailable);
     CHECK_EQ_STR(dashGpu->value, "UNAVAILABLE");
+
+    // The per-feature list must not contradict the status rows: with no GPU
+    // timer ring this build cannot execute a timer query, so offering the
+    // feature as AVAILABLE (merely because the policy permits it) was a lie.
+    const auto* feature = findDashboardMetric(dashboard, "GPU timer queries");
+    REQUIRE(feature != nullptr);
+    CHECK(feature->state == ValueState::Inactive);
+    CHECK_EQ_STR(feature->value, "UNAVAILABLE IN THIS BUILD");
 }
 
 // ---------------------------------------------------------------------------

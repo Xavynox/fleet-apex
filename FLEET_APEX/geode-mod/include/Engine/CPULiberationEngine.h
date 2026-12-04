@@ -73,6 +73,12 @@ public:
         bool implemented = false;
         /// True when the policy permits applying it now.
         bool permitted = false;
+        /// True when the execution layer can really switch it on now (the
+        /// executor exists and the capability is available on this build).
+        /// Kept separate from `permitted`, because a policy may allow a
+        /// feature that this build cannot execute, and reporting it as
+        /// AVAILABLE would contradict the status rows.
+        bool executable = false;
         /// True when the actuation layer reports it applied.
         bool applied = false;
         std::string reason;
