@@ -1177,7 +1177,7 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
     model.sections.push_back(std::move(optimisation));
 
     // --- NOT IMPLEMENTED IN v0.7.2 -----------------------------------------
-    model.planned.title = "NOT IMPLEMENTED IN v0.7.2";
+    model.planned.title = "NOT IMPLEMENTED IN v0.7.3";
     model.planned.metrics.push_back(unavailable(
         "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
         "no verified compute-shader path exists on the supported platforms",

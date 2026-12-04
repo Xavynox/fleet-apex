@@ -1,3 +1,8 @@
+## v0.7.3 — runtime reliability and deep stability
+
+- **Version metadata.** All metadata, CI artifact names and planned-section title now report `0.7.3` / `v0.7.3`. Host test suites and engine syntax gate remain green.
+- **Device verification still outstanding.** No device run was performed for v0.7.3; dashboard scrolling, HUD dragging, pause-menu touch routing and profiler runtime behaviour remain unverified.
+
 # Changelog
 
 ## v0.7.2 — stability and bug elimination

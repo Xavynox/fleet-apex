@@ -7,8 +7,8 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
-Current release: **v0.7.2** on `feature/v0.7.2-stability`. It is a
-bug-elimination release. It fixes retained-window spike attribution after
+Current release: **v0.7.3** on `feature/v0.7.3-runtime-reliability`. It is a
+runtime reliability release. It fixes retained-window spike attribution after
 eviction and re-thresholding, benchmark runs that could span two levels, the GPU
 timer being left recording across shutdown and mod unload, an invalid particle
 cap being silently clamped instead of failing open as documented, statistics

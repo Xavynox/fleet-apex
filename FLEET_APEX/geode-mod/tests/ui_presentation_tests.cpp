@@ -700,7 +700,7 @@ void test_optimisationFeaturesUnavailable() {
     const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
     REQUIRE(batch != nullptr);
     CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
-    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.2");
+    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.3");
 
     // The ENGINE STATUS row reports the live actuation layer, not a stale
     // "NOT IMPLEMENTED" claim: the layer exists and applies the safe defaults.

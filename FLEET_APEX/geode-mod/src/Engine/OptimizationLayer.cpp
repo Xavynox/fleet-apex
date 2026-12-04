@@ -338,16 +338,18 @@ void OptimizationLayer::capHistory() {
 void OptimizationLayer::beginSession() {
     // A new level starts clean: restore every runtime change first, so an
     // applied optimisation cannot leak into the next level.
+    // Restore every runtime change first. rollback() itself clears the applied
+    // record only when the executor confirms the restore; a capability that
+    // cannot be restored stays recorded as applied instead of being silently
+    // dropped, so the dashboard and the runtime cannot disagree.
     for (size_t i = 0; i < kFeatureCount; ++i) {
         if (!m_applied[i]) continue;
         rollback(static_cast<OptimizationFeature>(i));
     }
 
     ++m_session;
-    for (size_t i = 0; i < kFeatureCount; ++i) {
-        m_applied[i] = false;
-        m_recordIds[i] = 0;
-    }
+    // Per-session counters restart with the new level. Applied records that
+    // could not be rolled back are intentionally left in place above.
     m_actionsApplied = 0;
     m_rollbacksPerformed = 0;
     m_sustainedBadPasses = 0;

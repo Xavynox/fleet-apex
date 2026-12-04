@@ -1,6 +1,6 @@
-# FLEET APEX Architecture (v0.7.2)
+# FLEET APEX Architecture (v0.7.3)
 
-This document describes the **C++ / Geode** mod as it exists at v0.7.2. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.7.3. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
