@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.7.0 LANGUAGES CXX)
+project(fleet-apex VERSION 0.7.1 LANGUAGES CXX)
 
 # iOS is an arm64 device target. Xcode's default for an Apple build is a
 # universal arm64;x86_64 binary, which cannot be loaded on a device, so the

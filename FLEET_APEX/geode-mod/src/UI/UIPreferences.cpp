@@ -32,6 +32,16 @@ Preferences sanitise(const Preferences& prefs) {
         }
         out.refreshHz = best;
     }
+
+    // A corrupt, zero or out-of-range cap falls back to the default instead
+    // of being applied. A zero cap would otherwise remove every particle.
+    int cap = out.particleBudgetCap;
+    if (cap <= 0) {
+        cap = static_cast<int>(kDefaultParticleBudget);
+    } else {
+        cap = static_cast<int>(sanitiseParticleBudgetCap(static_cast<size_t>(cap)));
+    }
+    out.particleBudgetCap = cap;
     return out;
 }
 
@@ -43,6 +53,10 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
     prefs.showLevelDetails = store.getBool(kKeyLevelDetails, true);
     prefs.showEngineStatus = store.getBool(kKeyEngineStatus, true);
     prefs.refreshHz = store.getInt(kKeyRefreshHz, 4);
+    prefs.particleBudgetEnabled =
+        store.getBool(kKeyParticleBudgetEnabled, false);
+    prefs.particleBudgetCap = store.getInt(
+        kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudget));
     return sanitise(prefs);
 }
 
@@ -54,6 +68,8 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setBool(kKeyLevelDetails, clean.showLevelDetails);
     store.setBool(kKeyEngineStatus, clean.showEngineStatus);
     store.setInt(kKeyRefreshHz, clean.refreshHz);
+    store.setBool(kKeyParticleBudgetEnabled, clean.particleBudgetEnabled);
+    store.setInt(kKeyParticleBudgetCap, clean.particleBudgetCap);
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {
@@ -85,8 +101,25 @@ const char* anchorName(HudAnchor anchor) {
     return "BOTTOM LEFT";
 }
 
+int nextParticleBudgetCap(int currentCap) {
+    if (currentCap <= 0) return static_cast<int>(kDefaultParticleBudget);
+    const size_t requested = static_cast<size_t>(currentCap);
+    if (requested < kMinParticleBudgetCap || requested > kMaxParticleBudgetCap) {
+        return static_cast<int>(kDefaultParticleBudget);
+    }
+    return static_cast<int>(fleetapex::nextParticleBudgetCap(requested));
+}
+
 std::string refreshName(int hz) {
     return std::to_string(hz) + " Hz";
+}
+
+std::string particleCapName(int cap) {
+    const int clean = cap <= 0
+                          ? static_cast<int>(kDefaultParticleBudget)
+                          : static_cast<int>(sanitiseParticleBudgetCap(
+                                static_cast<size_t>(cap)));
+    return std::to_string(clean) + " PARTICLES";
 }
 
 Preferences& current() {

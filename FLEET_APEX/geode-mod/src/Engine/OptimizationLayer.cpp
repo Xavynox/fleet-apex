@@ -99,36 +99,47 @@ void OptimizationLayer::applyProfileDefaults(PerformanceProfile profile) {
     m_policy.profile = profile;
     switch (profile) {
         case PerformanceProfile::Balanced:
+            // BALANCED means no visual-density reduction. Choosing it is an
+            // explicit profile action, and the dashboard discloses that it
+            // clears a previously granted particle-budget consent.
             m_policy.automationEnabled = false;
             m_policy.cpuSpriteFastPath = true;
             m_policy.cpuParticleBudget = false;
+            m_policy.particleBudgetOffer = false;
             m_policy.diagnosticsWorkload = true;
             m_policy.gpuBatchFilter = false;
             m_policy.gpuTimer = true;
             m_policy.gpuParticleRenderAssist = false;
             break;
         case PerformanceProfile::Performance:
-            // Selecting Performance IS the player's consent for the optional
-            // particle budget. Rendering filters still need verification.
+            // PERFORMANCE OFFERS the optional particle budget but never grants
+            // it: enabling it stays an explicit player action with the visual
+            // trade-off disclosed first. Rendering filters still need device
+            // verification and are never enabled by a preset.
             m_policy.automationEnabled = false;
             m_policy.cpuSpriteFastPath = true;
-            m_policy.cpuParticleBudget = true;
+            m_policy.cpuParticleBudget = false;
+            m_policy.particleBudgetOffer = true;
             m_policy.diagnosticsWorkload = true;
             m_policy.gpuBatchFilter = m_policy.gpuRenderingVerified;
             m_policy.gpuTimer = true;
             m_policy.gpuParticleRenderAssist = m_policy.gpuRenderingVerified;
             break;
         case PerformanceProfile::Auto:
+            // AUTO never enables the particle budget for any reason, including
+            // thermal pressure.
             m_policy.automationEnabled = true;
             m_policy.cpuSpriteFastPath = true;
             m_policy.cpuParticleBudget = false;
+            m_policy.particleBudgetOffer = false;
             m_policy.diagnosticsWorkload = true;
             m_policy.gpuBatchFilter = false;
             m_policy.gpuTimer = true;
             m_policy.gpuParticleRenderAssist = false;
             break;
         case PerformanceProfile::Custom:
-            // Individual controls are the player's; never overwritten.
+            // Individual controls, including an explicit particle-budget
+            // consent, are the player's; never overwritten.
             break;
     }
 }

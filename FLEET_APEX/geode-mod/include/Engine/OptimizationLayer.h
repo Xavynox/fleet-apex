@@ -205,6 +205,11 @@ public:
         bool gpuTimer = true;
         bool gpuParticleRenderAssist = false;
 
+        /// PERFORMANCE offers the particle budget but never grants it: the
+        /// player must accept the visual trade-off explicitly. This flag only
+        /// drives the disclosure; it is never consent.
+        bool particleBudgetOffer = false;
+
         /// Set only after a real device verification showed visual equivalence
         /// for the rendering features. Never enabled by a preset.
         bool gpuRenderingVerified = false;

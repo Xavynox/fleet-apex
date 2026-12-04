@@ -1,5 +1,9 @@
 # FLEET APEX v0.7.0 — Device Validation Procedure
 
+> Historical: this plan describes v0.7.0. Use
+> [`DEVICE_VALIDATION_V0.7.1.md`](DEVICE_VALIDATION_V0.7.1.md) for v0.7.1,
+> which adds the dashboard particle-budget consent and cap procedure.
+
 This document is a manual test plan. **No device test has been performed yet.**
 CI compilation and package inspection are not device testing, and nothing below
 may be reported as verified until a real device run produces the evidence
@@ -46,10 +50,11 @@ Run each step in order. Record the outcome in the template below.
 7. **Level restart and exit.** Restart and exit the level. Active optimisations
    must roll back on exit; no dangling session or UI object may remain.
 8. **Particle budget OFF versus ON.** With the budget OFF, particle counts must
-   be unchanged. Enable it (PERFORMANCE profile or explicit consent), enter a
-   level with a heavy particle effect, and confirm the effect still runs with
-   reduced density and no crash. The dashboard must report the budget as
-   applied only after confirmation, and show requested/effective counts.
+   be unchanged. Enable it with the explicit dashboard action (PERFORMANCE only
+   offers it and does not grant consent), enter a level with a heavy particle
+   effect, and confirm the effect still runs with reduced density and no crash.
+   The dashboard must report the budget as applied only after confirmation, and
+   show requested/effective counts.
 9. **Optimisation apply and rollback.** Trigger an apply (manual or automatic
    with valid evidence) and confirm the dashboard reports APPLIED. Force a
    rollback (materially worse frame time or manual) and confirm the previous

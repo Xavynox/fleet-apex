@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.7.1 — runtime controls, capability accuracy and stability
+
+### Added
+- **Accessible particle-budget controls.** The existing performance dashboard now has a PARTICLE BUDGET toggle and a bounded PARTICLE CAP selector, plus the trade-off explanation, platform availability and requested/effective diagnostics next to them.
+- **Explicit consent and persistence.** The budget is OFF on a fresh install; enabling it is an explicit player action that discloses the visual-density change. Consent and cap are stored in Geode saved values and survive dashboard close, level exit/restart, game restart and mod reload. Invalid, zero or out-of-range caps are replaced with the default (1,500) and never applied.
+- **Truthful status states.** The dashboard distinguishes unavailable on this platform, available but disabled, offered by PERFORMANCE with consent required, consented but not confirmed, and applied after executor confirmation. The control is disabled on Android and Windows, where the creation binding is inlined.
+- **Bounded diagnostics counters.** Clamped-system, requested-particle and effective-particle totals are counted once per clamped creation, not per frame, and use saturating arithmetic.
+- **v0.7.1 device validation procedure.** `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md` separates Android, macOS and iOS procedures and requires real device evidence.
+
+### Changed
+- **Profile semantics.** BALANCED clears a previously granted budget consent when selected and discloses that; PERFORMANCE offers the budget but no longer treats the profile as consent; CUSTOM preserves individual settings; AUTO never enables it. A profile change no longer rewrites unrelated preferences.
+- **Session and shutdown cleanup.** Session exit, shutdown and a cap change reconcile the runtime cap with the configured cap only after executor confirmation, so the two cannot drift apart.
+- **Corrected stale claims.** `mod.json` and the dashboard no longer describe the particle-creation clamp as NOT WIRED or universally unavailable; the platform difference and hardware-verification status are documented.
+
+### Unchanged
+- **Runtime rules.** Simulation, emission, particle motion, collision and gameplay logic remain untouched; existing systems are not retroactively modified; invalid conditions fail open; no per-frame allocations are added.
+- **Pause menu.** `PauseLayer::setupProgressBars()` is still not hooked; `PauseLayer::customSetup()` remains the only pause entry point.
+- **GPU timing and rendering.** GPU time remains UNAVAILABLE without a verified backend. Batch filtering and particle render assist remain disabled and verification-gated. No guessed GPU API or pointer trick is added.
+- **Five-platform matrix.** Android arm64, Android arm32, Windows x64, macOS and iOS arm64 builds and all host test suites are preserved.
+
+### Unverified
+- No device test was performed for v0.7.1. macOS and iOS compile the hook, but hook delivery and in-game visual behaviour remain unverified on hardware.
+
 ## v0.7.0 — verified runtime optimization
 
 ### Added
@@ -9,8 +32,8 @@
 - **Device validation procedure.** `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.md` documents a repeatable manual test plan (Android arm64 first, iOS kept separate) and requires device evidence before any runtime claim.
 
 ### Changed
-- Artifact names use `v0.7.0` (`fleet-apex-v0.7.0-*`).
-- Version metadata is `0.7.0` / `v0.7.0` everywhere.
+- Artifact names for v0.7.0 used `v0.7.0` (`fleet-apex-v0.7.0-*`); v0.7.1 uses `fleet-apex-v0.7.1-*`.
+- Version metadata for v0.7.0 was `0.7.0` / `v0.7.0`; v0.7.1 is `0.7.1` / `v0.7.1` everywhere.
 
 ### Unchanged
 - Android arm64, Android arm32, Windows x64, macOS and iOS ARM64 builds remain green; the particle-budget hook is compiled only on Apple platforms.

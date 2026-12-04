@@ -205,6 +205,7 @@ void test_particleBudget() {
     config.maxParticles = 1000;
     CHECK(particleBudgetActive(config));
     CHECK(applyParticleBudget(5000, config) == 1000);
+    CHECK(applyParticleBudget(1000, config) == 1000);  // equal to the cap
     CHECK(applyParticleBudget(200, config) == 200);    // never raises
     CHECK(particleBudgetReducesDensity(5000, config));
     CHECK(!particleBudgetReducesDensity(200, config));
@@ -214,6 +215,130 @@ void test_particleBudget() {
     CHECK(!particleBudgetActive(config));
     CHECK(applyParticleBudget(5000, config) == 5000);
     CHECK(applyParticleBudget(0, config) == 0);
+
+    // Invalid, zero and wildly out-of-range caps are rejected safely rather
+    // than applied. A valid cap is unchanged.
+    CHECK(sanitiseParticleBudgetCap(0) == kDefaultParticleBudget);
+    CHECK(sanitiseParticleBudgetCap(1) == kDefaultParticleBudget);
+    CHECK(sanitiseParticleBudgetCap(kMinParticleBudgetCap - 1) ==
+          kDefaultParticleBudget);
+    CHECK(sanitiseParticleBudgetCap(kMinParticleBudgetCap) == kMinParticleBudgetCap);
+    CHECK(sanitiseParticleBudgetCap(kMaxParticleBudgetCap) == kMaxParticleBudgetCap);
+    CHECK(sanitiseParticleBudgetCap(kMaxParticleBudgetCap + 1) ==
+          kDefaultParticleBudget);
+    CHECK(sanitiseParticleBudgetCap(static_cast<size_t>(1) << 40) ==
+          kDefaultParticleBudget);
+
+    // The cap cycle stays inside the bounded selectable set.
+    for (size_t i = 0; i < kParticleBudgetOptionCount; ++i) {
+        const size_t next = nextParticleBudgetCap(kParticleBudgetOptions[i]);
+        CHECK(next >= kMinParticleBudgetCap && next <= kMaxParticleBudgetCap);
+        CHECK(next == kParticleBudgetOptions[(i + 1) % kParticleBudgetOptionCount]);
+    }
+    CHECK(nextParticleBudgetCap(0) == kDefaultParticleBudget);
+}
+
+// ---------------------------------------------------------------------------
+// 4b - Particle budget consent, executor contract and session cleanup
+// ---------------------------------------------------------------------------
+class FakeParticleExecutor final : public OptimizationExecutor {
+public:
+    bool availableNow = true;
+    bool applySucceeds = true;
+    bool rollbackSucceeds = true;
+    bool activeAfterApply = true;
+    bool activeNow = false;
+    bool applied = false;
+    int rollbacks = 0;
+
+    bool available(OptimizationFeature feature) const override {
+        return feature == OptimizationFeature::CpuParticleBudget && availableNow;
+    }
+    bool apply(OptimizationFeature feature) override {
+        if (feature != OptimizationFeature::CpuParticleBudget) return false;
+        if (!availableNow || !applySucceeds) return false;
+        applied = true;
+        activeNow = activeAfterApply;
+        return true;
+    }
+    bool rollback(OptimizationFeature feature) override {
+        if (feature != OptimizationFeature::CpuParticleBudget) return false;
+        ++rollbacks;
+        if (!rollbackSucceeds) return false;
+        applied = false;
+        activeNow = false;
+        return true;
+    }
+    bool active(OptimizationFeature feature) const override {
+        return feature == OptimizationFeature::CpuParticleBudget && activeNow;
+    }
+};
+
+void test_particleBudgetConsent() {
+    g_currentTest = "particle budget consent";
+
+    OptimizationLayer layer;
+    OptimizationLayer::Policy policy;
+    policy.cpuParticleBudget = true;
+    layer.setPolicy(policy);
+
+    // No executor: nothing can be switched on, so nothing is recorded.
+    CHECK(!layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+
+    FakeParticleExecutor exec;
+    layer.setExecutor(&exec);
+
+    // Unsupported platform: available() false, apply() does nothing.
+    exec.availableNow = false;
+    CHECK(!layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+
+    // Supported and consented: the executor confirms the runtime change
+    // before the layer records it as applied.
+    exec.availableNow = true;
+    CHECK(layer.apply(OptimizationFeature::CpuParticleBudget, "explicit consent"));
+    CHECK(exec.activeNow);
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+
+    // A failed executor apply records nothing, even with consent.
+    layer.beginSession();
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    exec.applied = false;
+    exec.activeNow = false;
+    exec.applySucceeds = false;
+    CHECK(!layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(!exec.activeNow);
+
+    // Applied but not confirmed active: the layer must not record success.
+    exec.applySucceeds = true;
+    exec.activeAfterApply = false;
+    CHECK(!layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(exec.rollbacks > 0);
+
+    // A failed rollback cannot falsely clear the applied record.
+    exec.activeAfterApply = true;
+    exec.activeNow = false;
+    CHECK(layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    exec.rollbackSucceeds = false;
+    CHECK(!layer.rollback(OptimizationFeature::CpuParticleBudget));
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+
+    // A successful rollback clears it.
+    exec.rollbackSucceeds = true;
+    CHECK(layer.rollback(OptimizationFeature::CpuParticleBudget));
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(!exec.activeNow);
+
+    // Session exit rolls an applied change back instead of leaking it.
+    CHECK(layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    layer.endSession();
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(!exec.activeNow);
 }
 
 // ---------------------------------------------------------------------------
@@ -681,16 +806,20 @@ void test_profilesAndWorkload() {
     CHECK(!layer.policy().gpuBatchFilter);
     CHECK(!layer.policy().automationEnabled);
 
-    // Performance is the player's consent for the optional particle budget,
-    // but the rendering filter still needs verification.
+    // PERFORMANCE OFFERS the optional particle budget but never grants
+    // consent: the setting stays off until the player explicitly enables it.
+    // The rendering filter still needs device verification as well.
     layer.setProfile(PerformanceProfile::Performance);
-    CHECK(layer.policy().cpuParticleBudget);
+    CHECK(!layer.policy().cpuParticleBudget);
+    CHECK(layer.policy().particleBudgetOffer);
+    CHECK(!layer.canApply(OptimizationFeature::CpuParticleBudget));
     CHECK(!layer.policy().gpuBatchFilter);
     CHECK(!layer.canApply(OptimizationFeature::GpuBatchFilter));
 
     layer.setProfile(PerformanceProfile::Auto);
     CHECK(layer.policy().automationEnabled);
     CHECK(!layer.policy().cpuParticleBudget);
+    CHECK(!layer.policy().particleBudgetOffer);
 
     // Custom never overwrites the player's own flags.
     layer.setPolicy(OptimizationLayer::Policy{});
@@ -700,6 +829,13 @@ void test_profilesAndWorkload() {
     layer.setPolicy(custom);
     layer.setProfile(PerformanceProfile::Custom);
     CHECK(layer.policy().cpuParticleBudget);
+
+    // Returning to BALANCED is an explicit profile action that clears a
+    // previously granted particle-budget consent; it cannot leave the visible
+    // reduction active by accident.
+    layer.setProfile(PerformanceProfile::Balanced);
+    CHECK(!layer.policy().cpuParticleBudget);
+    CHECK(!layer.policy().particleBudgetOffer);
 
     // Diagnostics workload: full until degradation is sustained.
     CHECK(!layer.diagnosticsReduced());
@@ -736,6 +872,7 @@ int main() {
     test_batchFilter();
     test_renderBudget();
     test_particleBudget();
+    test_particleBudgetConsent();
     test_gpuTimer();
     test_benchmark();
     test_memoryProbe();

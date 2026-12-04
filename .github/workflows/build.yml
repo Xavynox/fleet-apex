@@ -590,11 +590,22 @@ jobs:
           fi
           echo "verified: xavynox.fleet-apex.android64.so present in ${geode}"
 
+      - name: Record SHA-256 of the Android arm64 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.0-android64
-          path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          name: fleet-apex-v0.7.1-android64
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -631,11 +642,22 @@ jobs:
             exit 1
           fi
 
+      - name: Record SHA-256 of the Android arm32 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.0-android32
-          path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          name: fleet-apex-v0.7.1-android32
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -672,11 +694,22 @@ jobs:
             exit 1
           fi
 
+      - name: Record SHA-256 of the Windows x64 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.0-win64
-          path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          name: fleet-apex-v0.7.1-win64
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -713,11 +746,22 @@ jobs:
             exit 1
           fi
 
+      - name: Record SHA-256 of the macOS artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          shasum -a 256 "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.0-macos
-          path: ${{ steps.build_mod.outputs.build-output }}/*.geode
+          name: fleet-apex-v0.7.1-macos
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -917,7 +961,7 @@ jobs:
               assert gd.get(platform) == "2.2081", f"{platform} GD version is {gd.get(platform)!r}"
 
           assert meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}"
-          assert meta.get("version") == "v0.7.0", f"version is {meta.get('version')!r}"
+          assert meta.get("version") == "v0.7.1", f"version is {meta.get('version')!r}"
           assert meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}"
 
           # requires-patching means "requires JIT" and makes a JIT-less loader
@@ -942,11 +986,21 @@ jobs:
             echo "or in-game rendering is exercised or claimed here."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      - name: Record SHA-256 of the iOS arm64 artifact
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          geode=$(find build -name '*.geode' -type f | head -n 1)
+          shasum -a 256 "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.0-ios-arm64
-          path: ${{ env.MOD_PATH }}/build/*.geode
+          name: fleet-apex-v0.7.1-ios-arm64
+          path: |
+            ${{ env.MOD_PATH }}/build/*.geode
+            ${{ env.MOD_PATH }}/build/*.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -1184,19 +1238,19 @@ jobs:
 
           artifacts=""
           if [ "${ANDROID64_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.0-android64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.1-android64"$'\n'
           fi
           if [ "${ANDROID32_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.0-android32"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.1-android32"$'\n'
           fi
           if [ "${WINDOWS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.0-win64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.1-win64"$'\n'
           fi
           if [ "${MACOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.0-macos"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.1-macos"$'\n'
           fi
           if [ "${IOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.0-ios-arm64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.1-ios-arm64"$'\n'
           fi
           if [ -z "$artifacts" ]; then
             artifacts="none"

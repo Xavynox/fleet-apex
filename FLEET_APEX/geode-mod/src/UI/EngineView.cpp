@@ -162,6 +162,36 @@ OptimizationView makeOptimizationView(FleetCore& core) {
                        OptimizationLayer::spec(last->feature).id;
     }
 
+    // --- Particle allocation budget: platform, consent, runtime, counters --
+    {
+        ParticleBudgetView& p = o.particleBudget;
+        p.supported = core.particleBudgetSupported();
+        p.supportReason = core.particleBudgetSupportReason();
+
+        const auto& config = core.getConfig();
+        p.consentEnabled = config.enableParticleBudget;
+        p.configuredCap = core.particleBudgetCap();
+        p.effectiveCap = core.particleBudgetEffectiveCap();
+
+        // APPLIED only when the actuation layer recorded it *and* the executor
+        // confirms the runtime switch. A saved preference alone is not applied.
+        p.applied = layer.isApplied(OptimizationFeature::CpuParticleBudget) &&
+                    core.particleBudgetActive();
+
+        p.clampedSystems = core.particleBudgetClampedSystems();
+        p.requestedTotal = core.particleBudgetRequestedTotal();
+        p.effectiveTotal = core.particleBudgetEffectiveTotal();
+
+        // The profile offers consent; it never grants it. Read from the live
+        // policy so a preset change is reflected without a restart.
+        p.offerFromProfile = policy.particleBudgetOffer &&
+                             policy.profile == PerformanceProfile::Performance &&
+                             !p.consentEnabled;
+
+        // No device run is performed by CI or by these host tests.
+        p.unverifiedOnHardware = true;
+    }
+
     for (const auto& capability : engine.cpuLiberation().capabilities()) {
         OptimizationFeatureView feature;
         feature.id = OptimizationLayer::spec(capability.feature).id;

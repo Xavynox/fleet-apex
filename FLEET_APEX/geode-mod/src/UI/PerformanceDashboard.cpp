@@ -229,7 +229,10 @@ ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardMode
     signature.graph = model.showGraph ? "on" : "off";
     signature.controls = std::to_string(static_cast<int>(ui::current().hudAnchor)) + "/" +
                          std::to_string(ui::current().refreshHz) + "/" +
-                         (ui::current().hudVisible ? "H" : "h");
+                         (ui::current().hudVisible ? "H" : "h") + "/P" +
+                         (ui::current().particleBudgetEnabled ? "1" : "0") + "/C" +
+                         std::to_string(ui::current().particleBudgetCap) + "/S" +
+                         (m_core && m_core->particleBudgetSupported() ? "1" : "0");
     return signature;
 }
 
@@ -306,6 +309,22 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
 
     addHeader("DISPLAY");
     addControls();
+
+    // The consent control's trade-off is stated next to it, not hidden in a
+    // separate screen. Off by default; only the player's explicit action can
+    // enable it, and no profile or thermal state does so for them.
+    m_cursor += 2.f;
+    {
+        auto* note = ui::makeLabel(
+            "Particle budget lowers visual particle density on newly created "
+            "systems; it is off by default.", 0.25f);
+        if (note) {
+            note->setColor(ui::colorDim());
+            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+            m_layout->addChild(note, 2);
+        }
+        m_cursor += 14.f;
+    }
 
     addHeader(model.planned.title);
     for (const auto& metric : model.planned.metrics) {
@@ -620,6 +639,23 @@ void PerformanceDashboard::addControls() {
              menu_selector(PerformanceDashboard::onCycleAnchor));
     addCycle("REFRESH RATE", ui::refreshName(prefs.refreshHz),
              menu_selector(PerformanceDashboard::onCycleRate));
+
+    // --- Particle allocation budget -------------------------------------
+    // Same control pattern as the rest of the dashboard. On a platform with no
+    // verified hook the toggle is disabled and the availability message is
+    // shown in the OPTIMISATION section, instead of accepting a setting that
+    // cannot execute.
+    const bool supported = m_core && m_core->particleBudgetSupported();
+    addToggle("PARTICLE BUDGET", prefs.particleBudgetEnabled,
+              menu_selector(PerformanceDashboard::onToggleParticleBudget));
+    if (!m_controls.empty() && !supported && m_controls.back().toggler) {
+        // Never draw an unsupported consent as switched on: the saved value
+        // may have come from a platform where the hook does exist.
+        m_controls.back().toggler->toggle(false);
+        m_controls.back().toggler->setEnabled(false);
+    }
+    addCycle("PARTICLE CAP", ui::particleCapName(prefs.particleBudgetCap),
+             menu_selector(PerformanceDashboard::onCycleParticleCap));
 }
 
 void PerformanceDashboard::addFooter(const std::string& text) {
@@ -723,7 +759,13 @@ void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
 // ---------------------------------------------------------------------------
 
 void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
-    ui::persistPreferences(prefs);
+    const ui::Preferences clean = ui::sanitise(prefs);
+
+    // Persist the player's explicit choices first, then push the same values
+    // into the engine. The engine validates them again and only reports the
+    // feature as applied after its executor confirms the runtime change.
+    ui::persistPreferences(clean);
+    applyParticleBudgetPreference(clean);
 
     if (auto* hud = PerformanceHUD::get()) {
         hud->applyPreferences();
@@ -735,6 +777,40 @@ void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
     m_signature = ui::DashboardSignature();
     m_sinceRefresh = 0.f;
     refresh();
+}
+
+void PerformanceDashboard::applyParticleBudgetPreference(const ui::Preferences& prefs) {
+    if (!m_core) return;
+    auto config = m_core->getConfig();
+    config.enableParticleBudget = prefs.particleBudgetEnabled;
+    config.particleBudget = static_cast<size_t>(prefs.particleBudgetCap);
+    m_core->setConfig(config);
+}
+
+void PerformanceDashboard::onToggleParticleBudget(cocos2d::CCObject* sender) {
+    (void)sender;
+    // On a platform with no verified creation hook the control is disabled;
+    // it still must not silently accept a setting that cannot execute.
+    if (!m_core || !m_core->particleBudgetSupported()) {
+        log::warn("{} dashboard: particle budget toggle ignored - {}", kUiLog,
+                  m_core ? m_core->particleBudgetSupportReason()
+                         : std::string("no engine"));
+        return;
+    }
+
+    ui::Preferences prefs = ui::current();
+    prefs.particleBudgetEnabled = !prefs.particleBudgetEnabled;
+    log::info("{} dashboard: particle budget consent -> {}", kUiLog,
+              prefs.particleBudgetEnabled ? "granted" : "cleared");
+    applyPreferences(prefs);
+}
+
+void PerformanceDashboard::onCycleParticleCap(cocos2d::CCObject* sender) {
+    (void)sender;
+    ui::Preferences prefs = ui::current();
+    prefs.particleBudgetCap = ui::nextParticleBudgetCap(prefs.particleBudgetCap);
+    log::info("{} dashboard: particle cap -> {}", kUiLog, prefs.particleBudgetCap);
+    applyPreferences(prefs);
 }
 
 void PerformanceDashboard::onToggleHud(cocos2d::CCObject* sender) {

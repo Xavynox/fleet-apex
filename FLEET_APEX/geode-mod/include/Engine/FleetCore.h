@@ -46,6 +46,7 @@
 #include "Profiler.h"
 #include "LevelAnalyzer.h"
 #include "AdaptiveEngine.h"
+#include "ParticleBudget.h"
 
 #include <cstdint>
 #include <functional>
@@ -57,7 +58,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.7.0"
+#define FLEET_APEX_VERSION "0.7.1"
 #endif
 
 namespace fleetapex {
@@ -126,12 +127,15 @@ public:
         bool enableDiagnosticsWorkload = true;
         bool enableGpuTimer = true;
 
-        // Visible or verification-dependent optimisations.
+        // Visible or verification-dependent optimisations. Opt-in: the particle
+        // budget is OFF on a fresh install and this flag IS the player's
+        // explicit consent, never a profile default.
         bool enableParticleBudget = false;
         bool enableGpuBatchFilter = false;
         bool enableGpuParticleRenderAssist = false;
-        /// Cap used by the particle budget when it is enabled.
-        size_t particleBudget = 1500;
+        /// Cap used by the particle budget when it is enabled. Validated on
+        /// every setConfig(); an invalid value falls back to the default.
+        size_t particleBudget = kDefaultParticleBudget;
     };
 
 private:
@@ -168,6 +172,9 @@ private:
     bool m_diagnosticsWorkloadActive = false;
     /// True while the particle allocation budget is really on.
     bool m_particleBudgetActive = false;
+    /// The performance mode the current policy was built from, so a change is
+    /// detected instead of re-applying a preset on every config write.
+    AdaptiveEngine::PerformanceMode m_policyMode = AdaptiveEngine::PerformanceMode::SAFE;
 
     /// True between a successful beginCallbackMeasurement() and its matching
     /// endCallbackMeasurement(). Guarantees at most one callback measurement is
@@ -187,6 +194,9 @@ private:
     bool initializeAdaptiveEngine();
     void updatePlatform();
     void endSessionInternal();
+    /// Apply a profile preset and its disclosed consent rule. Only called when
+    /// the player selects a mode; it never runs at session start.
+    void applyProfileSelection(AdaptiveEngine::PerformanceMode mode);
 
 public:
     FleetCore();
@@ -216,6 +226,24 @@ public:
     /// True while the diagnostics workload reduction is really on.
     bool diagnosticsWorkloadActive() const { return m_diagnosticsWorkloadActive; }
     bool particleBudgetActive() const { return m_particleBudgetActive; }
+
+    // --- Particle budget reporting ----------------------------------------
+    /// True when this build has a safe, verified particle-creation hook. False
+    /// on Android and Windows, where the binding is inlined.
+    bool particleBudgetSupported() const;
+    /// Platform-specific support/availability message. Never claims support on
+    /// a platform where the hook does not exist.
+    std::string particleBudgetSupportReason() const;
+    /// The configured cap, already validated. Never zero.
+    size_t particleBudgetCap() const;
+    /// The cap the runtime budget is actually using now (the executor's state).
+    size_t particleBudgetEffectiveCap() const;
+    /// Particle systems whose creation request was actually clamped. Counted
+    /// once per system creation, never per frame.
+    uint64_t particleBudgetClampedSystems() const;
+    uint64_t particleBudgetRequestedTotal() const;
+    uint64_t particleBudgetEffectiveTotal() const;
+    void recordParticleBudget(size_t requested, size_t effective);
 
     // Accessors
     Profiler& getProfiler() const { return *m_profiler; }

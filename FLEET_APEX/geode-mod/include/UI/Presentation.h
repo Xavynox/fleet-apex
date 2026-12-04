@@ -206,6 +206,32 @@ struct BenchmarkView {
     std::string environmentSummary;
 };
 
+/// The particle allocation budget, as the engine reports it. Every field has a
+/// distinct meaning: platform support, explicit player consent, the confirmed
+/// runtime state and the measured clamp counters are never collapsed into one
+/// generic AVAILABLE/UNAVAILABLE label.
+struct ParticleBudgetView {
+    /// True when this build has a verified particle-creation hook.
+    bool supported = false;
+    /// Platform-specific reason, shown on every platform.
+    std::string supportReason;
+    /// The player's explicit saved consent. Not a profile default.
+    bool consentEnabled = false;
+    /// True only when the runtime executor confirmed the cap is active.
+    bool applied = false;
+    /// True when the active profile offers the feature but consent is still
+    /// required; PERFORMANCE does not grant consent.
+    bool offerFromProfile = false;
+    size_t configuredCap = 0;
+    size_t effectiveCap = 0;
+    /// Particle systems whose creation was actually clamped.
+    uint64_t clampedSystems = 0;
+    uint64_t requestedTotal = 0;
+    uint64_t effectiveTotal = 0;
+    /// CI can compile the hook, but no device run has verified it here.
+    bool unverifiedOnHardware = true;
+};
+
 /// The actuation layer's live state. Everything here comes from the engine,
 /// never from a config flag, so ENABLED is never shown for missing code.
 struct OptimizationView {
@@ -219,6 +245,8 @@ struct OptimizationView {
     uint32_t actionsThisSession = 0;
     uint32_t rollbacks = 0;
     bool diagnosticsReduced = false;
+    /// The particle budget's platform/consent/runtime status.
+    ParticleBudgetView particleBudget;
     bool gpuTimerAvailable = false;
     bool memoryAvailable = false;
     bool benchmarkRecording = false;

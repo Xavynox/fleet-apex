@@ -1058,7 +1058,80 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
                 ValueState::Inactive));
         }
 
+        // --- Particle allocation budget ------------------------------------
+        // Platform support, explicit consent, confirmed application and the
+        // measured clamp counters are distinct rows. No single generic
+        // AVAILABLE/UNAVAILABLE label collapses them.
+        {
+            const auto& p = o.particleBudget;
+
+            Metric budget;
+            budget.label = "PARTICLE BUDGET";
+            if (!p.supported) {
+                budget.value = "UNAVAILABLE";
+                budget.state = ValueState::Unavailable;
+                budget.noteLines.push_back(p.supportReason);
+            } else if (p.applied) {
+                budget.value = "APPLIED";
+                budget.state = ValueState::Measured;
+                budget.noteLines.push_back(
+                    "confirmed by the runtime executor; newly created systems only");
+            } else if (p.consentEnabled) {
+                budget.value = "CONSENTED, NOT APPLIED";
+                budget.state = ValueState::Warning;
+                budget.noteLines.push_back(
+                    "the executor has not confirmed the runtime change; nothing "
+                    "is reported as applied");
+            } else if (p.offerFromProfile) {
+                budget.value = "AVAILABLE - CONSENT REQUIRED";
+                budget.state = ValueState::Inactive;
+                budget.noteLines.push_back(
+                    "PERFORMANCE offers it, but enabling it is your explicit "
+                    "action and lowers visual particle density");
+            } else {
+                budget.value = "AVAILABLE - DISABLED";
+                budget.state = ValueState::Inactive;
+                budget.noteLines.push_back(
+                    "off by default; enabling it lowers visual particle density");
+            }
+            optimisation.metrics.push_back(std::move(budget));
+
+            optimisation.metrics.push_back(measured(
+                "BUDGET PLATFORM",
+                p.supported ? std::string("SUPPORTED") : std::string("UNSUPPORTED"),
+                p.supportReason));
+
+            optimisation.metrics.push_back(measured(
+                "BUDGET CAP", formatCount(static_cast<uint64_t>(p.configuredCap)),
+                "configured cap, validated to a bounded range"));
+
+            optimisation.metrics.push_back(measured(
+                "BUDGET CAP IN RUNTIME",
+                formatCount(static_cast<uint64_t>(p.effectiveCap)),
+                p.applied ? "cap the executor is using now"
+                          : "cap that would apply if you enabled it"));
+
+            optimisation.metrics.push_back(measured(
+                "BUDGET CLAMPS", formatCount(p.clampedSystems),
+                "particle systems whose creation was clamped, not frames"));
+
+            optimisation.metrics.push_back(measured(
+                "PARTICLE REQUESTS",
+                formatCount(p.requestedTotal) + " -> " + formatCount(p.effectiveTotal),
+                "requested and effective particles on clamped systems"));
+
+            if (p.supported && p.unverifiedOnHardware) {
+                optimisation.metrics.push_back(unavailable(
+                    "BUDGET DEVICE VERIFICATION", "PENDING",
+                    "the hook compiles, but no device run has verified it here",
+                    ValueState::Unavailable));
+            }
+        }
+
         for (const auto& feature : o.features) {
+            // The particle budget has its dedicated rows above; the generic
+            // capability row would only duplicate (and could contradict) them.
+            if (feature.id == "cpu.particleBudget") continue;
             Metric metric;
             metric.label = feature.name;
             metric.value = feature.value;
@@ -1075,8 +1148,8 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
 
     model.sections.push_back(std::move(optimisation));
 
-    // --- NOT IMPLEMENTED IN v0.5 -------------------------------------------
-    model.planned.title = "NOT IMPLEMENTED IN v0.6";
+    // --- NOT IMPLEMENTED IN v0.7.1 -----------------------------------------
+    model.planned.title = "NOT IMPLEMENTED IN v0.7.1";
     model.planned.metrics.push_back(unavailable(
         "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
         "no verified compute-shader path exists on the supported platforms",
@@ -1092,12 +1165,6 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         "GAMEPLAY SKIPPING", "NEVER",
         "updates, triggers, physics, collision and input are never skipped",
         ValueState::Inactive));
-    model.planned.metrics.push_back(unavailable(
-        "PARTICLE CREATION CAP", "NOT WIRED",
-        "the clamp is implemented and tested, but this Geode 5.11.1 / GD 2.2081 "
-        "build has no verified particle-creation binding, so no particle draw is "
-        "intercepted",
-        ValueState::Unavailable));
 
     model.footer = "measurement, analysis and actuation stay separate | values without a source are marked unavailable";
     return model;

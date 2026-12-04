@@ -44,6 +44,7 @@
 #include "ParticleBudget.h"
 #include "RenderFilter.h"
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -84,13 +85,22 @@ private:
 
     bool m_isActive = false;
     ParticleBudgetConfig m_particleBudget;
-    size_t m_particleBudgetApplications = 0;
-    size_t m_particleBudgetRequestedTotal = 0;
-    size_t m_particleBudgetEffectiveTotal = 0;
+    /// Cumulative diagnostics. They are incremented once per particle-system
+    /// creation that was actually clamped, never per frame. Saturating addition
+    /// keeps a very long session from wrapping them.
+    uint64_t m_particleBudgetApplications = 0;
+    uint64_t m_particleBudgetRequestedTotal = 0;
+    uint64_t m_particleBudgetEffectiveTotal = 0;
     float m_clipMargin = kDefaultClipMargin;
     std::vector<std::string> m_optimizationHistory;
 
 public:
+    /// Saturating addition for the cumulative diagnostics counters, so a very
+    /// long session cannot wrap them. Exposed so the boundary is testable.
+    static uint64_t saturatingAdd(uint64_t value, uint64_t add) {
+        return (add > UINT64_MAX - value) ? UINT64_MAX : value + add;
+    }
+
     CPULiberationEngine(Profiler& profiler, LevelAnalyzer& analyzer);
     ~CPULiberationEngine() = default;
 
@@ -118,20 +128,25 @@ public:
     bool isFeatureApplied(OptimizationFeature feature) const;
 
     // --- Particle budget ---------------------------------------------------
-    void setParticleBudget(const ParticleBudgetConfig& config) { m_particleBudget = config; }
+    void setParticleBudget(const ParticleBudgetConfig& config) {
+        m_particleBudget = config;
+        m_particleBudget.maxParticles = sanitiseParticleBudgetCap(config.maxParticles);
+    }
     const ParticleBudgetConfig& particleBudget() const { return m_particleBudget; }
 
     // Diagnostics: how often the budget actually clamped a request. Incremented
     // only when the effective count differs from the request, so it stays
     // bounded by the number of particle systems created, not by frames.
     void recordParticleBudget(size_t requested, size_t effective) {
-        ++m_particleBudgetApplications;
-        m_particleBudgetRequestedTotal += requested;
-        m_particleBudgetEffectiveTotal += effective;
+        m_particleBudgetApplications = saturatingAdd(m_particleBudgetApplications, 1);
+        m_particleBudgetRequestedTotal =
+            saturatingAdd(m_particleBudgetRequestedTotal, static_cast<uint64_t>(requested));
+        m_particleBudgetEffectiveTotal =
+            saturatingAdd(m_particleBudgetEffectiveTotal, static_cast<uint64_t>(effective));
     }
-    size_t particleBudgetApplications() const { return m_particleBudgetApplications; }
-    size_t particleBudgetRequestedTotal() const { return m_particleBudgetRequestedTotal; }
-    size_t particleBudgetEffectiveTotal() const { return m_particleBudgetEffectiveTotal; }
+    uint64_t particleBudgetApplications() const { return m_particleBudgetApplications; }
+    uint64_t particleBudgetRequestedTotal() const { return m_particleBudgetRequestedTotal; }
+    uint64_t particleBudgetEffectiveTotal() const { return m_particleBudgetEffectiveTotal; }
     /// The count the caller may allocate: the request after the budget. Applied
     /// before the particle buffers are allocated.
     size_t budgetParticleCount(size_t requested) const {

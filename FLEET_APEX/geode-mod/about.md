@@ -3,11 +3,34 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
-FLEET APEX is a performance mod for Geometry Dash. v0.6 keeps everything that v0.4 measured and analysed, keeps the v0.5 actuation layer, and adds thermal intelligence: a device thermal condition that distinguishes throttling from a measured CPU/GPU bottleneck, benchmark environment metadata with comparability rules, and dashboard sections for both.
+FLEET APEX is a performance mod for Geometry Dash. v0.7.1 makes the v0.7.0 particle allocation budget genuinely usable and consent-controlled: the performance dashboard now has a particle-budget toggle, a validated cap selector, requested/effective diagnostics and an explicit platform availability message. The feature is OFF on a fresh install, requires an explicit player action that discloses the visual-density trade-off, persists across dashboard close, level exit and restart, and is never enabled by a profile, by AUTO optimisation or by thermal pressure.
 
-v0.6.1 makes iOS a first-class target: the mod builds as an iOS arm64 `.geode` package, `NSProcessInfo` provides the thermal condition, and benchmark metadata reports the platform as `iOS` rather than `macOS`.
+v0.6.1 made iOS a first-class target: the mod builds as an iOS arm64 `.geode` package, `NSProcessInfo` provides the thermal condition, and benchmark metadata reports the platform as `iOS` rather than `macOS`.
 
 Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
+
+## What v0.7.1 adds: runtime controls and truthful status
+
+### Particle budget control
+- A dedicated **PARTICLE BUDGET** toggle and **PARTICLE CAP** selector in the existing performance dashboard, reachable through the normal pause-menu APEX entry.
+- It shows the configured cap, the cap the runtime is using, the number of particle systems whose creation was actually clamped, the requested/effective totals, and the platform support message.
+- It distinguishes: unavailable on this platform, available but disabled, offered by PERFORMANCE with consent still required, consented but not confirmed, and applied with executor confirmation. These are never collapsed into AVAILABLE/UNAVAILABLE.
+- The cap is validated to a bounded range (default 1,500). A zero, negative or out-of-range saved value is rejected and replaced with the default; it is never applied.
+- The player's explicit consent and cap are stored through Geode saved values and survive dashboard close, level exit/restart, game restart and mod reload.
+
+### Profile and consent rules
+- BALANCED keeps visual-density reduction disabled; selecting BALANCED explicitly clears a previously granted budget consent, and the dashboard discloses that.
+- PERFORMANCE **offers** the budget but does not grant consent; enabling it remains a separate explicit player action.
+- CUSTOM preserves individual saved settings. AUTO never enables the budget.
+- Thermal pressure never grants visual-quality consent and never enables the budget.
+- Automatic optimisation never applies the particle budget.
+
+### Platform truth
+- macOS and iOS compile the `CCParticleSystemQuad::initWithTotalParticles` hook, but device verification is still outstanding.
+- Android ARM64/ARM32 and Windows x64 report the feature **UNAVAILABLE** because the binding is inlined there. The control is disabled and the dashboard states the reason.
+
+### Corrected claims
+- The mod description and the dashboard no longer say the particle-creation clamp is "NOT WIRED" or universally unavailable.
 
 ## What v0.6 adds: thermal intelligence
 
@@ -83,8 +106,10 @@ A sprite is not drawn when its draw provably cannot produce a pixel: an empty dr
 
 ### CPU Liberation — particle budget (wired in v0.7 on macOS and iOS)
 - The clamp rule is implemented and unit-tested: a requested particle count can be reduced before buffers would be allocated, and an invalid cap fails open instead of deleting an effect.
-- It is now wired into `CCParticleSystemQuad::initWithTotalParticles` on macOS and iOS, where the binding exposes a real, non-inlined address. On Android and Windows the binding is inlined, so there is no safe interception point and the capability reports unavailable there.
-- OFF by default and consent-gated (PERFORMANCE profile) because it reduces visual density. Automatic optimisation never enables it independently.
+- It is wired into `CCParticleSystemQuad::initWithTotalParticles` on macOS and iOS, where the binding exposes a real, non-inlined address. On Android and Windows the binding is inlined, so there is no safe interception point and the capability reports **unavailable** there; the dashboard control is disabled and says why.
+- OFF by default. Enabling it requires the player's explicit dashboard action, which discloses that newly created systems may show fewer particles. A profile never grants that consent: PERFORMANCE only offers it, BALANCED clears it when selected, and AUTO never enables it. Thermal pressure never grants it.
+- The player's choice and cap persist across dashboard close, level exit/restart, game restart and mod reload. Automatic optimisation never enables it independently.
+- Only newly created systems are affected; existing systems are not retroactively modified, and simulation, emission, motion and gameplay are untouched.
 
 ### Adaptive diagnostics workload
 - When frame intervals deteriorate, FLEET APEX slows **its own** analysis cadence and position-rescan slice, and restores them when performance recovers.

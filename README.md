@@ -7,6 +7,11 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
+Current release: **v0.7.1** on `feature/v0.7.1-runtime-controls`. It makes the
+v0.7.0 particle allocation budget reachable through the performance dashboard,
+with explicit consent, a validated cap, persisted choice and truthful
+platform status.
+
 ## Platforms
 
 | Platform | Package binary | Status |
@@ -32,10 +37,16 @@ Mach-O build platform and minimum version on Apple targets, and the packaged
   Windows (`K32GetProcessMemoryInfo`) and Apple targets (`task_info`). It is
   process memory, never Geometry Dash heap memory.
 - **GPU time.** Unavailable everywhere until a verified timer backend exists.
+- **Particle allocation budget.** Wired into
+  `CCParticleSystemQuad::initWithTotalParticles` on macOS and iOS; **unavailable**
+  on Android and Windows, where the binding is inlined and there is no safe
+  interception point. It is OFF on a fresh install, needs an explicit dashboard
+  action that discloses the lower visual particle density, and never follows a
+  profile, AUTO optimisation or thermal pressure. The dashboard shows the
+  configured and runtime cap, the clamped-system count and the requested /
+  effective particle totals. Device verification is still outstanding.
 - **Unimplemented features are stated, not simulated:** GPU compute filtering,
-  batch-filter and particle-render-assist activation, and the particle-allocation
-  budget on Android and Windows (the binding is inlined there, so there is no
-  safe interception point). The budget is wired on macOS and iOS.
+  batch-filter and particle-render-assist activation.
 
 ## Builds
 
@@ -46,7 +57,7 @@ CI (`.github/workflows/build.yml`) runs on push:
   `ui_presentation`, `ui_interaction`, `observability`;
 - the engine syntax gate: 16 translation units, `-Wall -Wextra -Werror`;
 - platform builds: Android arm64, Android arm32, Windows x64, macOS and iOS
-  arm64, each verifying the package it produced;
+  arm64, each verifying the package it produced and recording its SHA-256;
 - a classification job that fails the run when a required job did not succeed.
 
 The iOS job installs the Geode SDK for the exact `mod.json` version, builds
@@ -69,3 +80,6 @@ rendering or touch behaviour is claimed by CI.
 - Object movement is sampled in bounded slices rather than hooked per object.
 - Only the diagnostics workload can be reduced under measured thermal pressure;
   nothing that changes the visible frame is automated by default.
+- The macOS/iOS particle hook compiles, but no device test has verified hook
+  delivery or visual density on hardware. See
+  `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md`.

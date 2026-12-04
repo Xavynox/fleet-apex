@@ -186,9 +186,17 @@ std::string CPULiberationEngine::getStatus() const {
     const FeatureSpec& fastPath = OptimizationLayer::spec(OptimizationFeature::CpuSpriteFastPath);
     std::string status = std::string("IMPLEMENTED: ") + fastPath.id;
 
-    // The clamp exists and is tested, but no particle-creation binding is
-    // verified on all supported targets, so it is not wired and never applied.
-    status += "; particle budget clamp NOT WIRED into particle creation";
+    // Platform truth: the creation hook exists on macOS and iOS, where the
+    // binding has a real address, and is unavailable on Android/Windows. Being
+    // compiled is not the same as being applied; only the actuation layer's
+    // executor-confirmed state is reported as APPLIED.
+    const bool budgetApplied =
+        m_optimization != nullptr &&
+        m_optimization->isApplied(OptimizationFeature::CpuParticleBudget);
+    status += budgetApplied
+                  ? "; particle budget APPLIED (executor-confirmed)"
+                  : "; particle budget NOT APPLIED (off by default, explicit "
+                    "consent required; unavailable on Android and Windows)";
 
     if (m_optimization && m_optimization->diagnosticsReduced()) {
         status += "; diagnostics workload REDUCED";

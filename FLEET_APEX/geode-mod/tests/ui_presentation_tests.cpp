@@ -24,6 +24,7 @@
  *   ./ui_presentation_tests
  */
 
+#include "CPULiberationEngine.h"
 #include "FleetCore.h"
 #include "UI/EngineView.h"
 #include "UI/Presentation.h"
@@ -691,7 +692,156 @@ void test_optimisationFeaturesUnavailable() {
     const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
     REQUIRE(batch != nullptr);
     CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
-    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.6");
+    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.1");
+
+    // The stale "particle creation cap NOT WIRED" claim is gone: the budget
+    // has its own truthful rows in OPTIMISATION instead.
+    CHECK(findMetric(dashboard.planned, "PARTICLE CREATION CAP") == nullptr);
+    CHECK(findDashboardMetric(dashboard, "PARTICLE CREATION CAP") == nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Test 12b - particle budget states are distinct and truthful
+// ---------------------------------------------------------------------------
+void test_particleBudgetPresentation() {
+    g_currentTest = "particle budget presentation";
+
+    EngineView view;
+    view.optimization.available = true;
+    view.optimization.particleBudget.supported = true;
+    view.optimization.particleBudget.supportReason =
+        "available on macOS (hook installed); device verification pending";
+    view.optimization.particleBudget.configuredCap = 1500;
+    view.optimization.particleBudget.effectiveCap = 1500;
+
+    // Available but disabled: not the same as unavailable.
+    auto dashboard = buildDashboard(view, PresentationOptions{});
+    const auto* status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
+    REQUIRE(status != nullptr);
+    CHECK_EQ_STR(status->value, "AVAILABLE - DISABLED");
+    CHECK(status->state == ValueState::Inactive);
+
+    // The PERFORMANCE profile offers it, but consent is still required.
+    view.optimization.particleBudget.offerFromProfile = true;
+    dashboard = buildDashboard(view, PresentationOptions{});
+    status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
+    REQUIRE(status != nullptr);
+    CHECK_EQ_STR(status->value, "AVAILABLE - CONSENT REQUIRED");
+    CHECK(status->state == ValueState::Inactive);
+
+    // Consent saved, but the executor has not confirmed: never APPLIED.
+    view.optimization.particleBudget.consentEnabled = true;
+    dashboard = buildDashboard(view, PresentationOptions{});
+    status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
+    REQUIRE(status != nullptr);
+    CHECK_EQ_STR(status->value, "CONSENTED, NOT APPLIED");
+    CHECK(status->state == ValueState::Warning);
+
+    // Confirmed by the executor: APPLIED, with the clamp counters.
+    view.optimization.particleBudget.applied = true;
+    view.optimization.particleBudget.clampedSystems = 7;
+    view.optimization.particleBudget.requestedTotal = 21000;
+    view.optimization.particleBudget.effectiveTotal = 10500;
+    dashboard = buildDashboard(view, PresentationOptions{});
+    status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
+    REQUIRE(status != nullptr);
+    CHECK_EQ_STR(status->value, "APPLIED");
+    CHECK(status->state == ValueState::Measured);
+
+    const auto* clamps = findDashboardMetric(dashboard, "BUDGET CLAMPS");
+    REQUIRE(clamps != nullptr);
+    CHECK_EQ_STR(clamps->value, "7");
+    const auto* requests = findDashboardMetric(dashboard, "PARTICLE REQUESTS");
+    REQUIRE(requests != nullptr);
+    CHECK_EQ_STR(requests->value, "21000 -> 10500");
+    const auto* cap = findDashboardMetric(dashboard, "BUDGET CAP");
+    REQUIRE(cap != nullptr);
+    CHECK_EQ_STR(cap->value, "1500");
+    const auto* platform = findDashboardMetric(dashboard, "BUDGET PLATFORM");
+    REQUIRE(platform != nullptr);
+    CHECK_EQ_STR(platform->value, "SUPPORTED");
+
+    // Unsupported platform: disabled control, explicit reason, never APPLIED.
+    view.optimization.particleBudget.supported = false;
+    view.optimization.particleBudget.applied = false;
+    view.optimization.particleBudget.consentEnabled = true;
+    view.optimization.particleBudget.supportReason =
+        "unavailable on Android: the particle-creation binding is inlined";
+    dashboard = buildDashboard(view, PresentationOptions{});
+    status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
+    REQUIRE(status != nullptr);
+    CHECK_EQ_STR(status->value, "UNAVAILABLE");
+    CHECK(status->state == ValueState::Unavailable);
+    platform = findDashboardMetric(dashboard, "BUDGET PLATFORM");
+    REQUIRE(platform != nullptr);
+    CHECK_EQ_STR(platform->value, "UNSUPPORTED");
+    REQUIRE(!platform->noteLines.empty());
+    CHECK(platform->noteLines.at(0).find("unavailable on Android") == 0);
+
+    // Engine truth on this host: no verified hook, so no APPLIED and no
+    // runtime change from apply().
+    Harness h;
+    REQUIRE(h.start());
+    CHECK(!h.core.particleBudgetSupported());
+    CHECK(!h.core.particleBudgetSupportReason().empty());
+    CHECK(!h.core.apply(OptimizationFeature::CpuParticleBudget));
+    CHECK(!h.core.active(OptimizationFeature::CpuParticleBudget));
+    CHECK(!h.core.particleBudgetActive());
+
+    auto config = h.core.getConfig();
+    config.enableParticleBudget = true;
+    config.particleBudget = 0;   // invalid, must be rejected safely
+    h.core.setConfig(config);
+    CHECK(h.core.particleBudgetCap() == kDefaultParticleBudget);
+    config.particleBudget = static_cast<size_t>(1) << 40;
+    h.core.setConfig(config);
+    CHECK(h.core.particleBudgetCap() == kDefaultParticleBudget);
+    config.particleBudget = 2000;
+    h.core.setConfig(config);
+    CHECK(h.core.particleBudgetCap() == 2000);
+
+    // Diagnostics counters only move when a creation hook records a clamp;
+    // ordinary frames never count as a budget application.
+    CHECK(h.core.particleBudgetClampedSystems() == 0);
+    CHECK(h.core.particleBudgetRequestedTotal() == 0);
+    h.frames(4, 16.67);
+    CHECK(h.core.particleBudgetClampedSystems() == 0);
+    h.core.recordParticleBudget(5000, 1500);
+    CHECK(h.core.particleBudgetClampedSystems() == 1);
+    CHECK(h.core.particleBudgetRequestedTotal() == 5000);
+    CHECK(h.core.particleBudgetEffectiveTotal() == 1500);
+    h.core.recordParticleBudget(200, 200);
+    CHECK(h.core.particleBudgetClampedSystems() == 2);
+    CHECK(h.core.particleBudgetRequestedTotal() == 5200);
+
+    // Cumulative counters saturate instead of wrapping.
+    CHECK(CPULiberationEngine::saturatingAdd(UINT64_MAX, 1) == UINT64_MAX);
+    CHECK(CPULiberationEngine::saturatingAdd(UINT64_MAX - 1, 1) == UINT64_MAX);
+    CHECK(CPULiberationEngine::saturatingAdd(10, 5) == 15);
+
+    // Profile transitions: PERFORMANCE neither grants nor clears an explicit
+    // choice, CUSTOM preserves it, and selecting BALANCED clears it.
+    auto profileConfig = h.core.getConfig();
+    profileConfig.enableParticleBudget = true;
+    profileConfig.particleBudget = 1200;
+    profileConfig.defaultMode = AdaptiveEngine::PerformanceMode::SAFE;
+    h.core.setConfig(profileConfig);
+    CHECK(h.core.getConfig().enableParticleBudget);   // unrelated write kept it
+    profileConfig.defaultMode = AdaptiveEngine::PerformanceMode::PERFORMANCE;
+    h.core.setConfig(profileConfig);
+    CHECK(h.core.getConfig().enableParticleBudget);   // offer, not consent
+    profileConfig.defaultMode = AdaptiveEngine::PerformanceMode::CUSTOM;
+    h.core.setConfig(profileConfig);
+    CHECK(h.core.getConfig().enableParticleBudget);   // preserved by CUSTOM
+    profileConfig.defaultMode = AdaptiveEngine::PerformanceMode::BALANCED;
+    h.core.setConfig(profileConfig);
+    CHECK(!h.core.getConfig().enableParticleBudget);  // BALANCED clears it
+
+    // Session exit and shutdown restore the runtime state.
+    h.core.onLevelExit();
+    CHECK(!h.core.particleBudgetActive());
+    h.core.shutdown();
+    CHECK(!h.core.particleBudgetActive());
 }
 
 // ---------------------------------------------------------------------------
@@ -708,6 +858,8 @@ void test_preferencePersistence() {
     prefs.showLevelDetails = false;
     prefs.showEngineStatus = true;
     prefs.refreshHz = 8;
+    prefs.particleBudgetEnabled = true;
+    prefs.particleBudgetCap = 2000;
     savePreferences(store, prefs);
 
     const Preferences loaded = loadPreferences(store, false);
@@ -717,6 +869,8 @@ void test_preferencePersistence() {
     CHECK(!loaded.showLevelDetails);
     CHECK(loaded.showEngineStatus);
     CHECK(loaded.refreshHz == 8);
+    CHECK(loaded.particleBudgetEnabled);
+    CHECK(loaded.particleBudgetCap == 2000);
 
     // Corruption is clamped, never trusted.
     MemoryStore corrupt;
@@ -729,6 +883,40 @@ void test_preferencePersistence() {
     MemoryStore corruptLow;
     corruptLow.put(kKeyRefreshHz, "-5");
     CHECK(loadPreferences(corruptLow, false).refreshHz == kMinRefreshHz);
+
+    // A corrupt particle cap is rejected safely, never applied as zero.
+    MemoryStore corruptBudget;
+    corruptBudget.put(kKeyParticleBudgetCap, "0");
+    CHECK(loadPreferences(corruptBudget, false).particleBudgetCap ==
+          static_cast<int>(kDefaultParticleBudget));
+    corruptBudget.put(kKeyParticleBudgetCap, "-50");
+    CHECK(loadPreferences(corruptBudget, false).particleBudgetCap ==
+          static_cast<int>(kDefaultParticleBudget));
+    corruptBudget.put(kKeyParticleBudgetCap, "999999");
+    CHECK(loadPreferences(corruptBudget, false).particleBudgetCap ==
+          static_cast<int>(kDefaultParticleBudget));
+
+    // Consent defaults to OFF on a fresh install and stays OFF unless saved.
+    MemoryStore fresh;
+    CHECK(!loadPreferences(fresh, false).particleBudgetEnabled);
+
+    // Changing unrelated presentation preferences never enables consent.
+    Preferences unrelated;
+    unrelated.hudVisible = true;
+    unrelated.showGraph = false;
+    unrelated.refreshHz = 2;
+    savePreferences(fresh, unrelated);
+    const Preferences unrelatedLoaded = loadPreferences(fresh, false);
+    CHECK(!unrelatedLoaded.particleBudgetEnabled);
+    CHECK(unrelatedLoaded.particleBudgetCap ==
+          static_cast<int>(kDefaultParticleBudget));
+
+    CHECK(nextParticleBudgetCap(500) == 1000);
+    CHECK(nextParticleBudgetCap(3000) == 500);
+    CHECK(nextParticleBudgetCap(0) == static_cast<int>(kDefaultParticleBudget));
+    CHECK_EQ_STR(particleCapName(1500), "1500 PARTICLES");
+    CHECK_EQ_STR(particleCapName(0),
+                 std::to_string(kDefaultParticleBudget) + " PARTICLES");
 
     MemoryStore corruptMid;
     corruptMid.put(kKeyRefreshHz, "60");
@@ -934,6 +1122,7 @@ int main() {
     test_hudVisibility();
     test_dashboardDoesNotResetEngine();
     test_optimisationFeaturesUnavailable();
+    test_particleBudgetPresentation();
     test_preferencePersistence();
     test_emptySnapshots();
     test_longRunningBounded();

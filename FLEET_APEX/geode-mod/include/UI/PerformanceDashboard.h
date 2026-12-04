@@ -141,6 +141,12 @@ private:
     void onToggleEngineStatus(cocos2d::CCObject* sender);
     void onCycleAnchor(cocos2d::CCObject* sender);
     void onCycleRate(cocos2d::CCObject* sender);
+    /// Explicit consent toggle for the particle allocation budget. The control
+    /// is disabled on a platform with no verified creation hook.
+    void onToggleParticleBudget(cocos2d::CCObject* sender);
+    void onCycleParticleCap(cocos2d::CCObject* sender);
+    /// Push the particle-budget preferences into the engine configuration.
+    void applyParticleBudgetPreference(const ui::Preferences& prefs);
 };
 
 } // namespace fleetapex

@@ -1,6 +1,6 @@
-# FLEET APEX Architecture (v0.6)
+# FLEET APEX Architecture (v0.7.1)
 
-This document describes the **C++ / Geode** mod as it exists at v0.6.1. Earlier
+This document describes the **C++ / Geode** mod as it exists at v0.7.1. Earlier
 revisions of this file described a Python prototype and a roadmap that the code no
 longer follows; that description was wrong and has been replaced.
 
@@ -133,10 +133,12 @@ FLEET APEX's own diagnostics workload.
   strict per-frame budget. The budget is reset each frame; past it the hook
   falls back to the stock path.
 - **ParticleBudget** clamps a requested particle count before buffers would
-  be allocated and fails open on an invalid cap. It is NOT wired into particle
-  creation: Geode 5.11.1 exposes no creation binding verified on all four
-  targets, so the caller never reaches it in production and the capability
-  table reports it as not implemented.
+  be allocated and fails open on an invalid cap. It is wired into
+  `CCParticleSystemQuad::initWithTotalParticles` on macOS and iOS, where the
+  Geode 5.11.1 binding has a real, non-inlined address. On Android and
+  Windows the binding is inlined, so the capability is **unavailable** there,
+  the dashboard control is disabled and the reason is shown. Compiled support
+  is not device verification: no hardware run has confirmed the hook yet.
 - **GpuTimerRing** issues at most one query per frame behind a
   `GpuQueryBackend` seam, polls instead of waiting, and rejects disjoint or
   invalid results. Samples feed `Profiler::recordGpuTime`, a metric separate
@@ -241,14 +243,19 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
 - presentation of every measurement state and every optimisation state;
 - HUD suppression, draggable entry and dashboard scroll restoration.
 
-## Implemented in v0.6
+## Implemented in v0.6–v0.7.1
 
 - **CPU Liberation sprite draw fast-path** (`CCSprite::draw`), enabled by
   default because it cannot change the visible frame.
 - **Particle allocation budget**, wired into `CCParticleSystemQuad::initWithTotalParticles`
   on macOS and iOS (the binding is inlined on Android and Windows, so it is
-  unavailable there). OFF by default and consent-gated because it reduces visual
-  density.
+  unavailable there and the control is disabled). OFF by default and requiring
+  an explicit player consent, because it reduces visual density; a profile only
+  offers it, and AUTO never enables it.
+- **v0.7.1 particle-budget controls**: dashboard toggle and bounded cap
+  selector, requested/effective diagnostics, persisted consent and cap, and
+  executor-confirmed application. Session exit, shutdown and a cap change
+  reconcile the runtime cap before reporting it.
 - **Adaptive diagnostics workload**, reducing only FLEET APEX's own work.
 - **Batch render filter predicate**, plus the GPU query ring and the process
   memory probe, behind seams that report unavailable when unsupported. Process
@@ -340,6 +347,9 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   non-invasive API can be shown to work on the supported target.
 - **Verified particle-creation interception on Android and Windows.** Only if a
   non-inlined binding appears in a future Geode release.
+- **Device verification of the macOS/iOS particle hook.** It compiles and is
+  off by default, but hook delivery and visual density on real hardware are
+  unverified until a device run is recorded.
 
 Stages 5–7 and v0.6 are implemented at the scope described above; nothing
 remaining is claimed to exist.

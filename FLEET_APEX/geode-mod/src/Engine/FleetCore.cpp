@@ -50,6 +50,7 @@ bool FleetCore::initialize() {
     m_profiler->setHistorySize(m_config.frameHistorySize);
     m_adaptiveEngine->setPerformanceMode(m_config.defaultMode);
     m_adaptiveEngine->setTargetFrameRate(60.0);
+    m_policyMode = m_config.defaultMode;
     applyOptimizationPolicy();
 
     m_sessionState = SessionState::NONE;
@@ -67,8 +68,21 @@ bool FleetCore::initialize() {
 void FleetCore::shutdown() {
     if (m_status == InitStatus::NOT_INITIALIZED) return;
 
+    // Restore every runtime switch before tearing the subsystems down, so a
+    // shutdown cannot leave the particle cap (or the sprite fast-path) active.
+    if (m_adaptiveEngine) {
+        m_adaptiveEngine->endSession();
+        ParticleBudgetConfig budget;
+        budget.enabled = false;
+        budget.maxParticles = m_config.particleBudget;
+        m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
+        m_adaptiveEngine->optimization().reset();
+    }
+    m_spriteFastPathActive = false;
+    m_diagnosticsWorkloadActive = false;
+    m_particleBudgetActive = false;
+
     m_status = InitStatus::NOT_INITIALIZED;
-    if (m_adaptiveEngine) m_adaptiveEngine->endSession();
     m_sessionState = SessionState::NONE;
     m_paused = false;
     m_callbackInFlight = false;
@@ -116,7 +130,7 @@ bool FleetCore::available(OptimizationFeature feature) const {
             // Verified on Apple platforms, where CCParticleSystemQuad::
             // initWithTotalParticles has a hookable address. The binding is
             // inlined on Android and Windows, so there is no safe interception
-            // point there.
+            // point there, and no guessed address is ever used.
 #if defined(__APPLE__)
             return true;
 #else
@@ -157,12 +171,17 @@ bool FleetCore::apply(OptimizationFeature feature) {
         case OptimizationFeature::CpuParticleBudget:
 #if defined(__APPLE__)
             if (m_particleBudgetActive) return false;
+            // The capability exists on Apple platforms, but applying it still
+            // requires the player's explicit consent. A capability is not
+            // permission, and a profile is not consent.
+            if (!m_config.enableParticleBudget) return false;
+            if (!m_adaptiveEngine) return false;
             m_particleBudgetActive = true;
             // Keep the allocation cap in sync with the confirmed state.
-            if (m_adaptiveEngine) {
+            {
                 ParticleBudgetConfig budget;
                 budget.enabled = true;
-                budget.maxParticles = m_config.particleBudget;
+                budget.maxParticles = particleBudgetCap();
                 m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
             }
             return true;
@@ -199,7 +218,7 @@ bool FleetCore::rollback(OptimizationFeature feature) {
             if (m_adaptiveEngine) {
                 ParticleBudgetConfig budget;
                 budget.enabled = false;
-                budget.maxParticles = m_config.particleBudget;
+                budget.maxParticles = particleBudgetCap();
                 m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
             }
             return true;
@@ -239,6 +258,58 @@ bool FleetCore::active(OptimizationFeature feature) const {
     return false;
 }
 
+bool FleetCore::particleBudgetSupported() const {
+    return available(OptimizationFeature::CpuParticleBudget);
+}
+
+std::string FleetCore::particleBudgetSupportReason() const {
+#if defined(__APPLE__)
+#if defined(FLEET_APEX_IOS)
+    return "available on iOS arm64 (hook installed); device verification pending";
+#else
+    return "available on macOS (hook installed); device verification pending";
+#endif
+#elif defined(__ANDROID__)
+    return "unavailable on Android: the particle-creation binding is inlined, "
+           "so there is no safe hookable address";
+#elif defined(_WIN32)
+    return "unavailable on Windows: the particle-creation binding is inlined, "
+           "so there is no safe hookable address";
+#else
+    return "unavailable on this platform: no verified particle-creation hook";
+#endif
+}
+
+size_t FleetCore::particleBudgetCap() const {
+    return sanitiseParticleBudgetCap(m_config.particleBudget);
+}
+
+size_t FleetCore::particleBudgetEffectiveCap() const {
+    if (!m_adaptiveEngine) return particleBudgetCap();
+    return sanitiseParticleBudgetCap(
+        m_adaptiveEngine->cpuLiberation().particleBudget().maxParticles);
+}
+
+uint64_t FleetCore::particleBudgetClampedSystems() const {
+    if (!m_adaptiveEngine) return 0;
+    return m_adaptiveEngine->cpuLiberation().particleBudgetApplications();
+}
+
+uint64_t FleetCore::particleBudgetRequestedTotal() const {
+    if (!m_adaptiveEngine) return 0;
+    return m_adaptiveEngine->cpuLiberation().particleBudgetRequestedTotal();
+}
+
+uint64_t FleetCore::particleBudgetEffectiveTotal() const {
+    if (!m_adaptiveEngine) return 0;
+    return m_adaptiveEngine->cpuLiberation().particleBudgetEffectiveTotal();
+}
+
+void FleetCore::recordParticleBudget(size_t requested, size_t effective) {
+    if (!m_adaptiveEngine) return;
+    m_adaptiveEngine->cpuLiberation().recordParticleBudget(requested, effective);
+}
+
 void FleetCore::updatePlatform() {
 #if defined(__ANDROID__)
     m_platform = Platform::Android;
@@ -276,12 +347,58 @@ const char* FleetCore::sessionStateName(SessionState state) {
 }
 
 void FleetCore::setConfig(const Config& config) {
+    const AdaptiveEngine::PerformanceMode previousMode = m_config.defaultMode;
+
     m_config = config;
+    // Validate the saved/configured cap on the way in. An invalid value is
+    // replaced with the default; it is never applied and never removes effects.
+    m_config.particleBudget = sanitiseParticleBudgetCap(config.particleBudget);
+
     if (m_status == InitStatus::READY) {
-        m_profiler->setProfilingEnabled(config.enableProfiling);
-        m_profiler->setHistorySize(config.frameHistorySize);
-        m_adaptiveEngine->setPerformanceMode(config.defaultMode);
+        m_profiler->setProfilingEnabled(m_config.enableProfiling);
+        m_profiler->setHistorySize(m_config.frameHistorySize);
+        m_adaptiveEngine->setPerformanceMode(m_config.defaultMode);
+
+        // A profile *selection* is a real transition. A different mode applies
+        // the preset's disclosed rules once; an unchanged mode is not
+        // re-applied on every unrelated preference write.
+        if (previousMode != m_config.defaultMode) {
+            applyProfileSelection(m_config.defaultMode);
+        }
         applyOptimizationPolicy();
+    } else {
+        m_policyMode = m_config.defaultMode;
+    }
+}
+
+void FleetCore::applyProfileSelection(AdaptiveEngine::PerformanceMode mode) {
+    if (!m_adaptiveEngine) return;
+
+    PerformanceProfile profile = PerformanceProfile::Balanced;
+    switch (mode) {
+        case AdaptiveEngine::PerformanceMode::SAFE:
+        case AdaptiveEngine::PerformanceMode::BALANCED:
+            profile = PerformanceProfile::Balanced;
+            break;
+        case AdaptiveEngine::PerformanceMode::PERFORMANCE:
+        case AdaptiveEngine::PerformanceMode::TURBO:
+            profile = PerformanceProfile::Performance;
+            break;
+        case AdaptiveEngine::PerformanceMode::CUSTOM:
+            profile = PerformanceProfile::Custom;
+            break;
+    }
+
+    m_adaptiveEngine->optimization().setProfile(profile);
+    m_policyMode = mode;
+
+    // Disclosed profile rule: BALANCED means no visual-density reduction, so
+    // selecting it clears a previously granted particle-budget consent. This is
+    // an explicit profile action, not a silent override of an unrelated
+    // preference, and the dashboard states it. PERFORMANCE only offers consent;
+    // AUTO and CUSTOM never grant or clear it here.
+    if (profile == PerformanceProfile::Balanced) {
+        m_config.enableParticleBudget = false;
     }
 }
 
@@ -291,7 +408,9 @@ void FleetCore::applyOptimizationPolicy() {
     OptimizationLayer::Policy policy = m_adaptiveEngine->optimization().policy();
 
     // Config flags drive the policy. Nothing is applied by setting a flag:
-    // every action still passes the capability check in the layer.
+    // every action still passes the capability check in the layer. The profile
+    // itself is only changed by setConfig()'s explicit transition path, so an
+    // unrelated preference write cannot silently rewrite a profile.
     policy.automationEnabled = m_config.enableAutoOptimization;
     policy.cpuSpriteFastPath = m_config.enableSpriteFastPath;
     policy.cpuParticleBudget = m_config.enableParticleBudget;
@@ -300,27 +419,19 @@ void FleetCore::applyOptimizationPolicy() {
     policy.gpuTimer = m_config.enableGpuTimer;
     policy.gpuParticleRenderAssist = m_config.enableGpuParticleRenderAssist;
 
-    switch (m_config.defaultMode) {
-        case AdaptiveEngine::PerformanceMode::SAFE:
-        case AdaptiveEngine::PerformanceMode::BALANCED:
-            policy.profile = PerformanceProfile::Balanced;
-            break;
-        case AdaptiveEngine::PerformanceMode::PERFORMANCE:
-        case AdaptiveEngine::PerformanceMode::TURBO:
-            policy.profile = PerformanceProfile::Performance;
-            break;
-        case AdaptiveEngine::PerformanceMode::CUSTOM:
-            policy.profile = PerformanceProfile::Custom;
-            break;
-    }
-
     m_adaptiveEngine->optimization().setPolicy(policy);
 
     // Particle budget is applied before buffers are allocated by the creation
-    // hook, so the configuration lives on the CPU engine.
+    // hook, so the configuration lives on the CPU engine. The cap was
+    // validated by setConfig() and is sanitised again here, so the runtime
+    // cap can never differ from what the dashboard reports.
+    const bool budgetWasApplied = m_adaptiveEngine->optimization().isApplied(
+        OptimizationFeature::CpuParticleBudget);
+    const size_t previousRuntimeCap =
+        m_adaptiveEngine->cpuLiberation().particleBudget().maxParticles;
     ParticleBudgetConfig budget;
-    budget.enabled = m_config.enableParticleBudget;
-    budget.maxParticles = m_config.particleBudget;
+    budget.enabled = m_config.enableParticleBudget && particleBudgetSupported();
+    budget.maxParticles = particleBudgetCap();
     m_adaptiveEngine->cpuLiberation().setParticleBudget(budget);
 
     // A manual setting is a real switch, not a wish: reconcile the confirmed
@@ -341,9 +452,21 @@ void FleetCore::applyOptimizationPolicy() {
     for (const Wanted& entry : wanted) {
         const bool isApplied = layer.isApplied(entry.feature);
         if (entry.want && !isApplied) {
-            layer.apply(entry.feature, "enabled by the player's setting");
+            layer.apply(entry.feature, "enabled by the player's explicit setting");
         } else if (!entry.want && isApplied) {
             layer.rollback(entry.feature);
+        }
+    }
+
+    // Configured and active caps must never drift apart. A cap change while
+    // the feature is applied is reconciled through rollback and re-apply, so
+    // the new cap is only reported after the executor confirmed it.
+    if (budgetWasApplied &&
+        layer.isApplied(OptimizationFeature::CpuParticleBudget) &&
+        previousRuntimeCap != particleBudgetCap()) {
+        if (layer.rollback(OptimizationFeature::CpuParticleBudget)) {
+            layer.apply(OptimizationFeature::CpuParticleBudget,
+                        "particle cap changed by the player", 0.0, false);
         }
     }
 }

@@ -16,6 +16,8 @@
 
 #include <string>
 
+#include "ParticleBudget.h"
+
 namespace fleetapex {
 namespace ui {
 
@@ -38,6 +40,13 @@ struct Preferences {
     bool showEngineStatus = true;
     /// Dashboard/HUD refresh rate in Hz. Restricted to kRefreshOptions.
     int refreshHz = 4;
+
+    /// The player's EXPLICIT consent to the particle allocation budget.
+    /// Never granted by a profile, never on a fresh install.
+    bool particleBudgetEnabled = false;
+    /// Player-selectable cap. Validated against the engine's bounded range;
+    /// an invalid or zero value falls back to the default.
+    int particleBudgetCap = static_cast<int>(kDefaultParticleBudget);
 };
 
 /// Every stored refresh rate must be one of these; anything else is clamped to
@@ -54,6 +63,8 @@ constexpr char kKeyGraphVisible[] = "fleet-apex.ui.graph";
 constexpr char kKeyLevelDetails[] = "fleet-apex.ui.levelDetails";
 constexpr char kKeyEngineStatus[] = "fleet-apex.ui.engineStatus";
 constexpr char kKeyRefreshHz[] = "fleet-apex.ui.refreshHz";
+constexpr char kKeyParticleBudgetEnabled[] = "fleet-apex.ui.particleBudgetEnabled";
+constexpr char kKeyParticleBudgetCap[] = "fleet-apex.ui.particleBudgetCap";
 
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
@@ -76,13 +87,17 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible);
 /// Write preferences after sanitising them.
 void savePreferences(PreferenceStore& store, const Preferences& prefs);
 
-/// Cycle helpers for the two cyclical controls.
+/// Cycle helpers for the cyclical controls.
 HudAnchor nextAnchor(HudAnchor anchor);
 int nextRefreshRate(int currentHz);
+/// Next bounded particle cap. An invalid current value maps to the default.
+int nextParticleBudgetCap(int currentCap);
 
 /// Human-readable anchor/refresh labels for the controls.
 const char* anchorName(HudAnchor anchor);
 std::string refreshName(int hz);
+/// Formatted cap label ("1500 PARTICLES").
+std::string particleCapName(int cap);
 
 /// Process-wide preferences. Presentation only; the engine never reads these.
 Preferences& current();

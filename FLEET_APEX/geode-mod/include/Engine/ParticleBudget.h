@@ -32,6 +32,27 @@ namespace fleetapex {
 /// degenerate emitters.
 constexpr size_t kDefaultParticleBudget = 1500;
 
+/// Bounds for a player-selectable cap. A cap outside this range (including a
+/// corrupt zero) is rejected and replaced with the default instead of being
+/// applied: a zero cap would otherwise silently delete every effect.
+constexpr size_t kMinParticleBudgetCap = 128;
+constexpr size_t kMaxParticleBudgetCap = 20000;
+
+/// The bounded values the dashboard cycles through. All of them lie inside
+/// [kMinParticleBudgetCap, kMaxParticleBudgetCap].
+constexpr size_t kParticleBudgetOptions[] = {500, 1000, 1500, 2000, 3000};
+constexpr size_t kParticleBudgetOptionCount = 5;
+
+/// Validate a requested cap. Returns the cap itself when it is inside the
+/// supported range, otherwise the default. Invalid configuration therefore
+/// fails safe instead of removing particles.
+inline size_t sanitiseParticleBudgetCap(size_t requested) {
+    if (requested < kMinParticleBudgetCap || requested > kMaxParticleBudgetCap) {
+        return kDefaultParticleBudget;
+    }
+    return requested;
+}
+
 struct ParticleBudgetConfig {
     /// Disabled by default: no player opted in.
     bool enabled = false;
@@ -40,8 +61,9 @@ struct ParticleBudgetConfig {
 
 /// Requested count after the budget.
 ///
-/// Disabled -> `requested` unchanged. Enabled -> min(requested, cap), but a
-/// zero cap fails open (returns `requested`) instead of deleting the effect.
+/// Disabled -> `requested` unchanged. Enabled -> min(requested, cap), but an
+/// invalid cap (including zero) fails open (returns `requested`) instead of
+/// deleting the effect.
 size_t applyParticleBudget(size_t requested, const ParticleBudgetConfig& config);
 
 /// True when `applyParticleBudget` would actually reduce the request, so the
@@ -50,6 +72,10 @@ bool particleBudgetReducesDensity(size_t requested, const ParticleBudgetConfig& 
 
 /// True when the configuration would do anything at all.
 bool particleBudgetActive(const ParticleBudgetConfig& config);
+
+/// The next bounded selectable cap after `current`: a deterministic cycle
+/// over kParticleBudgetOptions. An invalid current value maps to the default.
+size_t nextParticleBudgetCap(size_t current);
 
 } // namespace fleetapex
 

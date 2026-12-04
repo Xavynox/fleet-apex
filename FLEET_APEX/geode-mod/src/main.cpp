@@ -63,6 +63,7 @@
 #include "RenderFilter.h"
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
+#include "UI/UIPreferences.h"
 
 using namespace geode::prelude;
 using namespace cocos2d;
@@ -115,6 +116,12 @@ $on_mod(Loaded) {
     log::info("{} mod: Loaded event entered", kUiLog);
 
     try {
+        // Presentation preferences are stored separately from engine config.
+        // Load them first so a saved, explicit particle-budget consent is part
+        // of the engine's initial configuration. On a fresh install they are
+        // OFF and the default cap, never an implicit opt-in.
+        ui::loadPreferencesFromMod(kHudVisibleOnFreshInstall);
+
         // Initialize core with the v0.5 defaults: measurement on, automatic
         // optimisation opt-in and therefore off, and only the switches that
         // cannot change the visible frame enabled by default.
@@ -132,7 +139,9 @@ $on_mod(Loaded) {
         config.enableSpriteFastPath = true;
         config.enableDiagnosticsWorkload = true;
         config.enableGpuTimer = true;
-        config.enableParticleBudget = false;
+        config.enableParticleBudget = ui::current().particleBudgetEnabled;
+        config.particleBudget =
+            sanitiseParticleBudgetCap(static_cast<size_t>(ui::current().particleBudgetCap));
         config.enableGpuBatchFilter = false;
         config.enableGpuParticleRenderAssist = false;
 
@@ -163,15 +172,16 @@ $on_mod(Loaded) {
             return;
         }
 
-        // Presentation preferences are stored separately from engine config.
         // The HUD starts visible on a fresh install (kHudVisibleOnFreshInstall);
         // a saved value always wins, so player choices are never reset.
-        ui::loadPreferencesFromMod(kHudVisibleOnFreshInstall);
-
         log::info("{} mod: engine ready; initial UI state hud={} anchor={} graph={} level={} engine={} rate={}Hz",
                   kUiLog, ui::current().hudVisible, static_cast<int>(ui::current().hudAnchor),
                   ui::current().showGraph, ui::current().showLevelDetails,
                   ui::current().showEngineStatus, ui::current().refreshHz);
+        log::info("{} mod: particle budget consent={} cap={} supported={}",
+                  kUiLog, ui::current().particleBudgetEnabled,
+                  ui::current().particleBudgetCap,
+                  g_core->particleBudgetSupported());
         log::info("{} mod: engine initialized successfully", kUiLog);
         log::info("{} mod: thermal source supported={}", kUiLog,
                   g_thermalSource.supported());
@@ -362,7 +372,8 @@ class $modify(APEXParticleSystemQuad, cocos2d::CCParticleSystemQuad) {
                 effective = static_cast<unsigned int>(
                     fleetapex::applyParticleBudget(requested, liberation.particleBudget()));
                 if (effective != requested) {
-                    liberation.recordParticleBudget(requested, effective);
+                    // Counted once per clamped system creation, never per frame.
+                    g_core->recordParticleBudget(requested, effective);
                 }
             } catch (...) {
                 // Fail open: never break particle creation.
