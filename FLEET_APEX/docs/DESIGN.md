@@ -259,6 +259,15 @@ Verified by the host suites (all compiled with `-Wall -Wextra -Werror`):
   STATUS optimisation-layer row reports the live actuation layer, a measured
   GPU sample is shown as measured, and the HUD rebuilds its row set when the
   line set changes.
+- **Dashboard and pause-menu interaction.** The draggable APEX entry claims
+  touches above the pause menu's own buttons (priority −500), so its placement
+  and its drop must keep its button rectangle clear of the pause-menu column;
+  the placement tries every escape and only accepts a clear centre. A second
+  finger is refused while a gesture is tracked. A preference change defers the
+  node rebuild to the next update tick, because rebuilding inside a `CCMenu`
+  item callback deletes the menu that Cocos2d is still executing. All three
+  are device-unverified: they are decisions made in code, not observed touch
+  dispatch.
 
 ## Implemented in v0.6–v0.7.1
 

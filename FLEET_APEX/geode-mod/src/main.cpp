@@ -712,6 +712,11 @@ public:
     bool ccTouchBegan(cocos2d::CCTouch* touch, cocos2d::CCEvent* event) override {
         (void)event;
         if (!touch || !isVisible() || !m_sprite) return false;
+        // Already tracking a touch: a second finger inside the button must not
+        // replace the gesture. Accepting it reset the drag origin and made
+        // both releases dispatch the handler, so a two-finger tap could open
+        // the dashboard twice.
+        if (m_tracking) return false;
 
         const cocos2d::CCPoint local = convertTouchToNodeSpace(touch);
         const cocos2d::CCSize size = getContentSize();

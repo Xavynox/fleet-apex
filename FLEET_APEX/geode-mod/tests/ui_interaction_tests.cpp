@@ -207,6 +207,38 @@ void testPauseMenuAreaIsAvoided() {
     CHECK(phoneRect.origin.y + phoneRect.size.height <= phoneHeight);
 }
 
+void testCloseWindowStillClearsPauseColumn() {
+    beginTest("APEX entry: a narrow window drop still clears the pause column");
+
+    const Size button{88.f, 40.f};
+    const float width = 240.f;
+    const float height = 400.f;
+
+    // A feasible window that the old single-escape placement could not solve:
+    // the one escape it tried was clamped straight back into the column, so the
+    // entry stayed on top of RESUME with its priority -500 touch. The drop at
+    // the window centre reproduces it.
+    const Rect reserved = fleetapex::ui::pauseMenuControlArea(width, height);
+    const Point dropped = fleetapex::ui::placeApexCentre(
+        {width * 0.5f, height * 0.5f}, width, height, button,
+        fleetapex::ui::kApexEdgeMargin);
+    const Rect placed = fleetapex::ui::apexButtonRect(dropped, button);
+    CHECK(!placed.intersects(reserved));
+    CHECK(placed.origin.x >= 0.f);
+    CHECK(placed.origin.y >= 0.f);
+    CHECK(placed.origin.x + placed.size.width <= width);
+    CHECK(placed.origin.y + placed.size.height <= height);
+
+    // A drag that ends inside the pause column is placed out of it too, so the
+    // save that follows cannot leave the entry covering the pause buttons.
+    const Point start{width - 52.f, height - 26.f};
+    const DragUpdate ontoColumn = fleetapex::ui::updateApexDrag(
+        start, {start.x, start.y}, {width * 0.5f, height * 0.5f}, false, width, height,
+        button, fleetapex::ui::kApexEdgeMargin);
+    CHECK(ontoColumn.dragging);
+    CHECK(!fleetapex::ui::apexButtonRect(ontoColumn.centre, button).intersects(reserved));
+}
+
 void testPersistenceAcrossResolutions() {
     beginTest("APEX entry: position persists and follows the window size");
 
@@ -483,6 +515,7 @@ void run() {
     testDefaultAndTap();
     testDragMovesAndClamps();
     testPauseMenuAreaIsAvoided();
+    testCloseWindowStillClearsPauseColumn();
     testPersistenceAcrossResolutions();
     testScrollMath();
     testScrollSurvivesRebuild();

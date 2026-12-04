@@ -563,6 +563,70 @@ void test_shutdownReleasesGpuTimer() {
     CHECK(h.core.optimization().isApplied(OptimizationFeature::GpuTimer));
 }
 
+// ---------------------------------------------------------------------------
+// A simulated runtime sequence: steady frames, spikes, pause/resume, a level
+// transition and a shutdown. DETERMINISTIC SIMULATION of the runtime path, not a
+// device run: it verifies the state machine the runtime drives, not on-device
+// timing.
+// ---------------------------------------------------------------------------
+void test_simulatedRuntimeSequence() {
+    g_currentTest = "simulated runtime sequence";
+    Harness h;
+    CHECK(h.start());
+
+    h.core.onLevelLoadStarted("Runtime", 155);
+    for (int i = 0; i < 40; ++i) {
+        h.core.onObjectAdded(i, (i % 8) * 100, (i / 8) * 100, 1);
+    }
+    h.core.onLevelLoadComplete();
+
+    // 60 steady frames at exactly 16.67 ms: mean frame time and FPS must agree.
+    h.frames(60, 16.67);
+    const auto steady = h.core.getProfiler().getSnapshot().current;
+    CHECK(steady.frameTimeMs > 16.6 && steady.frameTimeMs < 16.8);
+    CHECK(steady.fps > 59.0 && steady.fps < 60.1);
+    CHECK_NEAR(steady.fps, 1000.0 / steady.frameTimeMs, 1e-3);
+
+    // Two spikes. The window is 120 samples, so both are still retained and
+    // counted, and the newest observation is the 60 ms one.
+    h.frames(1, 35.0);
+    h.frames(1, 60.0);
+    const auto& snapshot = h.core.getProfiler().getSnapshot();
+    CHECK(snapshot.current.frameTimeMs >= 59.9);
+    CHECK(snapshot.current.spikeCount == 2);
+    CHECK(snapshot.recentSpikeIndex >= 0);
+    // 62 observations, and the first of them only established the baseline.
+    CHECK(snapshot.frameSamples == 61);
+
+    // Pause: frames are not measured, and the first post-resume observation
+    // re-establishes the baseline instead of committing the pause as a frame.
+    h.core.onGameplayPaused();
+    h.frames(5, 16.67);
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+    h.core.onGameplayResumed();
+    h.frames(2, 16.67);
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 1);
+    CHECK_NEAR(h.core.getProfiler().getSnapshot().current.frameTimeMs, 16.67, 1e-6);
+
+    // Level transition: nothing from the old level may leak into the new one.
+    h.core.onLevelExit();
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+    h.core.onLevelLoadStarted("Second", 156);
+    h.core.onLevelLoadComplete();
+    h.frames(5, 16.67);
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 4);
+    CHECK(h.core.getProfiler().getSnapshot().current.spikeCount == 0);
+    CHECK(h.core.getAdaptiveEngine().analyze().sessionGeneration == 2);
+
+    // Shutdown leaves no live measurement behind; re-initialisation starts
+    // from a clean state.
+    h.core.shutdown();
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+    CHECK(!h.core.getProfiler().getSnapshot().hasValidData);
+    CHECK(h.start());
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+}
+
 } // namespace
 
 int main() {
@@ -582,6 +646,7 @@ int main() {
     test_shutdown();
     test_benchmarkStopsAtLevelTransition();
     test_shutdownReleasesGpuTimer();
+    test_simulatedRuntimeSequence();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

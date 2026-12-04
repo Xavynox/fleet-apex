@@ -113,6 +113,10 @@ private:
     GraphNodes m_graph;
 
     float m_sinceRefresh = 0.f;
+    /// A preference change was applied from inside a control's own callback.
+    /// The node tree (including that control's CCMenu) must not be rebuilt
+    /// there, so the rebuild is deferred to the next update tick.
+    bool m_rebuildPending = false;
     float m_cursor = 0.f;
     float m_contentHeight = 0.f;
 

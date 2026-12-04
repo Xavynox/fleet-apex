@@ -87,3 +87,13 @@ rendering or touch behaviour is claimed by CI.
   delivery or visual density on hardware. The v0.7.1 procedure in
   `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md` still applies; no device run
   was performed for v0.7.2.
+- **Dashboard scrolling and HUD interaction are device-unverified.** Host tests
+  prove the placement and gesture decisions (the APEX entry can no longer cover
+  the pause-menu column, a second finger is refused, a toggle's rebuild is
+  deferred out of its own callback), but no Geometry Dash 2.2081 device run has
+  confirmed scroll drag, touch delivery, repeated open/close or HUD dragging on
+  hardware.
+- **No Android ARM64/ARM32, Windows x64 or macOS build was produced in this
+  environment.** No Geode SDK, platform toolchain or network is available, so
+  the Geode-dependent UI sources were edited but not compiled; only the
+  host-compilable engine and pure-logic sources are built and tested here.

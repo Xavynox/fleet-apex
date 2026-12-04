@@ -85,31 +85,66 @@ Point clampApexCentre(const Point& centre, float windowWidth, float windowHeight
 
 Point placeApexCentre(const Point& centre, float windowWidth, float windowHeight,
                       const Size& button, float margin) {
-    Point placed = clampApexCentre(centre, windowWidth, windowHeight, button, margin);
+    const Point clamped = clampApexCentre(centre, windowWidth, windowHeight, button, margin);
 
     const Rect reserved = pauseMenuControlArea(windowWidth, windowHeight);
-    const Rect rect = apexButtonRect(placed, button);
-    if (reserved.intersects(rect)) {
-        // Move out along whichever side needs the smallest displacement, so the
-        // button snaps to the nearest free edge instead of jumping across the
-        // screen.
-        const float toLeft = reserved.origin.x - (rect.origin.x + rect.size.width);
-        const float toRight = (reserved.origin.x + reserved.size.width) - rect.origin.x;
-        const float toBelow = reserved.origin.y - (rect.origin.y + rect.size.height);
-        const float toAbove = (reserved.origin.y + reserved.size.height) - rect.origin.y;
+    if (!apexButtonRect(clamped, button).intersects(reserved)) return clamped;
 
-        const float dx = std::abs(toLeft) <= std::abs(toRight) ? toLeft : toRight;
-        const float dy = std::abs(toBelow) <= std::abs(toAbove) ? toBelow : toAbove;
+    // The entry claims touches above the pause menu's own items (priority
+    // -500), so a button overlapping that column would steal the touches of
+    // RESUME / RESTART / SETTINGS and make them unreachable. One escape is
+    // not enough: clamping the escaped coordinate can put the button straight
+    // back into the column, and on a short window the vertical escape cannot
+    // clear it at all. So every escape is tried, and only a candidate whose
+    // button rectangle is actually clear is accepted.
+    const float halfWidth = button.width * 0.5f;
+    const float halfHeight = button.height * 0.5f;
 
-        if (std::abs(dx) <= std::abs(dy)) {
-            placed.x += dx;
-        } else {
-            placed.y += dy;
+    const float minX = margin + halfWidth;
+    const float maxX = windowWidth - margin - halfWidth;
+    const float minY = margin + halfHeight;
+    const float maxY = windowHeight - margin - halfHeight;
+
+    bool found = false;
+    Point best{};
+    float bestDistanceSq = 0.f;
+
+    const auto consider = [&](float x, float y) {
+        const Point candidate{clampf(x, minX, maxX), clampf(y, minY, maxY)};
+        if (apexButtonRect(candidate, button).intersects(reserved)) return;
+
+        const float dx = candidate.x - clamped.x;
+        const float dy = candidate.y - clamped.y;
+        const float distanceSq = dx * dx + dy * dy;
+        if (!found || distanceSq < bestDistanceSq) {
+            found = true;
+            best = candidate;
+            bestDistanceSq = distanceSq;
         }
-        placed = clampApexCentre(placed, windowWidth, windowHeight, button, margin);
+    };
+
+    // Just outside each side of the column, and each of those combined with
+    // the allowed extremes on the other axis, so a candidate that a single
+    // escape cannot reach is still found.
+    const float escapesX[2] = {reserved.origin.x - halfWidth,
+                              reserved.origin.x + reserved.size.width + halfWidth};
+    const float escapesY[2] = {reserved.origin.y - halfHeight,
+                              reserved.origin.y + reserved.size.height + halfHeight};
+    for (float x : escapesX) {
+        consider(x, clamped.y);
+        consider(x, minY);
+        consider(x, maxY);
+    }
+    for (float y : escapesY) {
+        consider(clamped.x, y);
+        consider(minX, y);
+        consider(maxX, y);
     }
 
-    return placed;
+    // No clear point exists only when the window is smaller than the pause
+    // column plus the button on both axes. Then the clamped point is the honest
+    // answer; it is not replaced by a made-up "clear" position.
+    return found ? best : clamped;
 }
 
 Point normalisePoint(const Point& centre, float windowWidth, float windowHeight) {
@@ -135,8 +170,11 @@ DragUpdate updateApexDrag(const Point& startCentre, const Point& touchStart,
     // not open the dashboard, even if the finger came back to where it started.
     update.dragging = alreadyDragging || (dx * dx + dy * dy) >=
                                             kApexDragThreshold * kApexDragThreshold;
-    update.centre = clampApexCentre({startCentre.x + dx, startCentre.y + dy}, windowWidth,
-                                    windowHeight, button, margin);
+    // A drag is placed with the same rule as a tap, so a drop on the pause
+    // menu's column cannot leave the entry covering its buttons and stealing
+    // their touches afterwards.
+    update.centre = placeApexCentre({startCentre.x + dx, startCentre.y + dy}, windowWidth,
+                                     windowHeight, button, margin);
     if (!update.dragging) {
         // Below the threshold the button does not move at all, so a tap cannot
         // nudge it out of place.

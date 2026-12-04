@@ -15,6 +15,12 @@
 - **Stale interface claims.** The HUD footer names the running version instead of hard-coded `V0.4`; the ENGINE STATUS row reports the live actuation layer instead of `NOT IMPLEMENTED`; a measured GPU sample is presented as measured; the planned-section title names v0.7.2. Regression tests: `test_measuredGpuTiming`, extended `test_optimisationFeaturesUnavailable`.
 - **HUD rows frozen at build time.** The HUD now rebuilds its node set when the model's labels change, instead of writing a different row set into the old nodes. This can happen when the engine was not ready at attach time and later gains analysis rows.
 
+### Stage 2 — runtime validation
+- **APEX entry could still cover the pause menu (touch interception).** `placeApexCentre()` tried one escape, and the final clamp could put the button straight back into the pause-menu column (a 240×400 window was reproduced). The entry claims touches above the pause-menu items at priority −500, so it stole RESUME / RESTART / SETTINGS touches and they became unreachable. It now tries every escape and accepts only a centre whose button rectangle is actually clear; a drag is placed by the same rule, and when the window is too small to be clear the clamped point is kept instead of a made-up position. Regression test: `testCloseWindowStillClearsPauseColumn`.
+- **Two-finger tap on the APEX entry.** `ccTouchBegan` overwrote the tracked gesture, so a second finger reset the drag origin and both releases dispatched the handler (the dashboard could be created twice). A second touch is now refused while one is tracked.
+- **Preference change rebuilt the node tree inside its own touch callback.** `applyPreferences()` called `refresh()` → `rebuild()` directly from a control's `CCMenu` callback, deleting the `CCMenu`/`CCMenuItem` that Cocos2d was still executing — a use-after-free on every toggle press. The rebuild is now deferred to the next `update()` tick; the toggle press is handled once the callback has returned.
+- **Simulated runtime sequence coverage.** `test_simulatedRuntimeSequence` drives 60 steady frames, two spikes, a pause/resume, a level transition and a shutdown through the real `FleetCore` seam with the deterministic clock, and checks frame time, FPS, spike count/index, sample counts and cross-level isolation. This is a simulation of the runtime path, NOT a device run.
+
 ### Changed
 - Version metadata is `0.7.2` / `v0.7.2` everywhere, including the CI artifact names `fleet-apex-v0.7.2-*`.
 
@@ -24,7 +30,8 @@
 - **GPU timing.** Still unavailable without a verified backend; the ring's availability is unchanged and no measurement is invented.
 
 ### Unverified
-- No device test was performed for v0.7.2. Hook delivery, touch arithmetic on hardware and in-game visual density remain unverified; macOS/iOS compilation is not runtime proof.
+- **No device test was performed for v0.7.2, including the Stage 2 work.** Dashboard scrolling, pause-menu touch delivery, dragging the entry on hardware, repeated dashboard open/close, the deferred preference rebuild and in-game visual density remain unverified. Host tests prove the decision logic and the state machine, not the on-device touch dispatch. macOS/iOS compilation is not runtime proof.
+- **No Android ARM64/ARM32, Windows x64 or macOS build was produced in this environment.** No Geode SDK, platform toolchain or network is available here, so those builds are unverified; the Geode-dependent UI sources (`PerformanceDashboard.cpp`, `PerformanceHUD.cpp`, `main.cpp`) were not compiled here.
 
 ## v0.7.1 — runtime controls, capability accuracy and stability
 

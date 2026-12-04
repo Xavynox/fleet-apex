@@ -162,6 +162,17 @@ void PerformanceDashboard::onClose(cocos2d::CCObject* sender) {
 }
 
 void PerformanceDashboard::update(float dt) {
+    // A preference control asked for a rebuild. It is performed here, on the
+    // update tick, never inside the control's own touch callback: rebuilding
+    // there would delete the CCMenu (and the CCMenuItem) that Cocos2d is still
+    // executing, which is a use-after-free.
+    if (m_rebuildPending) {
+        m_rebuildPending = false;
+        m_sinceRefresh = 0.f;
+        refresh();
+        return;
+    }
+
     const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
     const float interval = 1.f / static_cast<float>(hz);
     m_sinceRefresh += dt;
@@ -773,10 +784,14 @@ void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
 
     // Structure or control captions may have changed: force a rebuild. The
     // scroll offset is preserved by rebuild(); only the reason is recorded.
+    // This method runs from a control's own callback, so the rebuild itself
+    // is deferred to update(): deleting the menu that is dispatching this
+    // callback would leave Cocos2d using freed nodes.
     m_pendingReason = RebuildReason::Preference;
     m_signature = ui::DashboardSignature();
     m_sinceRefresh = 0.f;
-    refresh();
+    m_rebuildPending = true;
+    scheduleUpdate();
 }
 
 void PerformanceDashboard::applyParticleBudgetPreference(const ui::Preferences& prefs) {
