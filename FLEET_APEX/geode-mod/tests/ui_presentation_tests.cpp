@@ -700,7 +700,10 @@ void test_optimisationFeaturesUnavailable() {
     const auto* batch = findMetric(dashboard.planned, "GPU BATCH ACTIVATION");
     REQUIRE(batch != nullptr);
     CHECK_EQ_STR(batch->value, "NOT ACTIVATED");
-    CHECK_EQ_STR(dashboard.planned.title, "NOT IMPLEMENTED IN v0.7.4");
+    // The heading names the running build, not a hardcoded release literal: it
+    // is the same FLEET_APEX_VERSION the HUD footer reports.
+    CHECK_EQ_STR(dashboard.planned.title, std::string("NOT IMPLEMENTED IN v") + FLEET_APEX_VERSION);
+    CHECK(dashboard.planned.title.find(FLEET_APEX_VERSION) != std::string::npos);
 
     // The ENGINE STATUS row reports the live actuation layer, not a stale
     // "NOT IMPLEMENTED" claim: the layer exists and applies the safe defaults.

@@ -1,5 +1,9 @@
 #include "UI/Presentation.h"
 
+// FLEET_APEX_VERSION: the single build-time version definition (CMake sets it
+// for every target; FleetCore.h owns the host-test fallback).
+#include "FleetCore.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1176,8 +1180,12 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
 
     model.sections.push_back(std::move(optimisation));
 
-    // --- NOT IMPLEMENTED IN v0.7.2 -----------------------------------------
-    model.planned.title = "NOT IMPLEMENTED IN v0.7.4";
+    // --- NOT IMPLEMENTED ----------------------------------------------------
+    // The heading names the build that is actually running. It is derived from
+    // the same FLEET_APEX_VERSION the HUD footer and the package metadata use,
+    // so a release bump can never leave the dashboard advertising an older
+    // release than the one installed (it said v0.7.4 in the v0.7.5 build).
+    model.planned.title = std::string("NOT IMPLEMENTED IN v") + FLEET_APEX_VERSION;
     model.planned.metrics.push_back(unavailable(
         "GPU COMPUTE FILTERING", "NOT IMPLEMENTED",
         "no verified compute-shader path exists on the supported platforms",
