@@ -7,13 +7,15 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
-Current release: **v0.7.3** on `feature/v0.7.3-runtime-reliability`. It is a
-runtime reliability release. It fixes retained-window spike attribution after
-eviction and re-thresholding, benchmark runs that could span two levels, the GPU
-timer being left recording across shutdown and mod unload, an invalid particle
-cap being silently clamped instead of failing open as documented, statistics
-that still described dropped samples after a window resize, a HUD that could not
-rebuild its row set, and stale version claims in the interface.
+Current release: **v0.7.4** on `feature/v0.7.4-runtime-verification`. It is a
+runtime verification and release-hardening update over v0.7.3. It carries the
+v0.7.3 analysis-pipeline fixes (post-window analysis cadence, live-session
+static/dynamic counters, classifier confidence), adds the missing
+`beginSession()` / `endSession()` rollback regression test, and stops the
+dashboard from being created inside the APEX entry's own touch callback, where
+the new popup's touch and keypad delegates mutated the dispatcher's delegate
+list mid-dispatch. The v0.7.4 device validation procedure is in
+`FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.4.md`.
 
 ## Platforms
 
@@ -86,13 +88,14 @@ rendering or touch behaviour is claimed by CI.
 - The macOS/iOS particle hook compiles, but no device test has verified hook
   delivery or visual density on hardware. The v0.7.1 procedure in
   `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md` still applies; no device run
-  was performed for v0.7.2.
+  was performed for v0.7.2, v0.7.3 or v0.7.4.
 - **Dashboard scrolling and HUD interaction are device-unverified.** Host tests
   prove the placement and gesture decisions (the APEX entry can no longer cover
-  the pause-menu column, a second finger is refused, a toggle's rebuild is
-  deferred out of its own callback), but no Geometry Dash 2.2081 device run has
-  confirmed scroll drag, touch delivery, repeated open/close or HUD dragging on
-  hardware.
+  the pause-menu column, a second finger is refused, a toggle's rebuild and the
+  dashboard open are deferred out of the entry's own touch callback), but no
+  Geometry Dash 2.2081 device run has confirmed scroll drag, touch delivery,
+  repeated open/close or HUD dragging on hardware. The 17-point in-game
+  checklist is `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.4.md`.
 - **No Android ARM64/ARM32, Windows x64 or macOS build was produced in this
   environment.** No Geode SDK, platform toolchain or network is available, so
   the Geode-dependent UI sources were edited but not compiled; only the
