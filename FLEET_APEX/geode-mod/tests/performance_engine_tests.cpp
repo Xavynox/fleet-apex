@@ -354,6 +354,76 @@ void test_particleBudgetConsent() {
     CHECK(!exec.activeNow);
 }
 
+// A failed restoration during a session reset must not silently drop the
+// applied record: beginSession() and endSession() must agree that the feature
+// is still applied, and a successful restore must clear it exactly once.
+void test_beginSessionRollbackConsistency() {
+    g_currentTest = "beginSession rollback consistency";
+
+    OptimizationLayer layer;
+    OptimizationLayer::Policy policy;
+    policy.cpuParticleBudget = true;
+    layer.setPolicy(policy);
+
+    FakeParticleExecutor exec;
+    layer.setExecutor(&exec);
+
+    // 1-2. A successful apply, then a restoration operation that fails.
+    CHECK(layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    const uint32_t recordId = layer.recordIdFor(OptimizationFeature::CpuParticleBudget);
+    CHECK(recordId != 0);
+    const size_t afterApplyHistory = layer.history().size();
+    exec.rollbackSucceeds = false;
+
+    // 3-5. beginSession() attempts the rollback. The applied record must
+    // survive, the feature must not be reported as restored, and no rollback
+    // may be counted.
+    layer.beginSession();
+    CHECK(exec.rollbacks == 1);
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(layer.appliedCount() == 1);
+    CHECK(layer.recordIdFor(OptimizationFeature::CpuParticleBudget) == recordId);
+    CHECK(exec.activeNow);
+    CHECK(layer.rollbacksPerformed() == 0);
+    CHECK(layer.history().size() == afterApplyHistory);
+    const ActionRecord* last = layer.lastRecord();
+    CHECK(last != nullptr);
+    if (last != nullptr) {
+        CHECK(last->applied);
+    }
+
+    // 6. A successful restoration clears the applied record.
+    exec.rollbackSucceeds = true;
+    layer.beginSession();
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(layer.appliedCount() == 0);
+    CHECK(layer.recordIdFor(OptimizationFeature::CpuParticleBudget) == 0);
+    CHECK(!exec.activeNow);
+
+    // 7. Repeated session transitions with nothing applied neither duplicate
+    // nor corrupt a record.
+    const size_t history = layer.history().size();
+    const uint32_t session = layer.sessionId();
+    layer.beginSession();
+    layer.beginSession();
+    CHECK(layer.history().size() == history);
+    CHECK(layer.sessionId() == session + 2);
+
+    // endSession() has the same semantics as beginSession(): a failed restore
+    // keeps the record, a successful one removes it.
+    CHECK(layer.apply(OptimizationFeature::CpuParticleBudget, "test"));
+    exec.rollbackSucceeds = false;
+    layer.endSession();
+    CHECK(layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(layer.appliedCount() == 1);
+    CHECK(exec.activeNow);
+    exec.rollbackSucceeds = true;
+    layer.endSession();
+    CHECK(!layer.isApplied(OptimizationFeature::CpuParticleBudget));
+    CHECK(layer.appliedCount() == 0);
+}
+
 // ---------------------------------------------------------------------------
 // 5 - GPU timer ring never blocks and rejects bad results
 // ---------------------------------------------------------------------------
@@ -886,6 +956,7 @@ int main() {
     test_renderBudget();
     test_particleBudget();
     test_particleBudgetConsent();
+    test_beginSessionRollbackConsistency();
     test_gpuTimer();
     test_benchmark();
     test_memoryProbe();
