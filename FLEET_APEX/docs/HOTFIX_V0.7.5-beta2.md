@@ -159,6 +159,42 @@ The update-callback and graph helpers contain no Cocos2d calls; their tests are
 **simulations of the lifecycle contract**, not evidence about Cocos2d's
 scheduler. The HUD itself needs a device to verify.
 
+## Required runtime tests (not performed)
+
+None of these has been run. The candidate is **not** verified on hardware.
+
+1. Load a demanding level and let it run for several minutes.
+2. Observe the HUD continuously: FPS and frame time must keep changing as
+   new samples arrive.
+3. Confirm the footer only shows `NO NEW SAMPLES` when sampling really stops.
+4. Open the dashboard; scroll repeatedly top to bottom and back while samples
+   keep arriving.
+5. Confirm the plot does not flash and the scroll position does not jump.
+6. Change dashboard settings (graph, level details, engine status, rate).
+7. Close and reopen the dashboard several times.
+8. Pause and resume; restart the level; load a second level.
+9. Confirm no stale HUD data or dashboard numbers leak across sessions.
+10. Confirm the applied count drops to 1 (diagnostics workload only) and that
+    the sprite fast-path shows as DISABLED BY POLICY unless explicitly set.
+
+### A/B protocol on the Samsung Galaxy M12
+
+Samsung Galaxy M12, Android 13, Exynos 850, Mali-G52, Geometry Dash 2.2081,
+Geode 5.11.1, Android arm64. Same level, same game version, same graphics
+settings and comparable session length, at least three runs each:
+
+- **A** Geometry Dash without FLEET APEX.
+- **B** FLEET APEX installed, sprite fast-path disabled (the new default).
+- **C** Sprite fast-path enabled explicitly, experimental comparison only.
+
+Record average FPS, median, P95, P99 and worst frame time, the number of
+severe frame spikes, CPU callback duration, process memory if a trustworthy
+source exists, dashboard refresh overhead and HUD refresh behaviour. CPU callback
+duration is **not** total CPU utilisation; no GPU metrics may be reported when
+the platform has no GPU timer.
+
+No performance gain may be claimed unless the repeated measurements support it.
+
 ## Evaluation of Beta 1's version metadata
 
 The published Beta 1 package declares `"version": "v0.7.5"` with the prerelease
