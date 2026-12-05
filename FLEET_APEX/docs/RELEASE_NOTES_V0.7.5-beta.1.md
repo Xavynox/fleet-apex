@@ -5,6 +5,10 @@
 
 ## What this beta changes
 
+- **The mod now builds at all.** v0.7.4 called `unscheduleAllCallbacks()`, which
+  Geometry Dash 2.2081's `CCNode` does not declare, so every platform build
+  failed in `src/main.cpp` and no package was ever produced. The call is now
+  `unscheduleAllSelectors()`, the binding this SDK actually has.
 - **Dashboard version label.** The dashboard's planned-section heading was a
   hardcoded literal, so it could advertise an older release than the one
   installed. It is now derived from the single build version the HUD footer and
