@@ -383,6 +383,9 @@ public:
     /// Changing the threshold reclassifies the retained window (O(n), rare).
     /// The published spike count AND the recorded spike index are recomputed,
     /// so neither describes the previous threshold's classification.
+    /// A non-finite value is rejected and the previous threshold is kept:
+    /// NaN compares false against every sample, so storing it would silently
+    /// classify no frame as a spike for the rest of the session.
     void setSpikeThreshold(double ms);
     double getSpikeThreshold() const { return m_spikeThresholdMs; }
 

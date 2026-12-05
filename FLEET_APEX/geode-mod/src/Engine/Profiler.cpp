@@ -457,6 +457,11 @@ void Profiler::setHistorySize(size_t size) {
 }
 
 void Profiler::setSpikeThreshold(double ms) {
+    // A non-finite threshold is rejected instead of stored: NaN compares false
+    // against every sample, so it would classify no frame as a spike for the
+    // rest of the session and publish a permanent zero spike count. The
+    // previous threshold and the retained classification are kept.
+    if (!std::isfinite(ms)) return;
     m_spikeThresholdMs = ms;
     // Reclassify the retained window against the new threshold, and recompute
     // the recorded spike index as part of the same pass. Re-thresholding can

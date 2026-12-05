@@ -855,6 +855,36 @@ void test_historyResizeRepublishesStatistics() {
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// A non-finite spike threshold is rejected, not stored
+// ---------------------------------------------------------------------------
+void test_spikeThresholdRejectsNonFinite() {
+    g_currentTest = "non-finite spike threshold";
+    fleetapex::Profiler p;
+    CHECK(p.getSpikeThreshold() > 0.0);
+
+    p.recordFrameInterval(16.0);
+    p.recordFrameInterval(40.0);
+    CHECK(p.getSnapshot().current.spikeCount == 1);
+
+    // NaN compares false against every sample, so storing it would classify no
+    // frame as a spike for the rest of the session. Both invalid values are
+    // rejected and the threshold that classified the window is kept.
+    p.setSpikeThreshold(std::nan(""));
+    CHECK(p.getSpikeThreshold() > 0.0);
+    CHECK(p.getSnapshot().current.spikeCount == 1);
+
+    p.setSpikeThreshold(std::numeric_limits<double>::infinity());
+    CHECK(p.getSpikeThreshold() > 0.0);
+
+    p.setSpikeThreshold(-std::numeric_limits<double>::infinity());
+    CHECK(p.getSpikeThreshold() > 0.0);
+
+    // The retained window is still classified against the real threshold.
+    p.recordFrameInterval(50.0);
+    CHECK(p.getSnapshot().current.spikeCount == 2);
+}
+
 int main() {
     std::printf("FLEET APEX profiler tests\n");
 
@@ -882,6 +912,7 @@ int main() {
     test_duplicateRecorderPrevention();
     test_resetClearsBaseline();
     test_disabledProfiling();
+    test_spikeThresholdRejectsNonFinite();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {
