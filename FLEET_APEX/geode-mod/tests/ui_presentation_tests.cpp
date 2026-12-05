@@ -683,11 +683,12 @@ void test_optimisationFeaturesUnavailable() {
     const auto dashboard = buildDashboard(view, PresentationOptions{});
 
     // The live section reads the actuation layer, not the flags: the flags did
-    // not apply anything, only the player's own safe defaults are on. Automation
-    // is still off by default.
+    // not apply anything, only the player's safe default (the diagnostics
+    // workload) is on. Automation is still off by default, and the experimental
+    // sprite fast-path is off by default too.
     const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
     REQUIRE(applied != nullptr);
-    CHECK_EQ_STR(applied->value, "2");
+    CHECK_EQ_STR(applied->value, "1");
     const auto* automation = findDashboardMetric(dashboard, "AUTOMATIC OPTIMISATION");
     REQUIRE(automation != nullptr);
     CHECK_EQ_STR(automation->value, "OFF");

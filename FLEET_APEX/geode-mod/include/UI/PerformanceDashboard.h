@@ -22,7 +22,8 @@
  * Nodes are created when the panel opens and only rebuilt when the *structure*
  * changes (a section is shown/hidden or a note line appears/disappears). A data
  * refresh rewrites changed strings only, at the configured rate (2/4/8 Hz), and
- * redraws the graph into a single CCDrawNode. The graph is capped at
+ * redraws the graph into a single CCDrawNode, and only when the plotted
+ * content actually changed (ui::graphNeedsRedraw). The graph is capped at
  * kGraphPointBudget points, so drawing work cannot grow with session length.
  */
 
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "FleetCore.h"
+#include "UI/GraphRedraw.h"
 #include "UI/Presentation.h"
 #include "UI/UIInteraction.h"
 #include "UI/UIPreferences.h"
@@ -111,6 +113,10 @@ private:
     std::vector<Row> m_rows;
     std::vector<Control> m_controls;
     GraphNodes m_graph;
+    /// What the plot currently draws. A refresh redraws only when this changes,
+    /// so an unchanged graph is never cleared and rebuilt (that repeated clear
+    /// is what made the plot flash).
+    ui::GraphFrameSignature m_graphSignature;
 
     float m_sinceRefresh = 0.f;
     /// A preference change was applied from inside a control's own callback.

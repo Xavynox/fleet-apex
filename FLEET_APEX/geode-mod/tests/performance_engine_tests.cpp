@@ -694,9 +694,11 @@ void test_optimizationLayer() {
     CHECK(!layer.anyApplied());
     CHECK(layer.history().empty());
 
-    // Automation is off by default.
+    // Automation is off by default, and so is the experimental sprite
+    // fast-path: a fresh layer permits neither without an explicit setting.
     CHECK(!layer.policy().automationEnabled);
-    CHECK(layer.canApply(OptimizationFeature::CpuSpriteFastPath));
+    CHECK(!layer.policy().cpuSpriteFastPath);
+    CHECK(!layer.canApply(OptimizationFeature::CpuSpriteFastPath));
     CHECK(!layer.canApply(OptimizationFeature::GpuCompute));
     CHECK(!layer.canApply(OptimizationFeature::GpuBatchFilter));  // needs verification
 
@@ -704,6 +706,13 @@ void test_optimizationLayer() {
     CHECK(!layer.apply(OptimizationFeature::CpuSpriteFastPath, "no executor"));
     CHECK(!layer.anyApplied());
     CHECK(layer.history().empty());
+
+    // The apply/record contract below runs with the player's explicit setting:
+    // that is the only way the experimental fast-path may be switched on. The
+    // default was already asserted to refuse it above.
+    OptimizationLayer::Policy manual = layer.policy();
+    manual.cpuSpriteFastPath = true;
+    layer.setPolicy(manual);
 
     FakeExecutor executor;
     layer.setExecutor(&executor);
@@ -810,7 +819,9 @@ void test_decisions() {
     decision = layer.evaluate(evidenceFor(40.0, 200));
     CHECK(decision.act);
     CHECK(!decision.rollback);
-    CHECK(decision.feature == OptimizationFeature::CpuSpriteFastPath);
+    // The only automatic action is FLEET APEX's own diagnostics workload: the
+    // experimental sprite fast-path is not an automatic decision at all.
+    CHECK(decision.feature == OptimizationFeature::DiagnosticsWorkload);
 
     // Apply what the decision chose, as the caller does.
     CHECK(layer.apply(decision.feature, decision.reason, 40.0, true));
@@ -828,11 +839,11 @@ void test_decisions() {
     fresh.setPolicy(freshPolicy);
     FakeExecutor freshExecutor;
     fresh.setExecutor(&freshExecutor);
-    CHECK(fresh.apply(OptimizationFeature::CpuSpriteFastPath, "test", 20.0, true));
+    CHECK(fresh.apply(OptimizationFeature::DiagnosticsWorkload, "test", 20.0, true));
     const auto worsening = fresh.evaluate(evidenceFor(80.0, 200));
     CHECK(worsening.act);
     CHECK(worsening.rollback);
-    CHECK(worsening.feature == OptimizationFeature::CpuSpriteFastPath);
+    CHECK(worsening.feature == OptimizationFeature::DiagnosticsWorkload);
 
     // A slow frame with no measured cause never justifies a CPU or GPU action:
     // only FLEET APEX's own diagnostics workload may be reduced.
@@ -884,7 +895,9 @@ void test_profilesAndWorkload() {
     OptimizationLayer layer;
 
     layer.setProfile(PerformanceProfile::Balanced);
-    CHECK(layer.policy().cpuSpriteFastPath);
+    // The experimental sprite fast-path is off in every preset, so a profile
+    // selection cannot switch on a per-sprite hook the player never chose.
+    CHECK(!layer.policy().cpuSpriteFastPath);
     CHECK(!layer.policy().cpuParticleBudget);
     CHECK(!layer.policy().gpuBatchFilter);
     CHECK(!layer.policy().automationEnabled);

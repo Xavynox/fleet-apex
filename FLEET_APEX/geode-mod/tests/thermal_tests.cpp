@@ -457,8 +457,9 @@ void test_policy() {
         CHECK(decision.reason.find("thermal pressure") != std::string::npos);
     }
 
-    // The same evidence without thermal pressure applies the CPU action, so the
-    // restriction is what suppressed the experiment.
+    // The sprite fast-path is not an automatic decision at all, so the same
+    // evidence without thermal pressure changes nothing: with no diagnostics
+    // workload available, automation has no permitted action left.
     {
         FakeExecutor executor;
         executor.diagnosticsAvailable = false;
@@ -472,8 +473,10 @@ void test_policy() {
         for (int i = 0; i < OptimizationLayer::kSustainedPassesRequired; ++i) {
             decision = layer.evaluate(evidence);
         }
-        CHECK(decision.act);
-        CHECK(decision.feature == OptimizationFeature::CpuSpriteFastPath);
+        CHECK(!decision.act);
+        CHECK(decision.reason.find("no implemented and permitted action") !=
+              std::string::npos);
+        CHECK(!layer.isApplied(OptimizationFeature::CpuSpriteFastPath));
     }
 
     // Under pressure only the diagnostics workload may change.
@@ -511,7 +514,11 @@ void test_policy() {
         FakeExecutor executor;
         OptimizationLayer layer;
         layer.setExecutor(&executor);
-        layer.setPolicy(automationPolicy());
+        // The rollback contract is exercised with the player's own explicit
+        // setting, which is the only way the experimental fast-path is on.
+        auto policy = automationPolicy();
+        policy.cpuSpriteFastPath = true;
+        layer.setPolicy(policy);
         layer.beginSession();
         REQUIRE(layer.apply(OptimizationFeature::CpuSpriteFastPath, "test apply"));
 
@@ -548,9 +555,14 @@ void test_policy() {
         for (int i = 0; i < OptimizationLayer::kSustainedPassesRequired; ++i) {
             decision = layer.evaluate(evidence);
         }
-        CHECK(decision.act);
-        CHECK(decision.feature == OptimizationFeature::CpuSpriteFastPath);
+        // Widening what automation may try does not make the experimental
+        // sprite fast-path an automatic decision, and the diagnostics workload
+        // is unavailable, so no action is taken.
+        CHECK(!decision.act);
+        CHECK(decision.reason.find("no implemented and permitted action") !=
+              std::string::npos);
         CHECK(!layer.canApply(OptimizationFeature::GpuCompute));
+        CHECK(!layer.isApplied(OptimizationFeature::CpuSpriteFastPath));
     }
 
     // The diagnostics workload is reduced by a real thermal reading, and only

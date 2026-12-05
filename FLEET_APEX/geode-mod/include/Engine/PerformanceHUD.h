@@ -34,6 +34,18 @@
  * onExit() clears that record. If the scene is destroyed without an explicit
  * detach, cocos2d calls onExit() and the stale pointer is dropped - the mod never
  * keeps a dangling node reference across a scene transition.
+ *
+ * The update callback is owned by onEnter()/onExit() only. onExit() stops it and
+ * onEnter() (re-)arms exactly one, through ui::UpdateLifecycle, so a scene that
+ * exits and re-enters can never leave the HUD displayed with no callback. v0.7.5
+ * Beta 1 armed the callback once in init() and stopped it in onExit(): after any
+ * re-entry the panel stayed visible on its last values while gameplay ran.
+ *
+ * FRESHNESS
+ * ---------------------------------------------------------------------------
+ * ui::SampleFreshness tracks the profiler's monotonic accepted-sample counter.
+ * When no new sample arrives for 2 seconds during a live session, the footer
+ * says so explicitly instead of presenting the last sample as live.
  */
 
 #ifndef FLEET_APEX_HUD_H
@@ -45,7 +57,9 @@
 #include <vector>
 
 #include "FleetCore.h"
+#include "UI/HudFreshness.h"
 #include "UI/Presentation.h"
+#include "UI/UpdateLifecycle.h"
 
 namespace fleetapex {
 
@@ -101,6 +115,19 @@ private:
 
     float m_sinceRefresh = 0.f;
     bool m_built = false;
+
+    /// Owns the update-callback schedule state: onEnter() schedules when this
+    /// reports unmapped, onExit() unschedules when it reports mapped.
+    ui::UpdateLifecycle m_lifecycle;
+    /// Live-vs-stale health of the numbers shown, independent of the cached
+    /// ordered-statistics freshness flag in FrameMetrics.
+    ui::SampleFreshness m_freshness;
+    /// Default footer text (version line), restored whenever samples are live.
+    std::string m_footerDefault;
+    /// One stale-state log per transition, never per refresh.
+    bool m_staleLogged = false;
+    /// HUD refreshes performed, for the lifecycle diagnostics only.
+    uint64_t m_refreshCount = 0;
     /// Whether the modal suppression was already logged, so hiding once does
     /// not repeat a line on every preference re-apply.
     bool m_suppressionLogged = false;
@@ -108,6 +135,9 @@ private:
     void buildNodes(const ui::HudModel& model);
     void layoutRows();
     void refresh();
+    /// Rewrite the footer when the live/stale health of the sample store
+    /// changes. Never called per frame.
+    void updateFooterFreshness();
     float panelHeight() const;
 };
 

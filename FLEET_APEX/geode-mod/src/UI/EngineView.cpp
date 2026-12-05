@@ -204,7 +204,8 @@ OptimizationView makeOptimizationView(FleetCore& core) {
         } else if (capability.applied) {
             feature.value = "APPLIED";
             feature.state = ValueState::Measured;
-            feature.note = "currently applied by the actuation layer";
+            feature.note = "currently applied by the actuation layer; no measured "
+                            "performance benefit is claimed";
         } else if (!capability.permitted) {
             feature.value = "DISABLED BY POLICY";
             feature.state = ValueState::Inactive;

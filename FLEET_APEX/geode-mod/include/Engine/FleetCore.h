@@ -123,7 +123,12 @@ public:
         bool enableGPUAssist = false;
 
         // Safe, no-visual-change optimisations.
-        bool enableSpriteFastPath = true;
+        // CpuSpriteFastPath is EXPERIMENTAL and OFF BY DEFAULT: every eligible
+        // CCSprite::draw() pays for a budget check, a content-size lookup, two
+        // scale lookups, an opacity lookup and a skip decision, while the
+        // batched level-object path it cannot touch draws most of a level. No
+        // device benchmark showed a net win, so it is opt-in only.
+        bool enableSpriteFastPath = false;
         bool enableDiagnosticsWorkload = true;
         bool enableGpuTimer = true;
 

@@ -116,7 +116,9 @@ bool PerformanceDashboard::init(FleetCore* core) {
     m_signature = ui::DashboardSignature();
     m_pendingReason = RebuildReason::Initial;
     refresh();
-    scheduleUpdate();
+    // update() is armed in onEnter(). init() runs before the popup is in a
+    // running scene, and onEnter() is the one hook that must also re-arm the
+    // callback after every exit.
 
     log::info("{} dashboard: built {:.0f}x{:.0f} panel, {:.0f}x{:.0f} scroll, {} rows, {} controls",
               kUiLog, width, height, scrollWidth, scrollHeight, m_rows.size(), m_controls.size());
@@ -126,6 +128,13 @@ bool PerformanceDashboard::init(FleetCore* core) {
 void PerformanceDashboard::onEnter() {
     geode::Popup::onEnter();
     g_open = this;
+
+    // Re-arm the refresh callback on every entry: onExit() stops it and
+    // Cocos2d does not restore it, so a reopened panel would otherwise show
+    // its first model and never refresh again.
+    unscheduleUpdate();
+    scheduleUpdate();
+    m_sinceRefresh = 0.f;
 
     // Suppress the gameplay HUD while this modal is up. It is a transient
     // state: ui::current().hudVisible - what the player saved - is never
@@ -277,6 +286,9 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     m_rows.clear();
     m_controls.clear();
     m_graph = GraphNodes();
+    // The nodes were replaced: the next draw must rebuild the plot even if the
+    // model happens to look identical to the signature.
+    m_graphSignature = ui::GraphFrameSignature();
 
     // Two nodes, two jobs:
     //  * m_body   - the cull shim, and the only direct child of the scroll
@@ -719,23 +731,33 @@ void PerformanceDashboard::refreshRows(const ui::DashboardModel& model) {
 void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
     if (!m_graph.data) return;
 
-    m_graph.data->clear();
+    // What is actually plotted. A refresh redraws only when this changes:
+    // v0.7.5 Beta 1 cleared and rebuilt the plot on every refresh (4 Hz by
+    // default), so identical history was redrawn repeatedly and the plot
+    // flashed. The labels below are likewise rewritten only when their text
+    // changes, because CCLabelBMFont::setString rebuilds the label texture.
+    const auto next = ui::graphSignatureOf(graph.points, graph.available, graph.scaleMaxMs);
+    const bool redraw = ui::graphNeedsRedraw(m_graphSignature, next);
+    m_graphSignature = next;
 
-    if (m_graph.scaleTop) {
-        m_graph.scaleTop->setString(
-            graph.available ? (ui::formatMs(graph.scaleMaxMs, 1) + " ms").c_str() : "");
-    }
-    if (m_graph.scaleMid) {
-        m_graph.scaleMid->setString(
-            graph.available ? (ui::formatMs(graph.scaleMaxMs * 0.5, 1) + " ms").c_str() : "");
-    }
-    if (m_graph.caption) {
-        m_graph.caption->setString(graph.available ? graph.caption.c_str() : "");
-    }
-    if (m_graph.empty) {
-        m_graph.empty->setString(graph.available ? "" : graph.emptyReason.c_str());
-    }
-    if (!graph.available || graph.points.empty()) return;
+    auto setText = [](cocos2d::CCLabelBMFont* label, const std::string& text) {
+        if (!label) return;
+        if (label->getString() != nullptr && text == std::string(label->getString())) return;
+        label->setString(text.c_str());
+    };
+
+    setText(m_graph.scaleTop,
+            graph.available ? (ui::formatMs(graph.scaleMaxMs, 1) + " ms") : std::string());
+    setText(m_graph.scaleMid,
+            graph.available ? (ui::formatMs(graph.scaleMaxMs * 0.5, 1) + " ms")
+                            : std::string());
+    setText(m_graph.caption, graph.available ? graph.caption : std::string());
+    setText(m_graph.empty, graph.available ? std::string() : graph.emptyReason);
+
+    if (!redraw) return;
+
+    m_graph.data->clear();
+    if (!next.available) return;
 
     const float width = m_graph.width;
     const float height = m_graph.height;

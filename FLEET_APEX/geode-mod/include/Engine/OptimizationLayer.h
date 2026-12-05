@@ -201,7 +201,13 @@ public:
         // Per-feature player controls. Defaults enable only the optimisations
         // that cannot change the visible frame and do not need device
         // verification.
-        bool cpuSpriteFastPath = true;
+        //
+        // CpuSpriteFastPath is EXPERIMENTAL and OFF BY DEFAULT. Its hook adds
+        // CPU work to every eligible CCSprite::draw() (budget, content size,
+        // scale, opacity, skip decision) while the batched level-object path it
+        // cannot affect draws most of a level, so the Beta 1 default could make
+        // Geometry Dash slower. Only a player's explicit setting enables it.
+        bool cpuSpriteFastPath = false;
         bool cpuParticleBudget = false;
         bool diagnosticsWorkload = true;
         bool gpuBatchFilter = false;
@@ -242,8 +248,14 @@ public:
     // --- Adaptive diagnostics workload ------------------------------------
     static constexpr int kDegradedFramesForReducedWorkload = 45;
     static constexpr int kRecoveredFramesForFullWorkload = 120;
-    static constexpr size_t kFullRescanSlice = 192;
-    static constexpr size_t kReducedRescanSlice = 64;
+    // The position sweep is derived analysis, not a frame measurement. A slice
+    // of up to 192 objects *per frame* (Beta 1) was unbounded enough work on
+    // a large level to show up as frame-time overhead, so the slice is smaller
+    // and the sweep runs on a bounded frame cadence instead.
+    static constexpr size_t kFullRescanSlice = 48;
+    static constexpr size_t kReducedRescanSlice = 16;
+    static constexpr int kFullRescanFrameCadence = 4;
+    static constexpr int kReducedRescanFrameCadence = 12;
     static constexpr int kFullAnalysisCadence = 10;
     static constexpr int kReducedAnalysisCadence = 25;
 
@@ -322,6 +334,10 @@ public:
     }
     int diagnosticsAnalysisCadence() const {
         return m_workloadReduced ? kReducedAnalysisCadence : kFullAnalysisCadence;
+    }
+    /// Gameplay frames between two position-sweep slices. Always >= 1.
+    int diagnosticsRescanCadence() const {
+        return m_workloadReduced ? kReducedRescanFrameCadence : kFullRescanFrameCadence;
     }
     bool diagnosticsReduced() const { return m_workloadReduced; }
 

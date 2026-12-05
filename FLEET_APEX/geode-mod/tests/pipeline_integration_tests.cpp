@@ -324,14 +324,15 @@ void test_scenario7_passiveWithOptimizationOff() {
     CHECK(r.bottleneck == State::STABLE);
 
     // ... and produced no AUTOMATIC optimisation side effect. The only applied
-    // action is the player's own safe setting: the sprite fast-path cannot
-    // change the visible frame, so it is on without any automation decision.
+    // action is the player's default: the diagnostics workload lowers only
+    // FLEET APEX's own analysis work, so it is on without any automation
+    // decision.
     CHECK(!r.shouldOptimize);
     CHECK(h.core.getAdaptiveEngine().isOptimized());
-    // Two player defaults are really on: the sprite fast-path and the
-    // diagnostics workload. Both cannot change the visible frame.
-    CHECK(h.core.optimization().appliedCount() == 2);
-    CHECK(h.core.optimization().isApplied(
+    // One player default is really on. The experimental sprite fast-path is
+    // off by default and was not applied here.
+    CHECK(h.core.optimization().appliedCount() == 1);
+    CHECK(!h.core.optimization().isApplied(
         fleetapex::OptimizationFeature::CpuSpriteFastPath));
     CHECK(h.core.optimization().isApplied(
         fleetapex::OptimizationFeature::DiagnosticsWorkload));

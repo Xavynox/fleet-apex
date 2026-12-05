@@ -6,6 +6,7 @@
 #include "UI/UIPreferences.h"
 
 #include <algorithm>
+#include <cstdio>
 
 using namespace geode::prelude;
 
@@ -97,7 +98,9 @@ bool PerformanceHUD::init(FleetCore* core) {
     }
     buildNodes(ui::buildHud(view));
 
-    scheduleUpdate();
+    // The update callback is armed in onEnter() and re-armed on every
+    // re-entry. Scheduling here as well would give the callback a second owner,
+    // and init() runs before the node is in a running scene.
     applyPreferences();
     refresh();
 
@@ -148,9 +151,9 @@ void PerformanceHUD::buildNodes(const ui::HudModel& model) {
     // Name the version that is actually running, from the single build-time
     // definition: a hard-coded footer would claim an older release than the
     // package the player installed.
-    m_footer = ui::makeLabel(std::string("FLEET APEX V") + FLEET_APEX_VERSION +
-                                 " - PASSIVE ANALYSIS",
-                             0.26f);
+    m_footerDefault = std::string("FLEET APEX V") + FLEET_APEX_VERSION +
+                       " - PASSIVE ANALYSIS";
+    m_footer = ui::makeLabel(m_footerDefault, 0.26f);
     if (m_footer) {
         m_footer->setColor(ui::colorDim());
         m_footer->setPosition({kPadding, 7.f});
@@ -182,17 +185,44 @@ float PerformanceHUD::panelHeight() const {
 void PerformanceHUD::onEnter() {
     CCNode::onEnter();
     g_attached = this;
+
+    // Cocos2d stops an update callback in onExit() and does not restore it on
+    // re-entry. v0.7.5 Beta 1 armed the callback only in init() and stopped
+    // it in onExit(), so a level restart, a new level or any detach/attach
+    // cycle left a visible HUD with no callback: it froze on its last values
+    // while gameplay continued (the user recording shows one frozen readout).
+    // Re-arm exactly one callback here. enter() is idempotent, so a duplicate
+    // onEnter cannot request a second registration.
+    if (m_lifecycle.enter()) {
+        unscheduleUpdate();
+        scheduleUpdate();
+    }
+
+    // A fresh entry starts a fresh refresh interval, never the remainder of
+    // the previous scene's accumulator.
+    m_sinceRefresh = 0.f;
+
     // Re-apply on every entry: the window size may differ from the one that was
     // current when the node was built (scene change, orientation change), and a
     // preference may have changed while this scene was not running.
     applyPreferences();
+    refresh();
+
+    log::info("{} hud: enter - update scheduled, refresh #{}", kUiLog,
+              static_cast<unsigned long long>(m_refreshCount));
 }
 
 void PerformanceHUD::onExit() {
     // The scene may be going away without an explicit detach(). Drop the global
     // handle here so nothing can reference a destroyed node.
     if (g_attached == this) g_attached = nullptr;
-    unscheduleUpdate();
+
+    if (m_lifecycle.exit()) unscheduleUpdate();
+
+    log::info("{} hud: exit - update stopped, refresh #{} accepted={} since-sample={:.1f}s",
+              kUiLog, static_cast<unsigned long long>(m_refreshCount),
+              static_cast<unsigned long long>(m_freshness.acceptedSamples()),
+              m_freshness.secondsSinceSample());
     CCNode::onExit();
 }
 
@@ -265,11 +295,24 @@ void PerformanceHUD::update(float dt) {
 void PerformanceHUD::refresh() {
     if (!m_built || !m_core) return;
 
+    ++m_refreshCount;
+
     ui::EngineView view;
     if (m_core->isReady()) {
         view = ui::makeEngineView(*m_core);
     }
     const auto model = ui::buildHud(view);
+
+    // Freshness is independent of the row set: evaluate it before the
+    // structural early return below, so a row-set change cannot skip it.
+    {
+        const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
+        const uint64_t accepted = view.snapshot ? view.snapshot->acceptedSamples : 0;
+        const double interval = 1.0 / static_cast<double>(hz);
+        if (m_freshness.observe(accepted, interval, m_core->hasActiveSession())) {
+            updateFooterFreshness();
+        }
+    }
 
     // The row set is fixed when the nodes are built, but the engine state can
     // change afterwards: a HUD attached before the engine was ready, or a
@@ -319,6 +362,41 @@ void PerformanceHUD::refresh() {
         m_title->setColor(model.overall == ui::ValueState::Problem ? ui::colorProblem()
                                                                   : ui::colorAccent());
     }
+}
+
+void PerformanceHUD::updateFooterFreshness() {
+    if (!m_footer) return;
+
+    if (m_freshness.stale()) {
+        // An explicit stale state is better than last night's numbers looking
+        // live: the footer says how long nothing new has arrived.
+        char text[128];
+        std::snprintf(text, sizeof(text), "FLEET APEX V%s - NO NEW SAMPLES %.1FS",
+                      FLEET_APEX_VERSION, m_freshness.secondsSinceSample());
+        if (m_footer->getString() == nullptr ||
+            text != std::string(m_footer->getString())) {
+            m_footer->setString(text);
+        }
+        m_footer->setColor(ui::colorWarning());
+        if (!m_staleLogged) {
+            m_staleLogged = true;
+            log::warn("{} hud: no new frame sample for {:.1f}s - the panel says so instead "
+                      "of presenting the last sample as live",
+                      kUiLog, m_freshness.secondsSinceSample());
+        }
+        return;
+    }
+
+    if (m_staleLogged) {
+        m_staleLogged = false;
+        log::info("{} hud: fresh samples resumed (accepted={})", kUiLog,
+                  static_cast<unsigned long long>(m_freshness.acceptedSamples()));
+    }
+    if (m_footer->getString() == nullptr ||
+        m_footerDefault != std::string(m_footer->getString())) {
+        m_footer->setString(m_footerDefault.c_str());
+    }
+    m_footer->setColor(ui::colorDim());
 }
 
 } // namespace fleetapex

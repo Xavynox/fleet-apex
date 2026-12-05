@@ -13,8 +13,9 @@ constexpr size_t kFeatureCount = static_cast<size_t>(OptimizationFeature::Count)
 const FeatureSpec kSpecs[kFeatureCount] = {
     /* CpuSpriteFastPath */
     {"cpu.spriteFastPath", "CPU sprite draw fast-path", true, false, false,
-     "skips only sprites that provably cannot produce a pixel; batched level "
-     "quads are not affected"},
+     "OFF BY DEFAULT: skips only sprites that provably cannot produce a pixel, "
+     "but adds a decision to every eligible CCSprite::draw(); batched level "
+     "quads are not affected, and no speed-up is claimed"},
     /* CpuParticleBudget */
     {"cpu.particleBudget", "Particle allocation budget", true, true, true,
      "clamps the requested particle count in CCParticleSystemQuad::"
@@ -103,7 +104,9 @@ void OptimizationLayer::applyProfileDefaults(PerformanceProfile profile) {
             // explicit profile action, and the dashboard discloses that it
             // clears a previously granted particle-budget consent.
             m_policy.automationEnabled = false;
-            m_policy.cpuSpriteFastPath = true;
+            // Balanced never activates the experimental sprite fast-path: its
+            // per-sprite cost was never benchmarked as a net win.
+            m_policy.cpuSpriteFastPath = false;
             m_policy.cpuParticleBudget = false;
             m_policy.particleBudgetOffer = false;
             m_policy.diagnosticsWorkload = true;
@@ -117,7 +120,10 @@ void OptimizationLayer::applyProfileDefaults(PerformanceProfile profile) {
             // trade-off disclosed first. Rendering filters still need device
             // verification and are never enabled by a preset.
             m_policy.automationEnabled = false;
-            m_policy.cpuSpriteFastPath = true;
+            // PERFORMANCE does not activate the sprite fast-path either: no
+            // device benchmark showed it to be a net benefit, so only the
+            // player's explicit setting enables it.
+            m_policy.cpuSpriteFastPath = false;
             m_policy.cpuParticleBudget = false;
             m_policy.particleBudgetOffer = true;
             m_policy.diagnosticsWorkload = true;
@@ -129,7 +135,10 @@ void OptimizationLayer::applyProfileDefaults(PerformanceProfile profile) {
             // AUTO never enables the particle budget for any reason, including
             // thermal pressure.
             m_policy.automationEnabled = true;
-            m_policy.cpuSpriteFastPath = true;
+            // AUTO never activates the experimental sprite fast-path: the hook
+            // may add work to the level's frame, so automation may not choose
+            // it on the player's behalf.
+            m_policy.cpuSpriteFastPath = false;
             m_policy.cpuParticleBudget = false;
             m_policy.particleBudgetOffer = false;
             m_policy.diagnosticsWorkload = true;
@@ -485,7 +494,9 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
 
     // Deterministic priority: the safest, most certain optimisation first.
     const OptimizationFeature priority[] = {
-        OptimizationFeature::CpuSpriteFastPath,
+        // The sprite fast-path is not an automatic decision: automation may
+        // only reduce FLEET APEX's own diagnostics work, never add a per-sprite
+        // rendering hook on the player's behalf.
         OptimizationFeature::DiagnosticsWorkload,
         OptimizationFeature::GpuTimer,
         OptimizationFeature::GpuBatchFilter,

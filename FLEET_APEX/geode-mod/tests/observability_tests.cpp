@@ -516,12 +516,12 @@ void test_optimisationStubs() {
     const auto result = h.core.getAdaptiveEngine().analyze();
     CHECK(!result.shouldOptimize);
     // Automatic optimisation is off by default, so nothing was applied
-    // automatically. The player's own safe settings are real switches and are
-    // confirmed applied: the sprite fast-path and the diagnostics workload,
-    // neither of which can change the visible frame.
+    // automatically. The one player default that is a real, confirmed switch
+    // is the diagnostics workload, which only lowers FLEET APEX's own analysis
+    // work. The experimental sprite fast-path is off by default.
     CHECK(h.core.getAdaptiveEngine().isOptimized());
-    CHECK(h.core.optimization().appliedCount() == 2);
-    CHECK(h.core.optimization().isApplied(
+    CHECK(h.core.optimization().appliedCount() == 1);
+    CHECK(!h.core.optimization().isApplied(
         fleetapex::OptimizationFeature::CpuSpriteFastPath));
     CHECK(h.core.optimization().isApplied(
         fleetapex::OptimizationFeature::DiagnosticsWorkload));
@@ -536,13 +536,16 @@ void test_optimisationStubs() {
     const auto* gpuCapability = findDashboardMetric(dashboard, "Batch render filter");
     REQUIRE(cpuCapability != nullptr);
     REQUIRE(gpuCapability != nullptr);
-    // The sprite fast-path is the player's safe default, so it is really on.
-    CHECK_EQ_STR(cpuCapability->value, "APPLIED");
+    // The experimental sprite fast-path is off by default, so the capability
+    // table reports it as disabled rather than as applied.
+    CHECK_EQ_STR(cpuCapability->value, "DISABLED BY POLICY");
     // The batch filter needs device verification, so it is not permitted yet.
     CHECK_EQ_STR(gpuCapability->value, "DISABLED BY POLICY");
     const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
     REQUIRE(applied != nullptr);
-    CHECK_EQ_STR(applied->value, "2");
+    // Only the diagnostics workload is on: the experimental sprite fast-path
+    // is off by default, so a single action is applied.
+    CHECK_EQ_STR(applied->value, "1");
 
     // GPU compute is genuinely not implemented, and the dashboard says so.
     const auto* compute = findMetric(dashboard.planned.metrics, "GPU COMPUTE FILTERING");

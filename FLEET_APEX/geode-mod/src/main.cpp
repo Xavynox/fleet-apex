@@ -149,8 +149,11 @@ $on_mod(Loaded) {
         config.enableGPUAssist = false;
         config.enableDebugLogging = false;
         // The safe switches are on; every visible or verification-dependent
-        // switch starts off (the Config defaults say so).
-        config.enableSpriteFastPath = true;
+        // switch starts off (the Config defaults say so). The sprite fast-path
+        // is experimental: its per-draw hook added CPU work to every eligible
+        // sprite without a measured benefit on the batched level path, so it is
+        // off on a fresh install and in every profile.
+        config.enableSpriteFastPath = false;
         config.enableDiagnosticsWorkload = true;
         config.enableGpuTimer = true;
         config.enableParticleBudget = ui::current().particleBudgetEnabled;
@@ -420,12 +423,18 @@ class $modify(APEXParticleSystemQuad, cocos2d::CCParticleSystemQuad) {
 namespace {
 /// Objects whose positions are re-read per gameplay frame. A full sweep of a
 /// large level is therefore spread over several frames instead of costing a scan
-/// on every frame. The live budget comes from the actuation layer, so the
-/// diagnostics workload switch really reduces it; this constant is only the
-/// fallback used when no engine exists.
-constexpr size_t kPositionRescanSliceFallback = 192;
+/// on every frame.
+///
+/// Beta 1 re-read up to 192 objects on EVERY gameplay frame, which on a large
+/// level was unbounded derived-analysis work on the render thread. The live
+/// slice and cadence come from the actuation layer, so the diagnostics
+/// workload switch really reduces them; these constants are only the fallback
+/// used when no engine exists.
+constexpr size_t kPositionRescanSliceFallback = 48;
+constexpr int kPositionRescanCadenceFallback = 4;
 
 size_t s_rescanCursor = 0;
+int s_rescanFrame = 0;
 uint64_t s_rescanGeneration = 0;
 }
 
@@ -497,12 +506,23 @@ class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
             // needs, and it makes an unexpected restart traceable.
             s_rescanGeneration = generation;
             s_rescanCursor = 0;
+            s_rescanFrame = 0;
             logLifecycle("session generation changed during gameplay");
         }
 
         if (!this->m_objects) return;
         const unsigned int total = this->m_objects->count();
         if (total == 0) return;
+
+        // The position sweep is derived analysis, not a frame measurement:
+        // refresh it on every N-th gameplay frame in a bounded slice. Frame
+        // intervals keep being recorded on every frame by the profiler.
+        const int cadence = g_core
+            ? g_core->optimization().diagnosticsRescanCadence()
+            : kPositionRescanCadenceFallback;
+        ++s_rescanFrame;
+        if (cadence > 1 && s_rescanFrame < cadence) return;
+        s_rescanFrame = 0;
 
         const size_t sliceBudget = g_core
             ? g_core->optimization().diagnosticsRescanSlice()
