@@ -210,6 +210,36 @@ void test_boundedCadence() {
 }
 
 // ---------------------------------------------------------------------------
+// 7b. A saturated frame window must not stall the analysis cadence
+// ---------------------------------------------------------------------------
+void test_updateAfterWindowSaturates() {
+    g_currentTest = "update after window saturation";
+    Profiler p;
+    LevelAnalyzer a;
+    AdaptiveEngine e(p, a);
+    e.beginSession(1);
+    buildLevel(a, 3, "Saturated");
+
+    // Fill the retained window (capacity 120) and analyse the full window.
+    feed(p, 200, 16.0);
+    CHECK(p.getSnapshot().frameSamples == p.getHistorySize());
+    CHECK(p.getSnapshot().acceptedSamples == 200);
+    CHECK(e.analyze().totalObjects == 3);
+
+    // Samples keep arriving while the window size stays at capacity, so the
+    // size alone cannot say that a new sample arrived. Before, the cadence
+    // compared the saturated size against the previous size and never fired
+    // again, freezing the analysis for the rest of the session.
+    a.addObject(500, 0, 0, 1);
+    feed(p, e.diagnosticsAnalysisCadence(), 16.0);
+    CHECK(p.getSnapshot().frameSamples == p.getHistorySize());
+    CHECK(p.getSnapshot().acceptedSamples > 200);
+
+    e.update();
+    CHECK(e.getAnalysis().totalObjects == 4);
+}
+
+// ---------------------------------------------------------------------------
 // 8. Session end invalidates every result
 // ---------------------------------------------------------------------------
 void test_sessionEnd() {
@@ -289,6 +319,33 @@ void test_observationOnly() {
 }
 
 // ---------------------------------------------------------------------------
+// 10b. The legacy Report states the classifier's confidence, not a default
+// ---------------------------------------------------------------------------
+void test_reportConfidenceMatchesClassification() {
+    g_currentTest = "report confidence matches classification";
+    Profiler p;
+    LevelAnalyzer a;
+    AdaptiveEngine e(p, a);
+    e.beginSession(1);
+    buildLevel(a, 1, "Confidence");
+
+    // Marginally over the target but a high-variance window: the classifier
+    // reports a LOW-confidence FRAME_TIME_UNSTABLE result.
+    const double intervals[] = {4.0, 36.0, 20.0, 20.0, 20.0};
+    for (double ms : intervals) p.recordFrameInterval(ms);
+
+    const auto& r = e.analyze();
+    CHECK(r.classificationValid);
+    CHECK(r.bottleneck == State::FRAME_TIME_UNSTABLE);
+    CHECK(r.classificationConfidence > 0.29 && r.classificationConfidence < 0.31);
+
+    // The legacy Report carries that LOW confidence (0.3) instead of a
+    // plausible-looking 0.6 for every non-STABLE classification.
+    const auto rep = e.getReport();
+    CHECK(rep.confidence > 0.29 && rep.confidence < 0.31);
+}
+
+// ---------------------------------------------------------------------------
 // 11. update() before any data must not fabricate a result
 // ---------------------------------------------------------------------------
 void test_updateWithoutData() {
@@ -314,9 +371,11 @@ int main() {
     test_structureIsSeparate();
     test_noCpuGpuInstrumentation();
     test_boundedCadence();
+    test_updateAfterWindowSaturates();
     test_sessionEnd();
     test_newSessionIsIndependent();
     test_observationOnly();
+    test_reportConfidenceMatchesClassification();
     test_updateWithoutData();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);

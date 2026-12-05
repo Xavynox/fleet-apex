@@ -258,6 +258,7 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
 
         const ObjectType previousType = obj.type;
         const EffectCategory previousEffect = obj.effectCat;
+        const bool wasStatic = obj.isStatic;
 
         obj.x = x;
         obj.y = y;
@@ -269,6 +270,19 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         obj.effectCat = analyzeEffects(obj);
         obj.estimatedCost = estimateObjectCost(obj);
         obj.isStatic = isObjectStatic(obj);
+
+        // A published profile must keep describing the objects it holds. A
+        // reclassification that changes staticness moves the derived counters
+        // with it; totalObjectCount already covers this same object.
+        if (m_profile.scanComplete && obj.isStatic != wasStatic) {
+            if (obj.isStatic) {
+                ++m_profile.staticObjectCount;
+            } else if (m_profile.staticObjectCount > 0) {
+                --m_profile.staticObjectCount;
+            }
+            m_profile.dynamicObjectCount =
+                m_profile.totalObjectCount - m_profile.staticObjectCount;
+        }
 
         // The published histograms describe the objects that are stored, so a
         // changed classification moves its entry. Leaving the previous type
@@ -308,6 +322,15 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
     m_profile.objectDistribution[obj.type]++;
     m_profile.effectDistribution[obj.effectCat]++;
 
+    // An object spawned during the active session still belongs to the
+    // published profile: total, static and dynamic must agree, otherwise the
+    // dashboard reports more objects than it accounts for.
+    if (m_profile.scanComplete) {
+        if (obj.isStatic) ++m_profile.staticObjectCount;
+        m_profile.dynamicObjectCount =
+            m_profile.totalObjectCount - m_profile.staticObjectCount;
+    }
+
     addToBuckets(m_objects.back());
     return true;
 }
@@ -334,6 +357,12 @@ void LevelAnalyzer::addParticleSystem(int32_t objectId, int32_t x, int32_t y) {
     m_profile.objectDistribution[ObjectType::OTHER]++;
     m_profile.effectDistribution[EffectCategory::PARTICLES]++;
     m_profile.hasParticleSystems = true;
+
+    // A particle system is dynamic, so only the derived dynamic count moves.
+    if (m_profile.scanComplete) {
+        m_profile.dynamicObjectCount =
+            m_profile.totalObjectCount - m_profile.staticObjectCount;
+    }
 
     addToBuckets(m_objects.back());
 }

@@ -119,6 +119,10 @@ public:
         BottleneckClassifier::BottleneckState bottleneck =
             BottleneckClassifier::BottleneckState::UNKNOWN;
         bool classificationValid = false;
+        /// The classifier's own confidence, mapped to 0.0-1.0. 0.0 unless a
+        /// classification was actually made, so a report never states a
+        /// plausible-looking confidence the classifier did not produce.
+        double classificationConfidence = 0.0;
         std::string classificationReason;
         std::string bottleneckName;
 
@@ -315,7 +319,11 @@ private:
     AnalysisResult m_analysis;
     bool m_hasAnalysis = false;
     uint64_t m_sessionGeneration = 0;
-    size_t m_lastAnalyzedSampleCount = 0;
+    /// Accepted-sample count at the last analysis. This is the profiler's
+    /// monotonic counter (PerformanceSnapshot::acceptedSamples), not the
+    /// retained-window size: the window saturates at its capacity while
+    /// samples keep arriving, so the size cannot drive the cadence.
+    uint64_t m_lastAnalyzedAcceptedSamples = 0;
     uint64_t m_analyzedGeneration = 0;
 
     void resetAnalysisState();

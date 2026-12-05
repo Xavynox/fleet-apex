@@ -3,6 +3,11 @@
 - **Version metadata.** All metadata, CI artifact names and planned-section title now report `0.7.3` / `v0.7.3`. Host test suites and engine syntax gate remain green.
 - **Device verification still outstanding.** No device run was performed for v0.7.3; dashboard scrolling, HUD dragging, pause-menu touch routing and profiler runtime behaviour remain unverified.
 
+### Fixed
+- **Passive analysis froze once the frame window filled.** `AdaptiveEngine::update()` drove its cadence from `PerformanceSnapshot::frameSamples`, which is the retained-window size and stops growing at the 120-sample capacity. After the first full window the cadence comparison never fired again, so a whole session kept a stale analysis (a spawned object never appeared). The snapshot now carries a monotonic `acceptedSamples` counter, and the cadence and session-reset detection compare that instead. Regression test: `test_updateAfterWindowSaturates`.
+- **Legacy report confidence did not come from the classifier.** `AdaptiveEngine::getReport()` reported `0.9` for STABLE and `0.6` for every other valid classification, so a LOW-confidence `FRAME_TIME_UNSTABLE` result was presented as medium confidence. The classifier's own confidence now travels with the analysis result and is reported (HIGH 0.9, MEDIUM 0.6, LOW 0.3, and 0.0 when nothing was classified). Regression test: `test_reportConfidenceMatchesClassification`.
+- **Live level additions left the static/dynamic counts stale.** After `endLevelScan()` published the profile, `LevelAnalyzer::addObject()` and `addParticleSystem()` moved `totalObjectCount` without moving the derived `staticObjectCount`/`dynamicObjectCount`, and a reclassification that changed staticness was ignored, so `static + dynamic != total` and the dashboard's STATIC/DYNAMIC OBJECTS rows disagreed with LEVEL OBJECTS. The derived counters are now maintained incrementally once the profile is published; the documented pre-scan "not finalised yet" values are unchanged. Regression test: `test_liveSessionCounterConsistency`.
+
 # Changelog
 
 ## v0.7.2 — stability and bug elimination

@@ -187,9 +187,17 @@ public:
 
         int recentSpikeIndex = -1;
 
-        // Number of valid frame-interval samples collected so far.
+        // Number of valid frame-interval samples retained in the window.
         // Zero means "no measurements yet" - not "frame time was zero".
+        // Bounded by the window capacity, so it stops growing on a full
+        // window and is NOT a session sample counter.
         size_t frameSamples = 0;
+
+        // Monotonic count of accepted frame-interval samples since the last
+        // resetFrameStatistics(). Unlike frameSamples this keeps increasing
+        // while the window is full, so a cadence consumer can still detect
+        // new samples instead of stalling forever on a saturated window.
+        uint64_t acceptedSamples = 0;
 
         // True once the profiler has received at least one valid sample.
         bool hasValidData = false;

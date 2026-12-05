@@ -89,7 +89,7 @@ void AdaptiveEngine::resetAnalysisState() {
     m_analysis.shouldOptimize = false;
     m_hasAnalysis = false;
     m_hasEnoughData = false;
-    m_lastAnalyzedSampleCount = 0;
+    m_lastAnalyzedAcceptedSamples = 0;
     m_analyzedGeneration = m_sessionGeneration;
 }
 
@@ -143,15 +143,19 @@ void AdaptiveEngine::update() {
     }
 
     // Analyse on a bounded cadence rather than every frame, and immediately when
-    // the sample counter went backwards (a session reset) or the session changed.
+    // the accepted-sample counter went backwards (a session reset) or the session
+    // changed. The counter is monotonic while the frame window is full; using
+    // the bounded window size here instead meant the cadence never fired again
+    // once the window saturated, so the analysis froze for the whole session.
     const bool generationChanged = m_analyzedGeneration != m_sessionGeneration;
-    const bool windowReset = snapshot.frameSamples < m_lastAnalyzedSampleCount;
+    const bool windowReset = snapshot.acceptedSamples < m_lastAnalyzedAcceptedSamples;
     // The analysis cadence follows the diagnostics workload policy: it slows
     // down only FLEET APEX's own work when frames are slow, and never drops
     // an authoritative frame measurement.
     const int cadence = diagnosticsAnalysisCadence();
     const bool cadenceDue =
-        snapshot.frameSamples >= m_lastAnalyzedSampleCount + static_cast<size_t>(cadence);
+        snapshot.acceptedSamples >=
+        m_lastAnalyzedAcceptedSamples + static_cast<uint64_t>(cadence);
 
     if (generationChanged || windowReset || cadenceDue) {
         analyze();
@@ -205,6 +209,24 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
     result.bottleneckName = BottleneckClassifier::stateName(report.state);
     result.classificationValid = report.classificationValid;
     result.classificationReason = report.reason;
+    // Carry the classifier's own confidence through, so the legacy Report can
+    // state the measured confidence instead of inventing one. An unknown
+    // level (including every invalid classification) stays 0.0.
+    if (result.classificationValid) {
+        switch (report.confidence) {
+            case BottleneckClassifier::ConfidenceLevel::HIGH:
+                result.classificationConfidence = 0.9;
+                break;
+            case BottleneckClassifier::ConfidenceLevel::MEDIUM:
+                result.classificationConfidence = 0.6;
+                break;
+            case BottleneckClassifier::ConfidenceLevel::LOW:
+                result.classificationConfidence = 0.3;
+                break;
+            case BottleneckClassifier::ConfidenceLevel::UNKNOWN:
+                break;
+        }
+    }
     result.sufficientSamples = report.sufficientSamples;
     result.stabilityScore = report.stabilityScore;
     result.frameTimeCondition = frameTimeConditionFor(report.state);
@@ -329,7 +351,7 @@ const AdaptiveEngine::AnalysisResult& AdaptiveEngine::analyze() {
 
     m_analysis = result;
     m_hasAnalysis = true;
-    m_lastAnalyzedSampleCount = snapshot.frameSamples;
+    m_lastAnalyzedAcceptedSamples = snapshot.acceptedSamples;
     m_analyzedGeneration = m_sessionGeneration;
 
     return m_analysis;
@@ -363,13 +385,10 @@ AdaptiveEngine::Report AdaptiveEngine::getReport() const {
 
     report.bottleneck = m_hasAnalysis ? m_analysis.bottleneckName
                                       : std::string("insufficient data");
-    if (!m_hasAnalysis || !m_analysis.classificationValid) {
-        report.confidence = 0.0;
-    } else {
-        report.confidence = m_analysis.bottleneck == BottleneckClassifier::BottleneckState::STABLE
-                                ? 0.9
-                                : 0.6;
-    }
+    // The confidence is the classifier's, never a plausible-looking default:
+    // before, every non-STABLE classification was reported at 0.6, including
+    // a LOW-confidence FRAME_TIME_UNSTABLE result.
+    report.confidence = m_hasAnalysis ? m_analysis.classificationConfidence : 0.0;
 
     report.hasSufficientData = m_hasAnalysis && m_analysis.hasEnoughData;
     report.sampleCount = snapshot.frameSamples;

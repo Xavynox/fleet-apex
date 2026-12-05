@@ -448,6 +448,47 @@ void test_duplicateReclassification() {
     CHECK(!a.getProfile().hasParticleSystems);
 }
 
+// ---------------------------------------------------------------------------
+// A live session addition keeps the published static/dynamic counters true
+// ---------------------------------------------------------------------------
+void test_liveSessionCounterConsistency() {
+    g_currentTest = "live session counter consistency";
+    LevelAnalyzer a;
+    a.beginLevelScan("Live", 21);
+    a.addObject(1, 0, 0, 1);
+    a.endLevelScan();
+
+    const auto& p = a.getProfile();
+    CHECK(p.totalObjectCount == 1);
+    CHECK(p.staticObjectCount == 0);
+    CHECK(p.dynamicObjectCount == 1);
+
+    // An object spawned during the active session is part of the published
+    // profile. Before, only totalObjectCount moved, so the dashboard showed
+    // two objects but only one accounted for as static or dynamic.
+    a.addObject(2, 100, 0, 1);
+    CHECK(p.totalObjectCount == 2);
+    CHECK(p.dynamicObjectCount == 2);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+
+    // A live reclassification that changes staticness moves the counters too.
+    CHECK(a.addObject(3, 200, 0, 100));      // OTHER, no effect -> dynamic
+    a.markAsGameplayCritical(3, false);      // structurally static now
+    CHECK(p.staticObjectCount == 1);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+
+    CHECK(!a.addObject(3, 200, 0, 100, 0, 100, "particle"));   // dynamic again
+    CHECK(p.staticObjectCount == 0);
+    CHECK(p.dynamicObjectCount == 3);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+
+    // A particle system added after the scan is dynamic.
+    a.addParticleSystem(4, 0, 0);
+    CHECK(p.totalObjectCount == 4);
+    CHECK(p.dynamicObjectCount == 4);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+}
+
 } // namespace
 
 int main() {
@@ -466,6 +507,7 @@ int main() {
     test_profileAccessor();
     test_regionBounds();
     test_noRemovalSupport();
+    test_liveSessionCounterConsistency();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

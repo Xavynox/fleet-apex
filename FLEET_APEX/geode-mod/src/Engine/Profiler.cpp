@@ -135,6 +135,9 @@ void Profiler::commitInterval(double frameTimeMs) {
     // frameSamples is the number of retained valid samples. The sample was
     // already committed above, so this is the window size - never size + 1.
     m_snapshot.frameSamples = m_frameHistory.size();
+    // Monotonic accepted-sample count: unlike frameSamples this keeps
+    // growing while the window is at capacity.
+    ++m_snapshot.acceptedSamples;
 
     // --- Exact O(1) statistics -------------------------------------------
     const double n = static_cast<double>(m_frameHistory.size());
@@ -390,6 +393,7 @@ void Profiler::resetFrameStatistics() {
     m_snapshot.frameHistory.clear();
     m_snapshot.current = FrameMetrics();
     m_snapshot.frameSamples = 0;
+    m_snapshot.acceptedSamples = 0;
     m_snapshot.hasValidData = false;
     m_snapshot.recentSpikeIndex = -1;
     m_snapshot.bottleneck = BottleneckType::UNKNOWN;
