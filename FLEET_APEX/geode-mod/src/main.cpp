@@ -107,6 +107,20 @@ bool coreReady() {
     return g_core != nullptr && g_core->isReady();
 }
 
+/// Stage C: one line per lifecycle transition, never per frame. A device log
+/// that ends in an unexpected return to the start of a level then shows the
+/// exact ordering of load, completion, pause, resume and exit that preceded it.
+void logLifecycle(const char* transition) {
+    if (!g_core) {
+        log::info("{} lifecycle: {} - no engine instance", kUiLog, transition);
+        return;
+    }
+    log::info("{} lifecycle: {} - state={} gen={} paused={} hud={}", kUiLog, transition,
+              FleetCore::sessionStateName(g_core->getSessionState()),
+              g_core->getSessionGeneration(), g_core->isPaused(),
+              PerformanceHUD::get() != nullptr);
+}
+
 } // namespace
 
 // Mod lifecycle handlers using Geode's documented pattern
@@ -478,8 +492,12 @@ class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
 
         const uint64_t generation = g_core->getSessionGeneration();
         if (generation != s_rescanGeneration) {
+            // A new session generation on a gameplay frame. Emitted once per
+            // change, never per frame: it is the ordering a level-reset report
+            // needs, and it makes an unexpected restart traceable.
             s_rescanGeneration = generation;
             s_rescanCursor = 0;
+            logLifecycle("session generation changed during gameplay");
         }
 
         if (!this->m_objects) return;
@@ -528,6 +546,7 @@ class $modify(APEXPlayLayer, PlayLayer) {
                 if (level) levelName = std::string(level->m_levelName.c_str());
 
                 g_core->onLevelLoadStarted(levelName, levelId);
+                logLifecycle("level load started");
 
                 if (g_core->getConfig().enableLevelAnalysis && this->m_objects) {
                     const unsigned int objectTotal = this->m_objects->count();
@@ -553,6 +572,7 @@ class $modify(APEXPlayLayer, PlayLayer) {
                 }
 
                 g_core->onLevelLoadComplete();
+                logLifecycle("level load complete");
             } else {
                 log::warn("{} gameplay: engine not ready; session analysis skipped for this level", kUiLog);
             }
@@ -588,11 +608,13 @@ class $modify(APEXPlayLayer, PlayLayer) {
         log::info("{} gameplay: PlayLayer::onQuit (HUD detach)", kUiLog);
         PerformanceHUD::detach();
         if (g_core && g_core->isReady()) {
+            logLifecycle("level exit requested");
             try {
                 g_core->onLevelExit();
             } catch (...) {
                 log::warn("FLEET APEX: level session teardown failed");
             }
+            logLifecycle("level exit complete");
         }
         PlayLayer::onQuit();
     }
@@ -605,8 +627,10 @@ class $modify(APEXPlayLayer, PlayLayer) {
         try {
             if (paused) {
                 g_core->onGameplayPaused();
+                logLifecycle("gameplay paused");
             } else {
                 g_core->onGameplayResumed();
+                logLifecycle("gameplay resumed");
             }
         } catch (...) {
             log::warn("FLEET APEX: pause transition handling failed");
@@ -616,11 +640,16 @@ class $modify(APEXPlayLayer, PlayLayer) {
     void resume() {
         PlayLayer::resume();
         if (!g_core || !g_core->isReady()) return;
+        // Stage C: record whether this resume actually ended a pause. A resume
+        // that was not preceded by a pause is inert (it changes no statistic),
+        // and the log line says which of the two happened.
+        const bool wasPaused = g_core->isPaused();
         try {
             g_core->onGameplayResumed();
         } catch (...) {
             log::warn("FLEET APEX: resume handling failed");
         }
+        logLifecycle(wasPaused ? "resumed from pause" : "resume ignored (not paused)");
     }
 };
 
