@@ -706,6 +706,10 @@ public:
         }
         m_tracking = false;
         m_dragging = false;
+        // A deferred open must not fire after the pause layer is gone: the
+        // callback target (the PauseLayer) would already be destroyed.
+        m_openPending = false;
+        unscheduleAllCallbacks();
         cocos2d::CCLayer::onExit();
     }
 
@@ -769,6 +773,24 @@ public:
             return;
         }
 
+        // Opening the dashboard here would create a geode::Popup (which
+        // installs its own targeted touch delegate and keypad handler) while
+        // the touch dispatcher is iterating the delegate list that is
+        // dispatching this very touch. The list is reallocated under the
+        // iteration, so another delegate can be skipped, re-entered or left
+        // holding a claim after the layer goes away. The open is deferred to
+        // the next tick instead.
+        if (m_target && m_handler) {
+            m_openPending = true;
+            scheduleOnce(schedule_selector(ApexEntryButton::openDeferred), 0.f);
+        }
+    }
+
+    /// Opens the dashboard outside the touch dispatch, on the next update tick.
+    void openDeferred(float dt) {
+        (void)dt;
+        if (!m_openPending) return;
+        m_openPending = false;
         if (m_target && m_handler) {
             (m_target->*m_handler)(nullptr);
         }
@@ -823,6 +845,8 @@ private:
     cocos2d::CCPoint m_centreStart{};
     bool m_tracking = false;
     bool m_dragging = false;
+    /// A tap asked for the dashboard; the open runs on the next tick.
+    bool m_openPending = false;
 };
 
 } // namespace
