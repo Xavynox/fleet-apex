@@ -7,15 +7,16 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
-Current release: **v0.7.4** on `feature/v0.7.4-runtime-verification`. It is a
-runtime verification and release-hardening update over v0.7.3. It carries the
-v0.7.3 analysis-pipeline fixes (post-window analysis cadence, live-session
-static/dynamic counters, classifier confidence), adds the missing
-`beginSession()` / `endSession()` rollback regression test, and stops the
-dashboard from being created inside the APEX entry's own touch callback, where
-the new popup's touch and keypad delegates mutated the dispatcher's delegate
-list mid-dispatch. The v0.7.4 device validation procedure is in
-`FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.4.md`.
+Current release: **v0.7.5-beta.1** on `feature/v0.7.5-beta`. This is the
+project's first official beta, over the verified v0.7.4 checkpoint. It fixes the
+dashboard heading advertising an older release than the installed package (it now
+comes from the single build version the HUD footer uses), rejects a non-finite
+spike threshold that silently stopped spike classification, and adds one
+`[APEX-UI] lifecycle:` diagnostic line per load, pause, resume, exit and
+gameplay-frame session-generation change so an unexpected level restart can be
+traced. The full host suite is green; no platform build and no device run has
+been performed for this beta, and the release notes say so. The v0.7.5 device
+validation procedure is in `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.5.md`.
 
 ## Platforms
 

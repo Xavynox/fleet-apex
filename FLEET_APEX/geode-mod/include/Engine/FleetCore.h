@@ -58,7 +58,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.7.4"
+#define FLEET_APEX_VERSION "0.7.5"
 #endif
 
 namespace fleetapex {
