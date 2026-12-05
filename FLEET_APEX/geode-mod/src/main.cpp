@@ -738,7 +738,12 @@ public:
         // A deferred open must not fire after the pause layer is gone: the
         // callback target (the PauseLayer) would already be destroyed.
         m_openPending = false;
-        unscheduleAllCallbacks();
+        // Geometry Dash 2.2081's CCNode has no unscheduleAllCallbacks(): the
+        // binding is unscheduleAllSelectors(). The previous spelling did not
+        // compile, so the v0.7.4 deferred-open build never produced a
+        // package on any platform. This cancels the scheduled openDeferred call
+        // exactly as intended.
+        unscheduleAllSelectors();
         cocos2d::CCLayer::onExit();
     }
 
