@@ -14,9 +14,10 @@ comes from the single build version the HUD footer uses), rejects a non-finite
 spike threshold that silently stopped spike classification, and adds one
 `[APEX-UI] lifecycle:` diagnostic line per load, pause, resume, exit and
 gameplay-frame session-generation change so an unexpected level restart can be
-traced. The full host suite is green; no platform build and no device run has
-been performed for this beta, and the release notes say so. The v0.7.5 device
-validation procedure is in `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.5.md`.
+traced. The full host suite is green and all five platform builds are verified in CI
+(run 47481592339 on `ebac96e`); no device run has been performed for this
+beta, and the release notes say so. The v0.7.5 device validation procedure is
+in `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.5.md`.
 
 ## Platforms
 

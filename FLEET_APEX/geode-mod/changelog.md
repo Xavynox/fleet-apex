@@ -7,7 +7,7 @@
 - **A resume observed without a pause is now covered.** `test_resumeWithoutPauseIsInert` proves a resume that did not end a pause leaves the session's retained window untouched, so a future close-path change cannot discard live measurements.
 - **Audit results with no new fix.** The pause-entry tap/drag state machine, the dashboard scroll-preservation arithmetic, the profiler ordered-statistics cadence and the optimisation rollback path were re-audited: no new reproducible defect was found, so they are unchanged and their existing tests are kept.
 - **Version metadata.** `mod.json`, the CMake project version, the `FLEET_APEX_VERSION` fallback, CI artifact names and the CI metadata assertion report `0.7.5` / `v0.7.5`. The prerelease identity `0.7.5-beta.1` lives in the Git tag and the release notes: the Geode manifest uses the numeric release version because the installed SDK's prerelease parsing could not be verified here, and an invalid manifest would stop the mod loading. Historical v0.7.4 records are unchanged.
-- **Device verification still outstanding.** No device run was performed for v0.7.5, and no platform build was performed in this environment.
+- **Platform builds verified; device verification still outstanding.** CI run [47481592339](https://github.com/Xavynox/fleet-apex/actions/runs/47481592339) built and verified all five targets (Android arm64, Android arm32, Windows x64, macOS arm64, iOS arm64) on commit `ebac96e`, and those packages are the release assets. The v0.7.4 failure above is what made this the first successful platform build. No Android device was available, so the in-game checks remain unperformed on hardware.
 
 ## v0.7.4 — runtime verification and release hardening
 

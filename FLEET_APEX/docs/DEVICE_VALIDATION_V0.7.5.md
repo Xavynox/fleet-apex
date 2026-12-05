@@ -1,9 +1,10 @@
 # FLEET APEX v0.7.5-beta.1 — device validation
 
-**Status: NOT PERFORMED.** No Android device, no installed Geode SDK and no
-`adb` were available in the build environment used to prepare this beta. Every
-item below is therefore **unverified**, and none of them may be reported as
-passing on the basis of the host suite.
+**Status: NOT PERFORMED.** The five platform packages were built and verified
+in CI run 47481592339 on `ebac96e`, but no Android device and no `adb` were
+available, so none of the in-game checks below has been run. Every item is
+therefore **unverified**, and none of them may be reported as passing on the
+basis of the host suite or the platform builds.
 
 ## Target environment
 
