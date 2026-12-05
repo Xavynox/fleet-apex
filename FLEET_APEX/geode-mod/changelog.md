@@ -1,3 +1,12 @@
+## v0.7.4 — runtime verification and release hardening
+
+- **Dashboard opened inside the APEX entry's own touch callback.** `ccTouchEnded` called the handler synchronously, and that handler created a `geode::Popup`. A Popup installs its own targeted touch delegate and keypad handler, so the touch dispatcher's delegate list was mutated while it was iterating that same list to dispatch the release. The open is now deferred to the next tick; the pending open is cancelled if the pause layer goes away first. A drag still never opens and a tap still opens once. The deferred open itself needs Cocos2d and a device, so it is NOT host-tested; only the geometry and gesture rules remain covered by `testDefaultAndTap` and `testDragMovesAndClamps`.
+- **Missing `beginSession()` rollback regression test.** The v0.7.3 fix that keeps an applied record when the executor cannot restore it had no test through the session path. `test_beginSessionRollbackConsistency` now proves: a failed restore keeps the applied record and does not count a rollback; a successful restore clears it; repeated session transitions neither duplicate nor corrupt the record; and `endSession()` has the same semantics as `beginSession()`.
+- **v0.7.4 device validation note.** `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.4.md` adds the 17-point in-game checklist (pause entry, dashboard scroll, repeated open/close, level lifecycle, restart) and states plainly that it has not been run.
+- **Analysis-pipeline fixes carried onto this branch.** The v0.7.3 branch's runtime fixes (post-window analysis cadence, live-session static/dynamic counters, classifier confidence) were authored after `bf6bf35`, so they are ported here rather than lost; this branch would otherwise ship older behaviour than v0.7.3.
+- **Version metadata.** Metadata, CI artifact names, the planned-section title and the docs report `0.7.4` / `v0.7.4`; the historical v0.7.3 records are unchanged.
+- **Device verification still outstanding.** No device run was performed for v0.7.4. Dashboard scrolling, HUD dragging, pause-menu touch delivery and the deferred open remain unverified on hardware.
+
 ## v0.7.3 — runtime reliability and deep stability
 
 - **Version metadata.** All metadata, CI artifact names and planned-section title now report `0.7.3` / `v0.7.3`. Host test suites and engine syntax gate remain green.
