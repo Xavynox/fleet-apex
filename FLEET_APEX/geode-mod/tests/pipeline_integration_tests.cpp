@@ -479,6 +479,36 @@ void test_pausePolicy() {
 }
 
 // ---------------------------------------------------------------------------
+// A resume that was not preceded by a pause is inert
+// ---------------------------------------------------------------------------
+void test_resumeWithoutPauseIsInert() {
+    g_currentTest = "resume without pause";
+    Harness h;
+    CHECK(h.start());
+    h.core.onLevelLoadStarted("Inert", 161);
+    h.core.onLevelLoadComplete();
+    h.frames(6, 16.0);
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 5);
+
+    // The dashboard's close path must never discard a session's measurements,
+    // so a resume observed while gameplay is already running (never paused) is
+    // inert: it must not touch the session's retained window.
+    CHECK(!h.core.isPaused());
+    h.core.onGameplayResumed();
+    CHECK(!h.core.isPaused());
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 5);
+    CHECK(h.core.getSessionState() == SessionState::ACTIVE);
+
+    // A repeated resume after one real pause stays idempotent.
+    h.core.onGameplayPaused();
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+    h.core.onGameplayResumed();
+    h.core.onGameplayResumed();
+    CHECK(!h.core.isPaused());
+    CHECK(h.core.getProfiler().getSnapshot().frameSamples == 0);
+}
+
+// ---------------------------------------------------------------------------
 // Shutdown leaves a well-defined state
 // ---------------------------------------------------------------------------
 void test_shutdown() {
@@ -643,6 +673,7 @@ int main() {
     test_scenario9_resetAndRecovery();
     test_scenario10_longSessionBounded();
     test_pausePolicy();
+    test_resumeWithoutPauseIsInert();
     test_shutdown();
     test_benchmarkStopsAtLevelTransition();
     test_shutdownReleasesGpuTimer();
