@@ -1,3 +1,60 @@
+## v0.7.6 — performance stability, bounded analysis work and a benchmark recorder
+
+No device measurement was performed for this candidate: there is no Galaxy M12 or
+Android toolchain in the build environment. Everything below is a code change
+tested on the host; the device benchmark campaign in
+`docs/V0.7.6_PERFORMANCE_STABILITY.md` is outstanding.
+
+- **A moved object cost a full-object scan.** `LevelAnalyzer::updateObjectPosition()`
+  cleared an object's static flag and then called `recalcCounters()`, which walks
+  every stored object; the bounded position sweep calls that once per object in
+  the slice, so the first sweep after a level start or restart could spend
+  `slice x objects` work inside a few gameplay frames (up to ~480,000 iterations
+  on a 10,000-object level). `markAsStatic()`, `markAsGameplayCritical()` and
+  `invalidateStaticCache()` had the same shape. The static population is now
+  maintained incrementally and published in O(1); the full scan remains only in
+  `endLevelScan()` and `removeObject()`, outside the frame path. Regression test:
+  `test_movementKeepsCountersExact`.
+- **The HUD rebuilt its whole presentation model for unchanged values.** Every
+  refresh rebuilt the engine view and the HUD model, even when no new sample had
+  been committed - the dominant case during a pause, a loading screen or a stale
+  session. A refresh now skips the model when the `(acceptedSamples,
+  sessionGeneration, isPaused, isReady)` tuple it rendered from is unchanged.
+  Freshness is evaluated first, so a stale panel is still repainted; a node
+  rebuild resets the tuple so a new panel is always filled.
+- **The dashboard re-applied every row colour on every refresh.**
+  `CCLabelBMFont::setColor()` walks the label's glyph quads, so re-applying an
+  unchanged state was per-refresh work with no visible effect. A row colour is
+  now written only when its state changes. The Beta 2 plot-redraw gate is
+  unchanged.
+- **New: `BenchmarkRecorder`** (`include/Engine/BenchmarkRecorder.h`,
+  `src/Engine/BenchmarkRecorder.cpp`). Disabled by default and started only
+  through an explicit consent flag. Frame intervals, CPU-callback duration,
+  memory, thermal condition (when a source exists), session generation and active
+  policy flags are recorded into preallocated, bounded storage; a spike incident
+  ring preserves the context of individual hitches. Recording is O(1) per frame
+  with no allocation, sort, formatting or I/O, and the recorder measures its own
+  commit cost. Stopping produces average/median/P90/P95/P99/P99.9/worst/standard
+  deviation, counts at >=33.3/50/100/250 ms and above 1.5x/3x/6x the configured
+  frame budget, each normalised per 1,000 frames and per minute, plus JSON, CSV
+  and human-readable exports. A full buffer or a full incident ring is reported
+  as `truncated` with the dropped count; a measurement that was not taken is
+  exported as `null`, never as zero. Test suite: 368 checks.
+- **Corrected documentation and test: reduced-mode sweep coverage.** Beta 2's
+  "a 10,000-object level is covered in fewer than 1,000 frames" described only the
+  full workload (`ceil(10000/48) x 4 = 836` frames). The reduced workload is
+  deliberately slower: `ceil(10000/16) x 12 = 7,500` frames. Both are now
+  asserted exactly, and the Beta 2 note says which is which.
+- **Version metadata.** `mod.json`, the CMake project version, the
+  `FLEET_APEX_VERSION` fallback, CI artifact names and the CI metadata assertion
+  report `0.7.6` / `v0.7.6`. Historical entries are unchanged.
+- **Host tests: 3,795 checks, 0 failures** across twelve suites (baseline 3,407;
+  +15 level analyzer, +5 hotfix coverage, +368 recorder). No assertion was
+  removed, weakened or skipped.
+- **Unchanged and still unverified:** the Beta 2 HUD lifecycle and dashboard
+  redraw fixes have not been confirmed on hardware, and the remaining lag spikes
+  are not reproduced or eliminated here.
+
 ## v0.7.5-beta.1 — first official beta: verification, reliability and release preparation
 
 - **No platform build could ever succeed, so v0.7.4 never produced a package.** `ApexEntryButton::onExit()` called `unscheduleAllCallbacks()`, which Geometry Dash 2.2081's `CCNode` does not declare; the binding is `unscheduleAllSelectors()`. Every platform build of the v0.7.4 revision failed in `src/main.cpp` with `error: use of undeclared identifier 'unscheduleAllCallbacks'`, so the deferred-open fix had never been compiled. It is corrected, and the scheduled `openDeferred` callback is cancelled by the call in this SDK that exists.

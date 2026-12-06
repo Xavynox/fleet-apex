@@ -128,6 +128,18 @@ private:
     bool m_staleLogged = false;
     /// HUD refreshes performed, for the lifecycle diagnostics only.
     uint64_t m_refreshCount = 0;
+    /// Everything the displayed rows are derived from: accepted sample count,
+    /// session generation, pause state and engine readiness. A refresh whose
+    /// tuple is unchanged has nothing new to show (v0.7.6), so it skips building
+    /// the whole presentation model instead of rebuilding identical values at
+    /// every refresh tick.
+    uint64_t m_renderedAccepted = 0;
+    uint64_t m_renderedGeneration = 0;
+    bool m_renderedPaused = true;
+    bool m_renderedReady = false;
+    /// False until the rows hold values from a completed refresh, and reset by
+    /// every node rebuild so a rebuilt panel is always filled once.
+    bool m_hasRendered = false;
     /// Whether the modal suppression was already logged, so hiding once does
     /// not repeat a line on every preference re-apply.
     bool m_suppressionLogged = false;

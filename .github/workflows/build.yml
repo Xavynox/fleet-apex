@@ -537,6 +537,61 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
   # ---------------------------------------------------------------------------
+  # v0.7.6 performance-stability tests. These compile and run the REAL
+  # production benchmark recorder and the v0.7.5 Beta 2 hotfix rules (update
+  # lifecycle, sample freshness, graph-redraw decision, rescan budget).
+  #
+  # Scope: engine logic over synthetic frame intervals. No device capture, no
+  # GPU counter and no in-game run is exercised here, and none is claimed.
+  # ---------------------------------------------------------------------------
+  benchmark-tests:
+    name: Benchmark recorder and hotfix tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run benchmark recorder tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp \
+            tests/benchmark_recorder_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_recorder_tests"
+          "${RUNNER_TEMP}/benchmark_recorder_tests"
+
+      - name: Build and run hotfix performance tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp \
+            src/Engine/ThermalProbe.cpp \
+            tests/hotfix_performance_tests.cpp \
+            -o "${RUNNER_TEMP}/hotfix_performance_tests"
+          "${RUNNER_TEMP}/hotfix_performance_tests"
+          {
+            echo "### Benchmark recorder and hotfix tests"
+            echo ""
+            echo "PASSED - frame-interval recording, percentiles (P95/P99/P99.9),"
+            echo "absolute and frame-budget-relative hitch counts and rates,"
+            echo "bounded storage with explicit overflow reporting, spike incident"
+            echo "capture, CPU-callback and recorder-overhead statistics, export"
+            echo "metadata, disabled-by-default, plus the v0.7.5 hotfix rules"
+            echo "(update lifecycle, sample freshness, graph redraw, rescan budget)."
+            echo ""
+            echo "Scope: engine logic over synthetic samples. No device capture,"
+            echo "thermal/GPU counter or in-game measurement is performed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
   # Verified platform matrix. A job only reports a green build after the
   # produced .geode artifact has been confirmed to exist.
   # ---------------------------------------------------------------------------
@@ -602,7 +657,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.5-android64
+          name: fleet-apex-v0.7.6-android64
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -654,7 +709,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.5-android32
+          name: fleet-apex-v0.7.6-android32
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -706,7 +761,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.5-win64
+          name: fleet-apex-v0.7.6-win64
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -758,7 +813,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.5-macos
+          name: fleet-apex-v0.7.6-macos
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -961,7 +1016,7 @@ jobs:
               assert gd.get(platform) == "2.2081", f"{platform} GD version is {gd.get(platform)!r}"
 
           assert meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}"
-          assert meta.get("version") == "v0.7.5", f"version is {meta.get('version')!r}"
+          assert meta.get("version") == "v0.7.6", f"version is {meta.get('version')!r}"
           assert meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}"
 
           # requires-patching means "requires JIT" and makes a JIT-less loader
@@ -997,7 +1052,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.5-ios-arm64
+          name: fleet-apex-v0.7.6-ios-arm64
           path: |
             ${{ env.MOD_PATH }}/build/*.geode
             ${{ env.MOD_PATH }}/build/*.sha256
@@ -1011,7 +1066,7 @@ jobs:
   classify:
     name: Classify run result
     runs-on: ubuntu-latest
-    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
+    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
     if: always()
     outputs:
       classification: ${{ steps.classify.outputs.classification }}
@@ -1032,6 +1087,7 @@ jobs:
           ANALYSIS: ${{ needs.analysis-tests.result }}
           UI_TESTS: ${{ needs.ui-presentation-tests.result }}
           OBSERVABILITY: ${{ needs.observability-tests.result }}
+          BENCHMARK: ${{ needs.benchmark-tests.result }}
           THERMAL: ${{ needs.thermal-tests.result }}
           A64: ${{ needs.build-android64.result }}
           A32: ${{ needs.build-android32.result }}
@@ -1130,6 +1186,12 @@ jobs:
             *)       obs_state="FAILED (${OBSERVABILITY:-missing})"; hard_fail=$((hard_fail + 1)) ;;
           esac
 
+          case "${BENCHMARK:-missing}" in
+            success) benchmark_state="PASSED" ;;
+            skipped) benchmark_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       benchmark_state="FAILED (${BENCHMARK:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
           if [ "$hard_fail" -gt 0 ]; then
             verdict="FAILED"
           elif [ "$missing" -gt 0 ]; then
@@ -1163,6 +1225,7 @@ jobs:
             echo "| Pipeline analysis tests | ${analysis_state} |"
             echo "| UI presentation tests | ${ui_state} |"
             echo "| Observability completion tests | ${obs_state} |"
+            echo "| Benchmark recorder and hotfix tests | ${benchmark_state} |"
             echo ""
             echo "SUCCESS = every required job passed.  "
             echo "PARTIAL = requested target(s) passed but only part of the supported matrix was selected.  "
@@ -1185,7 +1248,7 @@ jobs:
   notify-telegram:
     name: Notify Telegram
     runs-on: ubuntu-latest
-    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
+    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
     if: always()
     steps:
       - name: Check Telegram secrets
@@ -1219,6 +1282,7 @@ jobs:
           ANALYSIS_RESULT: ${{ needs.analysis-tests.result }}
           UI_TESTS_RESULT: ${{ needs.ui-presentation-tests.result }}
           OBSERVABILITY_RESULT: ${{ needs.observability-tests.result }}
+          BENCHMARK_RESULT: ${{ needs.benchmark-tests.result }}
           THERMAL_RESULT: ${{ needs.thermal-tests.result }}
           ANDROID64_RESULT: ${{ needs.build-android64.result }}
           ANDROID32_RESULT: ${{ needs.build-android32.result }}
@@ -1238,19 +1302,19 @@ jobs:
 
           artifacts=""
           if [ "${ANDROID64_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.5-android64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.6-android64"$'\n'
           fi
           if [ "${ANDROID32_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.5-android32"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.6-android32"$'\n'
           fi
           if [ "${WINDOWS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.5-win64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.6-win64"$'\n'
           fi
           if [ "${MACOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.5-macos"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.6-macos"$'\n'
           fi
           if [ "${IOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.5-ios-arm64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.6-ios-arm64"$'\n'
           fi
           if [ -z "$artifacts" ]; then
             artifacts="none"
@@ -1272,6 +1336,7 @@ jobs:
           Pipeline analysis tests: ${ANALYSIS_RESULT:-not run}
           UI presentation tests: ${UI_TESTS_RESULT:-not run}
           Observability tests: ${OBSERVABILITY_RESULT:-not run}
+          Benchmark recorder/hotfix tests: ${BENCHMARK_RESULT:-not run}
           Thermal intelligence tests: ${THERMAL_RESULT:-not run}
           Builds:
           ${artifacts}Run: ${RUN_URL}"

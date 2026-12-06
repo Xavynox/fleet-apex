@@ -68,6 +68,12 @@ private:
         cocos2d::CCLabelBMFont* labelNode = nullptr;
         cocos2d::CCLabelBMFont* valueNode = nullptr;
         std::vector<cocos2d::CCLabelBMFont*> noteNodes;
+        /// The value state last written into valueNode. A refresh whose state is
+        /// unchanged does not touch the label's colour (v0.7.6): setColor walks
+        /// the label's glyph quads, and re-applying an identical colour at every
+        /// refresh tick was pure per-refresh work.
+        ui::ValueState state = ui::ValueState::Inactive;
+        bool hasState = false;
     };
 
     struct Control {

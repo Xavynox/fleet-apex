@@ -713,7 +713,14 @@ void PerformanceDashboard::refreshRows(const ui::DashboardModel& model) {
                 metric.value != std::string(row.valueNode->getString())) {
                 row.valueNode->setString(metric.value.c_str());
             }
-            row.valueNode->setColor(ui::stateColor(metric.state));
+            // setColor walks the label's quads, so it is applied only when the
+            // state really changed (v0.7.6). Re-applying an identical colour on
+            // every 4 Hz refresh was per-refresh work with no visible effect.
+            if (!row.hasState || row.state != metric.state) {
+                row.valueNode->setColor(ui::stateColor(metric.state));
+                row.state = metric.state;
+                row.hasState = true;
+            }
         }
 
         for (size_t i = 0; i < row.noteNodes.size(); ++i) {

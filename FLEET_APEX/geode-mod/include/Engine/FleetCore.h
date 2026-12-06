@@ -47,6 +47,7 @@
 #include "LevelAnalyzer.h"
 #include "AdaptiveEngine.h"
 #include "ParticleBudget.h"
+#include "BenchmarkRecorder.h"
 
 #include <cstdint>
 #include <functional>
@@ -58,7 +59,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.7.5"
+#define FLEET_APEX_VERSION "0.7.6"
 #endif
 
 namespace fleetapex {
@@ -136,6 +137,10 @@ public:
         // budget is OFF on a fresh install and this flag IS the player's
         // explicit consent, never a profile default.
         bool enableParticleBudget = false;
+        /// Benchmark capture is a developer/diagnostics action: OFF by default, so
+        /// an installed mod never reserves the recorder's buffers or touches the
+        /// frame path with a capture. Nothing starts it implicitly.
+        bool enableBenchmarkRecorder = false;
         bool enableGpuBatchFilter = false;
         bool enableGpuParticleRenderAssist = false;
         /// Cap used by the particle budget when it is enabled. Validated on
@@ -188,6 +193,15 @@ private:
     bool m_callbackInFlight = false;
     /// Callback durations committed during this session.
     uint64_t m_callbackMeasurements = 0;
+    /// The most recent COMPLETED gameplay-callback duration. It is offered to a
+    /// running benchmark capture as the previous frame's callback cost, which is
+    /// at most one frame old; a capture never invents a value when none exists.
+    double m_lastCallbackMs = 0.0;
+    bool m_lastCallbackValid = false;
+
+    /// Explicit-start benchmark capture. Allocated once, empty until a capture
+    /// begins, so it costs nothing while disabled.
+    std::unique_ptr<BenchmarkRecorder> m_benchmarkRecorder;
 
     // Lifecycle callbacks
     std::function<void()> m_onInitComplete;
@@ -310,6 +324,17 @@ public:
     bool isCallbackMeasurementInFlight() const { return m_callbackInFlight; }
     uint64_t getCallbackMeasurementCount() const { return m_callbackMeasurements; }
     void onObjectMoved(int32_t objectId, int32_t newX, int32_t newY);
+
+    // --- Benchmark capture (v0.7.6) -----------------------------------------
+    /// The recorder. Disabled until startBenchmark() is called explicitly; its
+    /// buffers are reserved by begin() and released by reset().
+    BenchmarkRecorder& benchmarkRecorder() const { return *m_benchmarkRecorder; }
+    /// Start a capture. Refused while a capture is already running or when the
+    /// supplied configuration is unusable. Game/platform metadata the core owns
+    /// is filled in here; nothing is invented.
+    bool startBenchmarkCapture(const BenchmarkRecorder::Config& config);
+    /// Stop the running capture. A no-op when nothing is recording.
+    bool stopBenchmarkCapture();
 
     // Update loop (manual analysis tick; passive analysis only)
     void update();

@@ -6,6 +6,7 @@
 #include "GPUAssistEngine.h"
 #include "ParticleBudget.h"
 
+#include <chrono>
 #include <string>
 
 namespace fleetapex {
@@ -13,7 +14,8 @@ namespace fleetapex {
 FleetCore::FleetCore()
     : m_profiler(std::make_unique<Profiler>())
     , m_analyzer(std::make_unique<LevelAnalyzer>())
-    , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer)) {
+    , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer))
+    , m_benchmarkRecorder(std::make_unique<BenchmarkRecorder>()) {
 }
 
 // The destructor deliberately touches no externally owned object: the timer
@@ -100,6 +102,9 @@ void FleetCore::shutdown() {
     m_paused = false;
     m_callbackInFlight = false;
     m_callbackMeasurements = 0;
+    m_lastCallbackValid = false;
+    m_lastCallbackMs = 0.0;
+    if (m_benchmarkRecorder) m_benchmarkRecorder->reset();
     m_sessionLevelName.clear();
     m_sessionLevelId = 0;
     m_profiler->reset();
@@ -597,6 +602,10 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
     // here, so another level's frames can never be appended to the retained
     // run. stopBenchmark() is a no-op when nothing is recording.
     if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();
+    // The v0.7.6 recorder follows the same rule: one capture describes one level
+    // session. A restart or a different level ends it rather than appending two
+    // sessions' frames to one report.
+    if (m_benchmarkRecorder) m_benchmarkRecorder->stop();
 
     ++m_sessionGeneration;
     m_sessionState = SessionState::LOADING;
@@ -766,6 +775,34 @@ void FleetCore::onFrameObserved() {
     // Passive analysis runs here, independent of enableAutoOptimization (which
     // only gates the actuation layer). update() is throttled internally.
     m_adaptiveEngine->update();
+
+    // Benchmark capture: one branch and a fixed-size append while disabled or
+    // stopped. The recorder's own commit cost is measured around the append so a
+    // report can state what the instrumentation added.
+    if (m_benchmarkRecorder && m_benchmarkRecorder->isRecording()) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto& snapshot = m_profiler->getSnapshot();
+
+        FrameSampleDetails details;
+        // The most recent COMPLETED gameplay-callback measurement (at most one
+        // frame old); unavailable rather than zero when none was taken.
+        details.cpuCallbackAvailable = m_lastCallbackValid;
+        details.cpuCallbackMs = m_lastCallbackMs;
+        details.memoryAvailable = snapshot.current.memoryValid;
+        details.memoryMb = snapshot.current.memoryUsageMb;
+        details.sessionGeneration = m_sessionGeneration;
+        details.policyAvailable = true;
+        if (m_config.enableAutoOptimization) details.policyFlags |= 1u << 0;
+        if (m_spriteFastPathActive) details.policyFlags |= 1u << 1;
+        if (m_diagnosticsWorkloadActive) details.policyFlags |= 1u << 2;
+        if (m_particleBudgetActive) details.policyFlags |= 1u << 3;
+
+        m_benchmarkRecorder->addFrame(snapshot.current.frameTimeMs, details);
+
+        const auto finished = std::chrono::steady_clock::now();
+        m_benchmarkRecorder->recordOwnOverhead(
+            std::chrono::duration<double, std::milli>(finished - started).count());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -798,6 +835,31 @@ void FleetCore::endCallbackMeasurement() {
     m_callbackInFlight = false;
     ++m_callbackMeasurements;
     m_profiler->endFrame();
+    // Offer the completed duration to a running capture. This is the SAME
+    // measurement the profiler just committed, so the benchmark cannot report a
+    // callback cost the profiler disagrees with, and an unavailable measurement
+    // stays unavailable.
+    const auto& current = m_profiler->getSnapshot().current;
+    m_lastCallbackValid = current.cpuTimeValid;
+    m_lastCallbackMs = current.cpuTimeValid ? current.cpuTimeMs : 0.0;
+}
+
+bool FleetCore::startBenchmarkCapture(const BenchmarkRecorder::Config& config) {
+    if (!m_benchmarkRecorder) return false;
+    // Capture is gated by the explicit configuration consent, so nothing in the
+    // mod can start recording on its own.
+    if (!m_config.enableBenchmarkRecorder) return false;
+    if (m_benchmarkRecorder->isRecording()) return false;
+
+    BenchmarkRecorder::Config resolved = config;
+    if (resolved.gameVersion.empty()) resolved.gameVersion = m_gameVersion;
+    if (resolved.os.empty()) resolved.os = getPlatformString();
+    return m_benchmarkRecorder->begin(resolved);
+}
+
+bool FleetCore::stopBenchmarkCapture() {
+    if (!m_benchmarkRecorder) return false;
+    return m_benchmarkRecorder->stop();
 }
 
 void FleetCore::onFrameStart() {

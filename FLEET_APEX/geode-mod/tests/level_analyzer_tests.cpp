@@ -489,6 +489,59 @@ void test_liveSessionCounterConsistency() {
     CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.6: the position sweep must not cost a full-object scan per moved object.
+// The static counter is maintained incrementally, so the derived counts stay
+// exact while a gameplay-frame sweep moves objects through the analyzer.
+// ---------------------------------------------------------------------------
+void test_movementKeepsCountersExact() {
+    g_currentTest = "movement keeps counters exact";
+
+    LevelAnalyzer a;
+    a.beginLevelScan("Move", 22);
+    constexpr int kObjects = 500;
+    for (int i = 0; i < kObjects; ++i) {
+        a.addObject(i + 1, i * 10, 0, 100);
+        a.markAsStatic(i + 1);
+    }
+    a.endLevelScan();
+
+    const auto& p = a.getProfile();
+    CHECK(p.totalObjectCount == kObjects);
+    CHECK(p.staticObjectCount == kObjects);
+    CHECK(p.dynamicObjectCount == 0);
+
+    // One bounded slice of the sweep: each moved object leaves the static
+    // population, and no counter needs a full-object rescan to stay correct.
+    for (int i = 0; i < 100; ++i) a.updateObjectPosition(i + 1, 50 + i, 60);
+    CHECK(p.staticObjectCount == kObjects - 100);
+    CHECK(p.dynamicObjectCount == 100);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+
+    // Repeating the same position is a no-op: the counters cannot drift.
+    for (int i = 0; i < 100; ++i) a.updateObjectPosition(i + 1, 50 + i, 60);
+    CHECK(p.staticObjectCount == kObjects - 100);
+
+    // A static object invalidated twice is decremented once.
+    a.invalidateStaticCache(200);
+    a.invalidateStaticCache(200);
+    CHECK(p.staticObjectCount == kObjects - 101);
+
+    // Removal keeps the invariants for a static and a dynamic object.
+    a.removeObject(201);
+    CHECK(p.staticObjectCount == kObjects - 102);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+    a.removeObject(1);
+    CHECK(p.dynamicObjectCount == 100);
+    CHECK(p.staticObjectCount + p.dynamicObjectCount == p.totalObjectCount);
+
+    // A new scan starts from zero, so nothing carries over from this session.
+    a.beginLevelScan("Move", 23);
+    CHECK(a.getProfile().staticObjectCount == 0);
+    CHECK(a.getProfile().dynamicObjectCount == 0);
+    CHECK(a.getProfile().totalObjectCount == 0);
+}
+
 } // namespace
 
 int main() {
@@ -508,6 +561,7 @@ int main() {
     test_regionBounds();
     test_noRemovalSupport();
     test_liveSessionCounterConsistency();
+    test_movementKeepsCountersExact();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

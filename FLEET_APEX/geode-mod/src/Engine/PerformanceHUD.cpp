@@ -133,6 +133,9 @@ void PerformanceHUD::buildNodes(const ui::HudModel& model) {
 
     m_lines.clear();
     m_lines.reserve(model.lines.size());
+    // The nodes were replaced, so the rows must be filled once with values from a
+    // completed refresh even if the measured state has not moved.
+    m_hasRendered = false;
     for (const auto& metric : model.lines) {
         Line line;
         line.label = metric.label;
@@ -301,18 +304,38 @@ void PerformanceHUD::refresh() {
     if (m_core->isReady()) {
         view = ui::makeEngineView(*m_core);
     }
-    const auto model = ui::buildHud(view);
+
+    // Everything a row shows is derived from the accepted sample count, the
+    // session generation, the pause state and engine readiness. When none of
+    // them moved since the last completed refresh there is nothing new to draw,
+    // so the presentation model is not rebuilt (v0.7.6). This is the case that
+    // dominates a pause, a loading screen or a stale session - exactly where the
+    // HUD was doing full model work for identical output. Freshness is still
+    // evaluated first, so a stale panel is never silently skipped.
+    const bool ready = m_core->isReady();
+    const uint64_t accepted = view.snapshot ? view.snapshot->acceptedSamples : 0;
+    const uint64_t generation = m_core->getSessionGeneration();
+    const bool paused = m_core->isPaused();
 
     // Freshness is independent of the row set: evaluate it before the
     // structural early return below, so a row-set change cannot skip it.
     {
         const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
-        const uint64_t accepted = view.snapshot ? view.snapshot->acceptedSamples : 0;
         const double interval = 1.0 / static_cast<double>(hz);
         if (m_freshness.observe(accepted, interval, m_core->hasActiveSession())) {
             updateFooterFreshness();
         }
     }
+
+    const bool unchanged = m_hasRendered && m_renderedReady == ready &&
+                           m_renderedAccepted == accepted &&
+                           m_renderedGeneration == generation &&
+                           m_renderedPaused == paused;
+    if (unchanged && !m_freshness.stale()) {
+        return;
+    }
+
+    const auto model = ui::buildHud(view);
 
     // The row set is fixed when the nodes are built, but the engine state can
     // change afterwards: a HUD attached before the engine was ready, or a
@@ -362,6 +385,14 @@ void PerformanceHUD::refresh() {
         m_title->setColor(model.overall == ui::ValueState::Problem ? ui::colorProblem()
                                                                   : ui::colorAccent());
     }
+
+    // Publish the state these rows now describe, so the next refresh can skip
+    // rebuilding an identical model.
+    m_renderedReady = ready;
+    m_renderedAccepted = accepted;
+    m_renderedGeneration = generation;
+    m_renderedPaused = paused;
+    m_hasRendered = true;
 }
 
 void PerformanceHUD::updateFooterFreshness() {

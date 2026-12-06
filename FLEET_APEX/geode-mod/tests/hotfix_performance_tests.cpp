@@ -281,12 +281,25 @@ void test_rescanBudget() {
           OptimizationLayer::kFullRescanFrameCadence);
 
     // A 10,000-object level is covered in a bounded number of frames instead
-    // of a 192-object scan on every frame.
+    // of a 192-object scan on every frame. Both cadences are asserted exactly:
+    // the earlier "under 1,000 frames" statement described only the full
+    // workload and was wrong for the reduced one (v0.7.6 correction).
     const size_t objects = 10000;
     const size_t slices = (objects + OptimizationLayer::kFullRescanSlice - 1) /
                           OptimizationLayer::kFullRescanSlice;
     const size_t frames = slices * OptimizationLayer::kFullRescanFrameCadence;
+    CHECK(slices == 209);
+    CHECK(frames == 836);
     CHECK(frames < 1000);
+
+    const size_t reducedSlices =
+        (objects + OptimizationLayer::kReducedRescanSlice - 1) /
+        OptimizationLayer::kReducedRescanSlice;
+    const size_t reducedFrames =
+        reducedSlices * OptimizationLayer::kReducedRescanFrameCadence;
+    CHECK(reducedSlices == 625);
+    CHECK(reducedFrames == 7500);
+    CHECK(reducedFrames > frames);
 
     // A new session resets the workload reduction: the cadence follows the
     // confirmed state, and the diagnostics workload switch really reduces it.

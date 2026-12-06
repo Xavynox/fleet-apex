@@ -83,9 +83,17 @@ callback, and it is not needed for frame measurements.
 
 Fix: the sweep is bounded and cadenced - a slice of at most 48 objects every
 4th gameplay frame (16 objects every 12th frame when the diagnostics workload is
-reduced). A 10,000-object level is covered in fewer than 1,000 frames instead
-of a 192-object scan every frame. Frame-interval measurement is untouched:
-every frame is still recorded by the profiler.
+reduced). Frame-interval measurement is untouched: every frame is still
+recorded by the profiler.
+
+Coverage arithmetic (corrected 2026-12-06): the previous wording said a
+10,000-object level is covered "in fewer than 1,000 frames". That is true only
+for the **full** workload - `ceil(10000 / 48) x 4 = 836` frames, about 14 s at
+60 FPS. The **reduced** workload is deliberately slower:
+`ceil(10000 / 16) x 12 = 7,500` frames, about 125 s at 60 FPS. The reduced
+cadence is a diagnostic-workload response to slow frames, not a claim of
+full-speed coverage, and it is now stated that way here and asserted in
+`tests/hotfix_performance_tests.cpp`.
 
 ### 5. Dashboard plot cleared and redrawn every refresh
 
@@ -153,7 +161,8 @@ New coverage (`tests/hotfix_performance_tests.cpp`):
   profile activates it through the executor, the implementation is preserved
   and an explicit player setting still applies/rolls it back;
 - rescan budget: bounded slice, bounded cadence, a 10,000-object level covered
-  in under 1,000 frames, workload reduction and recovery.
+  in 836 frames at the full workload and 7,500 frames at the reduced workload
+  (both asserted exactly), plus workload reduction and recovery.
 
 The update-callback and graph helpers contain no Cocos2d calls; their tests are
 **simulations of the lifecycle contract**, not evidence about Cocos2d's

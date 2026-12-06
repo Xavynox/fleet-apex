@@ -174,9 +174,17 @@ private:
     static bool isObjectStatic(const ObjectInfo& obj);
     static double estimateObjectCost(const ObjectInfo& obj);
 
-    /// Derives staticObjectCount/dynamicObjectCount from the per-object flags.
-    /// The only place those counters are written, so they cannot drift or wrap.
+    /// Derives staticObjectCount/dynamicObjectCount from the per-object flags by
+    /// scanning every stored object. O(objects), so it is only used where a full
+    /// pass is already happening: endLevelScan() and an object removal.
     void recalcCounters();
+
+    /// Publishes the derived counters from the incrementally maintained static
+    /// count in O(1). This is the path used by the per-frame movement sweep: a
+    /// moved object that stops being static must not force a full-object scan on
+    /// a gameplay frame (v0.7.6), because a level-sized scan per moved object is
+    /// exactly the kind of derived work that produced frame-time spikes.
+    void publishCounters();
 
     /// Rebuilds LevelProfile::regions/overallDensity from the maintained
     /// bucket grid. Ordered by (gridY, gridX) so the output is deterministic.
@@ -195,6 +203,9 @@ private:
     void removeFromBuckets(const ObjectInfo& obj);
 
     LevelProfile m_profile;
+    /// Number of stored objects whose isStatic flag is set, maintained on every
+    /// add, remove and staticness change. recalcCounters() re-derives it.
+    uint64_t m_staticCount = 0;
     std::vector<ObjectInfo> m_objects;
     /// objectId -> index into m_objects, so a repeated addObject() for the same
     /// object updates it instead of counting it twice.

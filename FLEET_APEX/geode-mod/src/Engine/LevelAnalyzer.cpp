@@ -238,6 +238,7 @@ void LevelAnalyzer::beginLevelScan(const std::string& levelName, int32_t levelId
     m_profile.generation = generation;
     m_profile.levelName = levelName;
     m_profile.levelId = levelId;
+    m_staticCount = 0;
     m_objects.clear();
     m_indexById.clear();
     m_buckets.clear();
@@ -270,6 +271,15 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         obj.effectCat = analyzeEffects(obj);
         obj.estimatedCost = estimateObjectCost(obj);
         obj.isStatic = isObjectStatic(obj);
+        // Keep the O(1) static counter in step with the reclassification, so the
+        // published counters never need a full-object scan to be correct.
+        if (obj.isStatic != wasStatic) {
+            if (obj.isStatic) {
+                ++m_staticCount;
+            } else if (m_staticCount > 0) {
+                --m_staticCount;
+            }
+        }
 
         // A published profile must keep describing the objects it holds. A
         // reclassification that changes staticness moves the derived counters
@@ -317,6 +327,7 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
 
     m_indexById.emplace(objectId, m_objects.size());
     m_objects.push_back(obj);
+    if (obj.isStatic) ++m_staticCount;
 
     m_profile.totalObjectCount = m_objects.size();
     m_profile.objectDistribution[obj.type]++;
@@ -388,6 +399,8 @@ bool LevelAnalyzer::removeObject(int32_t objectId) {
     m_indexById.erase(objectId);
 
     m_profile.totalObjectCount = m_objects.size();
+    // recalcCounters() re-derives the static count from the stored objects, so a
+    // removal can never leave the incremental counter drifting.
     recalcCounters();
 
     // No removed object may remain listed as static content.
@@ -410,7 +423,8 @@ void LevelAnalyzer::markAsStatic(int32_t objectId) {
         return;  // idempotent: a repeated mark must not count the object twice
     }
     obj.isStatic = true;
-    recalcCounters();
+    ++m_staticCount;
+    publishCounters();
 }
 
 void LevelAnalyzer::markAsGameplayCritical(int32_t objectId, bool critical) {
@@ -421,8 +435,16 @@ void LevelAnalyzer::markAsGameplayCritical(int32_t objectId, bool critical) {
     if (obj.isGameplayCritical == critical) return;
     obj.isGameplayCritical = critical;
     // A static object that becomes gameplay-critical is dynamic again.
+    const bool wasStatic = obj.isStatic;
     obj.isStatic = isObjectStatic(obj);
-    recalcCounters();
+    if (obj.isStatic != wasStatic) {
+        if (obj.isStatic) {
+            ++m_staticCount;
+        } else if (m_staticCount > 0) {
+            --m_staticCount;
+        }
+    }
+    publishCounters();
 }
 
 void LevelAnalyzer::recalcCounters() {
@@ -430,11 +452,16 @@ void LevelAnalyzer::recalcCounters() {
     for (const auto& obj : m_objects) {
         if (obj.isStatic) ++staticCount;
     }
-    // Derived, never incremented/decremented in place: staticCount can never
-    // exceed the number of objects actually stored, so the subtraction below
-    // cannot underflow an unsigned type.
+    m_staticCount = staticCount;   // resynchronise the incremental counter
+    publishCounters();
+}
+
+void LevelAnalyzer::publishCounters() {
+    // Derived, never decremented in place beyond the maintained flags: the
+    // static count can never exceed the number of objects actually stored, so the
+    // subtraction below cannot underflow an unsigned type.
     m_profile.totalObjectCount = m_objects.size();
-    m_profile.staticObjectCount = std::min<uint64_t>(staticCount, m_profile.totalObjectCount);
+    m_profile.staticObjectCount = std::min<uint64_t>(m_staticCount, m_profile.totalObjectCount);
     m_profile.dynamicObjectCount = m_profile.totalObjectCount - m_profile.staticObjectCount;
 }
 
@@ -508,11 +535,15 @@ void LevelAnalyzer::updateObjectPosition(int32_t objectId, int32_t newX, int32_t
         addToBuckets(obj);
     }
 
-    // A moved object is no longer treated as static; the counters are derived,
-    // so they remain consistent without any decrement.
+    // A moved object is no longer treated as static. The static counter is
+    // adjusted in O(1): v0.7.5 Beta 2 called recalcCounters() here, which is a
+    // full-object scan per moved object, so the first position sweep after a
+    // level start or restart could spend O(objects x slice) work inside a single
+    // gameplay frame on a large level.
     if (obj.isStatic) {
         obj.isStatic = false;
-        recalcCounters();
+        if (m_staticCount > 0) --m_staticCount;
+        publishCounters();
     }
 }
 
@@ -523,7 +554,8 @@ void LevelAnalyzer::invalidateStaticCache(int32_t objectId) {
     ObjectInfo& obj = m_objects[it->second];
     if (obj.isStatic) {
         obj.isStatic = false;
-        recalcCounters();
+        if (m_staticCount > 0) --m_staticCount;
+        publishCounters();
     }
 }
 
@@ -569,6 +601,7 @@ void LevelAnalyzer::clear() {
     const uint64_t generation = m_profile.generation;
     m_profile = LevelProfile();
     m_profile.generation = generation;
+    m_staticCount = 0;
     m_objects.clear();
     m_indexById.clear();
     m_buckets.clear();
