@@ -147,13 +147,14 @@ jobs:
             src/Engine/GpuTimer.cpp
             src/Engine/ParticleBudget.cpp
             src/Engine/Benchmark.cpp
+            src/Engine/BenchmarkRecorder.cpp
             src/Engine/MemoryProbe.cpp
             src/Engine/ProcessMemorySource.cpp
             src/Engine/ThermalSource.cpp
             src/Engine/ThermalProbe.cpp
           )
 
-          EXPECTED=16
+          EXPECTED=17
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1
@@ -392,6 +393,7 @@ jobs:
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
             src/Engine/MemoryProbe.cpp \
             src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
             tests/pipeline_integration_tests.cpp \
@@ -443,6 +445,7 @@ jobs:
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
             src/Engine/MemoryProbe.cpp \
             src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
             src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp \
@@ -519,6 +522,7 @@ jobs:
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
             src/Engine/MemoryProbe.cpp \
             src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
             src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp \
