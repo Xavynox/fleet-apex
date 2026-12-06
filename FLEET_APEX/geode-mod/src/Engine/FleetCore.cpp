@@ -7,6 +7,7 @@
 #include "ParticleBudget.h"
 
 #include <chrono>
+#include <cmath>
 #include <string>
 
 namespace fleetapex {
@@ -104,6 +105,7 @@ void FleetCore::shutdown() {
     m_callbackMeasurements = 0;
     m_lastCallbackValid = false;
     m_lastCallbackMs = 0.0;
+    clearPendingTimings();
     if (m_benchmarkRecorder) m_benchmarkRecorder->reset();
     m_sessionLevelName.clear();
     m_sessionLevelId = 0;
@@ -516,6 +518,14 @@ void FleetCore::setMemorySource(MemorySource* source) {
 }
 
 namespace {
+/// Milliseconds elapsed since a steady-clock mark. Only ever called on a path
+/// that already decided to measure, so a disabled capture reads no clock.
+inline double deltaMs(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - start)
+        .count();
+}
+
 /// Compile-time architecture, descriptive only.
 const char* architectureName() {
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -606,6 +616,7 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
     // session. A restart or a different level ends it rather than appending two
     // sessions' frames to one report.
     if (m_benchmarkRecorder) m_benchmarkRecorder->stop();
+    clearPendingTimings();
 
     ++m_sessionGeneration;
     m_sessionState = SessionState::LOADING;
@@ -642,7 +653,17 @@ void FleetCore::onObjectAdded(int32_t objectId, int32_t x, int32_t y, int32_t ty
     if (!m_config.enableLevelAnalysis) return;
     if (m_sessionState == SessionState::NONE) return;  // no session to attribute to
 
+    // Level analysis is measured on its own path: the analyzer work a frame
+    // actually performed, not an estimate derived from the frame interval.
+    const bool measure = benchmarkCaptureActive();
+    const auto started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point();
     m_analyzer->addObject(objectId, x, y, type);
+    if (measure) {
+        m_pending.levelAnalysisMs += deltaMs(started);
+        m_pending.levelAnalysis = true;
+        m_pending.generation = m_sessionGeneration;
+    }
 
     // A live addition changes the level's object count. Publish the count the
     // analyzer now holds, so the number shown is the current content rather than
@@ -658,7 +679,16 @@ void FleetCore::onObjectRemoved(int32_t objectId) {
     if (!m_config.enableLevelAnalysis) return;
     if (m_sessionState == SessionState::NONE) return;  // no session to attribute to
 
-    if (!m_analyzer->removeObject(objectId)) return;
+    const bool measure = benchmarkCaptureActive();
+    const auto started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point();
+    const bool removed = m_analyzer->removeObject(objectId);
+    if (measure) {
+        m_pending.levelAnalysisMs += deltaMs(started);
+        m_pending.levelAnalysis = true;
+        m_pending.generation = m_sessionGeneration;
+    }
+    if (!removed) return;
 
     if (m_analyzer->hasProfile()) {
         m_profiler->setObjectCount(m_analyzer->getObjectCount());
@@ -671,7 +701,15 @@ void FleetCore::onLevelLoadComplete() {
     // Only LOADING -> ACTIVE is a valid transition; repeats are ignored.
     if (m_sessionState != SessionState::LOADING) return;
 
+    const bool measure = benchmarkCaptureActive();
+    const auto started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point();
     m_analyzer->endLevelScan();
+    if (measure) {
+        m_pending.levelAnalysisMs += deltaMs(started);
+        m_pending.levelAnalysis = true;
+        m_pending.generation = m_sessionGeneration;
+    }
     m_sessionState = SessionState::ACTIVE;
 
     // Publish the object count the analyzer actually observed. This is a
@@ -748,7 +786,13 @@ void FleetCore::onFrameObserved() {
     if (m_sessionState != SessionState::ACTIVE) return;
     if (m_paused) return;
 
+    // Subsystem timers are paid for only while a capture is running: with it
+    // disabled these are two branches and no clock reads.
+    const bool capture = benchmarkCaptureActive();
+    const auto profilerStart = capture ? std::chrono::steady_clock::now()
+                                       : std::chrono::steady_clock::time_point();
     m_profiler->onFrameObserved();
+    const double profilerMs = capture ? deltaMs(profilerStart) : 0.0;
 
     // A completed, validated GPU query commits a separate GPU metric. The ring
     // never blocks, and a pending or disjoint query commits nothing.
@@ -774,7 +818,10 @@ void FleetCore::onFrameObserved() {
 
     // Passive analysis runs here, independent of enableAutoOptimization (which
     // only gates the actuation layer). update() is throttled internally.
+    const auto analysisStart = capture ? std::chrono::steady_clock::now()
+                                       : std::chrono::steady_clock::time_point();
     m_adaptiveEngine->update();
+    const double analysisMs = capture ? deltaMs(analysisStart) : 0.0;
 
     // Benchmark capture: one branch and a fixed-size append while disabled or
     // stopped. The recorder's own commit cost is measured around the append so a
@@ -784,6 +831,46 @@ void FleetCore::onFrameObserved() {
         const auto& snapshot = m_profiler->getSnapshot();
 
         FrameSampleDetails details;
+        // Timings measured on this frame, from the work actually performed.
+        details.profilerAvailable = true;
+        details.profilerMs = profilerMs;
+        details.analysisAvailable = true;
+        details.analysisMs = analysisMs;
+
+        // Timings reported since the previous recorded frame. They belong to
+        // this session only, and each is consumed by exactly one frame.
+        if (m_pending.generation == m_sessionGeneration) {
+            if (m_pending.objectScan) {
+                details.objectScanAvailable = true;
+                details.objectScanMs = m_pending.objectScanMs;
+                details.rescanAvailable = true;
+                details.rescanCursor = m_pending.rescanCursor;
+                details.rescanObjects = m_pending.rescanObjects;
+            }
+            if (m_pending.uiRefresh) {
+                details.uiRefreshAvailable = true;
+                details.uiRefreshMs = m_pending.uiRefreshMs;
+            }
+            if (m_pending.graphRedraw) {
+                details.graphRedrawAvailable = true;
+                details.graphRedrew = m_pending.graphRedrew;
+                details.graphRedrawMs = m_pending.graphRedrawMs;
+            }
+            if (m_pending.levelAnalysis) {
+                details.levelAnalysisAvailable = true;
+                details.levelAnalysisMs = m_pending.levelAnalysisMs;
+            }
+        }
+        clearPendingTimings();
+
+        // Thermal condition, only when a real source produced a current
+        // reading. An unsupported platform or a stale reading stays
+        // unavailable rather than being filled in.
+        const ThermalSnapshot thermal = thermalSnapshot();
+        if (thermal.supported && thermal.stateKnown && !thermal.stale) {
+            details.thermalAvailable = true;
+            details.thermal = thermal.state;
+        }
         // The most recent COMPLETED gameplay-callback measurement (at most one
         // frame old); unavailable rather than zero when none was taken.
         details.cpuCallbackAvailable = m_lastCallbackValid;
@@ -854,12 +941,43 @@ bool FleetCore::startBenchmarkCapture(const BenchmarkRecorder::Config& config) {
     BenchmarkRecorder::Config resolved = config;
     if (resolved.gameVersion.empty()) resolved.gameVersion = m_gameVersion;
     if (resolved.os.empty()) resolved.os = getPlatformString();
-    return m_benchmarkRecorder->begin(resolved);
+    if (!m_benchmarkRecorder->begin(resolved)) return false;
+    // A new capture starts with no carry-over measurement from before it.
+    clearPendingTimings();
+    return true;
 }
 
 bool FleetCore::stopBenchmarkCapture() {
     if (!m_benchmarkRecorder) return false;
+    // Measurements that arrived after the last recorded frame no longer belong
+    // to a capture, so they are dropped with it.
+    clearPendingTimings();
     return m_benchmarkRecorder->stop();
+}
+
+void FleetCore::recordObjectScanTiming(double ms, uint32_t cursor, uint32_t objects) {
+    if (!benchmarkCaptureActive()) return;
+    if (!std::isfinite(ms) || ms < 0.0) return;
+    m_pending.objectScan = true;
+    m_pending.objectScanMs += ms;
+    m_pending.rescanCursor = cursor;
+    m_pending.rescanObjects += objects;
+    m_pending.generation = m_sessionGeneration;
+}
+
+void FleetCore::recordDashboardTiming(double refreshMs, bool graphRedrew,
+                                      double graphRedrawMs) {
+    if (!benchmarkCaptureActive()) return;
+    if (std::isfinite(refreshMs) && refreshMs >= 0.0) {
+        m_pending.uiRefresh = true;
+        m_pending.uiRefreshMs += refreshMs;
+    }
+    if (std::isfinite(graphRedrawMs) && graphRedrawMs >= 0.0) {
+        m_pending.graphRedraw = true;
+        m_pending.graphRedrew = graphRedrew;
+        m_pending.graphRedrawMs += graphRedrawMs;
+    }
+    m_pending.generation = m_sessionGeneration;
 }
 
 void FleetCore::onFrameStart() {

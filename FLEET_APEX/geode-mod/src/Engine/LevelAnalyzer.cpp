@@ -151,6 +151,30 @@ void LevelAnalyzer::removeFromBuckets(const ObjectInfo& obj) {
     m_spatialDirty = true;
 }
 
+void LevelAnalyzer::addStaticId(int32_t objectId) {
+    if (m_staticIdIndex.find(objectId) != m_staticIdIndex.end()) return;
+    // Same hard bound endLevelScan() applies, so the list cannot grow without
+    // limit and the profile does not claim a complete membership it truncates.
+    if (m_profile.staticObjectIds.size() >= kMaxRegions) return;
+    m_staticIdIndex.emplace(objectId, m_profile.staticObjectIds.size());
+    m_profile.staticObjectIds.push_back(objectId);
+}
+
+void LevelAnalyzer::removeStaticId(int32_t objectId) {
+    const auto it = m_staticIdIndex.find(objectId);
+    if (it == m_staticIdIndex.end()) return;   // not listed: nothing to remove
+
+    const size_t index = it->second;
+    const size_t last = m_profile.staticObjectIds.size() - 1;
+    if (index != last) {
+        // Swap-remove: move the last entry into this slot and repair its index.
+        m_profile.staticObjectIds[index] = m_profile.staticObjectIds[last];
+        m_staticIdIndex[m_profile.staticObjectIds[index]] = index;
+    }
+    m_profile.staticObjectIds.pop_back();
+    m_staticIdIndex.erase(objectId);
+}
+
 void LevelAnalyzer::rebuildRegionsFromBuckets() {
     m_profile.regions.clear();
     m_profile.highCostRegions.clear();
@@ -239,8 +263,10 @@ void LevelAnalyzer::beginLevelScan(const std::string& levelName, int32_t levelId
     m_profile.levelName = levelName;
     m_profile.levelId = levelId;
     m_staticCount = 0;
+    m_fullRecounts = 0;
     m_objects.clear();
     m_indexById.clear();
+    m_staticIdIndex.clear();
     m_buckets.clear();
     m_spatialDirty = false;
     m_spatialTruncated = false;
@@ -286,12 +312,11 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
         // with it; totalObjectCount already covers this same object.
         if (m_profile.scanComplete && obj.isStatic != wasStatic) {
             if (obj.isStatic) {
-                ++m_profile.staticObjectCount;
-            } else if (m_profile.staticObjectCount > 0) {
-                --m_profile.staticObjectCount;
+                addStaticId(obj.objectId);
+            } else {
+                removeStaticId(obj.objectId);
             }
-            m_profile.dynamicObjectCount =
-                m_profile.totalObjectCount - m_profile.staticObjectCount;
+            publishCounters();
         }
 
         // The published histograms describe the objects that are stored, so a
@@ -335,11 +360,11 @@ bool LevelAnalyzer::addObject(int32_t objectId, int32_t x, int32_t y, int32_t ob
 
     // An object spawned during the active session still belongs to the
     // published profile: total, static and dynamic must agree, otherwise the
-    // dashboard reports more objects than it accounts for.
+    // dashboard reports more objects than it accounts for. The static-id
+    // membership list is maintained with it, so it never disagrees either.
     if (m_profile.scanComplete) {
-        if (obj.isStatic) ++m_profile.staticObjectCount;
-        m_profile.dynamicObjectCount =
-            m_profile.totalObjectCount - m_profile.staticObjectCount;
+        if (obj.isStatic) addStaticId(objectId);
+        publishCounters();
     }
 
     addToBuckets(m_objects.back());
@@ -383,29 +408,38 @@ bool LevelAnalyzer::removeObject(int32_t objectId) {
     if (it == m_indexById.end()) return false;   // unknown or already removed
 
     const size_t index = it->second;
-    const ObjectInfo removed = m_objects[index];
+    // Read the stored object IN PLACE. A removal is a live gameplay hook, so
+    // copying an ObjectInfo here would also copy its metadata string for no
+    // reason; every value below is read before the swap-removal rewrites the
+    // slot.
+    const ObjectInfo& removed = m_objects[index];
     removeFromBuckets(removed);
 
     // Aggregates are decremented with guards, so no histogram can underflow.
     decrementHistogram(m_profile.objectDistribution, removed.type);
     decrementHistogram(m_profile.effectDistribution, removed.effectCat);
+    const bool wasStatic = removed.isStatic;
 
     const size_t last = m_objects.size() - 1;
     if (index != last) {
+        // Swap-removal keeps the vector dense, so `removed` is no longer valid
+        // after this block: every read of it happens above.
         m_objects[index] = std::move(m_objects[last]);
         m_indexById[m_objects[index].objectId] = index;
     }
     m_objects.pop_back();
     m_indexById.erase(objectId);
 
-    m_profile.totalObjectCount = m_objects.size();
-    // recalcCounters() re-derives the static count from the stored objects, so a
-    // removal can never leave the incremental counter drifting.
-    recalcCounters();
+    // v0.7.6: the maintained static count is adjusted in O(1). The previous
+    // revision called recalcCounters() here - a full-object scan on a live
+    // GJBaseGameLayer::destroyObject() call - which is exactly the derived work
+    // this release removes from the gameplay path.
+    if (wasStatic && m_staticCount > 0) --m_staticCount;
+    publishCounters();
 
-    // No removed object may remain listed as static content.
-    auto& staticIds = m_profile.staticObjectIds;
-    staticIds.erase(std::remove(staticIds.begin(), staticIds.end(), objectId), staticIds.end());
+    // No removed object may remain listed as static content. Swap-removal by
+    // index, so this is O(1) instead of a linear std::remove over the list.
+    removeStaticId(objectId);
 
     m_spatialDirty = true;
     return true;
@@ -425,6 +459,9 @@ void LevelAnalyzer::markAsStatic(int32_t objectId) {
     obj.isStatic = true;
     ++m_staticCount;
     publishCounters();
+    // Keep the published membership list in step with the flag, so a static
+    // object marked after the scan can be found there too.
+    if (m_profile.scanComplete) addStaticId(objectId);
 }
 
 void LevelAnalyzer::markAsGameplayCritical(int32_t objectId, bool critical) {
@@ -443,11 +480,19 @@ void LevelAnalyzer::markAsGameplayCritical(int32_t objectId, bool critical) {
         } else if (m_staticCount > 0) {
             --m_staticCount;
         }
+        if (m_profile.scanComplete) {
+            if (obj.isStatic) {
+                addStaticId(objectId);
+            } else {
+                removeStaticId(objectId);
+            }
+        }
     }
     publishCounters();
 }
 
 void LevelAnalyzer::recalcCounters() {
+    ++m_fullRecounts;
     uint64_t staticCount = 0;
     for (const auto& obj : m_objects) {
         if (obj.isStatic) ++staticCount;
@@ -470,11 +515,10 @@ void LevelAnalyzer::endLevelScan() {
 
     m_profile.optimizationCandidates.clear();
     m_profile.staticObjectIds.clear();
+    m_staticIdIndex.clear();
 
     for (const auto& obj : m_objects) {
-        if (obj.isStatic && m_profile.staticObjectIds.size() < kMaxRegions) {
-            m_profile.staticObjectIds.push_back(obj.objectId);
-        }
+        if (obj.isStatic) addStaticId(obj.objectId);
     }
 
     const auto glowIt = m_profile.effectDistribution.find(EffectCategory::GLOW);
@@ -544,6 +588,7 @@ void LevelAnalyzer::updateObjectPosition(int32_t objectId, int32_t newX, int32_t
         obj.isStatic = false;
         if (m_staticCount > 0) --m_staticCount;
         publishCounters();
+        removeStaticId(objectId);
     }
 }
 
@@ -556,6 +601,7 @@ void LevelAnalyzer::invalidateStaticCache(int32_t objectId) {
         obj.isStatic = false;
         if (m_staticCount > 0) --m_staticCount;
         publishCounters();
+        removeStaticId(objectId);
     }
 }
 
@@ -602,8 +648,10 @@ void LevelAnalyzer::clear() {
     m_profile = LevelProfile();
     m_profile.generation = generation;
     m_staticCount = 0;
+    m_fullRecounts = 0;
     m_objects.clear();
     m_indexById.clear();
+    m_staticIdIndex.clear();
     m_buckets.clear();
     m_spatialDirty = false;
     m_spatialTruncated = false;

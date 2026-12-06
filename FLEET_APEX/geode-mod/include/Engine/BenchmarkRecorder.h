@@ -61,6 +61,12 @@ struct FrameSampleDetails {
     bool analysisAvailable = false;
     double analysisMs = 0.0;
 
+    /// LevelAnalyzer work (object add/remove/scan finalisation) that ran during
+    /// the frame window. Separate from `analysisMs`, which is the adaptive
+    /// engine's own analysis pass.
+    bool levelAnalysisAvailable = false;
+    double levelAnalysisMs = 0.0;
+
     bool profilerAvailable = false;
     double profilerMs = 0.0;
 
@@ -69,6 +75,7 @@ struct FrameSampleDetails {
 
     bool graphRedrawAvailable = false;
     bool graphRedrew = false;
+    double graphRedrawMs = 0.0;
 
     bool rescanAvailable = false;
     uint32_t rescanCursor = 0;

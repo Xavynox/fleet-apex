@@ -592,6 +592,101 @@ void test_resetClearsState() {
     CHECK(recorder.incidents().empty());
 }
 
+// ---------------------------------------------------------------------------
+// Optional subsystem measurements: available fields are carried per frame and
+// exported, unavailable ones stay explicitly unavailable (never zero).
+// ---------------------------------------------------------------------------
+void test_optionalSubsystemFields() {
+    g_currentTest = "optional subsystem fields";
+
+    BenchmarkRecorder recorder;
+    REQUIRE(recorder.begin(makeConfig()));
+
+    FrameSampleDetails details;
+    details.cpuCallbackAvailable = true;
+    details.cpuCallbackMs = 11.5;
+    details.objectScanAvailable = true;
+    details.objectScanMs = 0.42;
+    details.analysisAvailable = true;
+    details.analysisMs = 0.31;
+    details.levelAnalysisAvailable = true;
+    details.levelAnalysisMs = 0.08;
+    details.profilerAvailable = true;
+    details.profilerMs = 0.05;
+    details.uiRefreshAvailable = true;
+    details.uiRefreshMs = 1.7;
+    details.graphRedrawAvailable = true;
+    details.graphRedrew = true;
+    details.graphRedrawMs = 0.9;
+    details.rescanAvailable = true;
+    details.rescanCursor = 480;
+    details.rescanObjects = 48;
+    details.thermalAvailable = false;   // no supported reading was available
+    details.memoryAvailable = true;
+    details.memoryMb = 512;
+    details.policyAvailable = true;
+    details.policyFlags = 0x5;
+    details.sessionGeneration = 9;
+
+    CHECK(recorder.addFrame(60.0, details));   // >= hitch threshold: incident
+    // A frame offered without details must not inherit the previous frame's
+    // readings: every optional field starts unavailable.
+    CHECK(recorder.addFrame(70.0));
+    CHECK(recorder.addFrame(16.0));
+    REQUIRE(recorder.stop());
+
+    REQUIRE(recorder.incidents().size() == 2);
+    const FrameSampleDetails& first = recorder.incidents()[0].details;
+    CHECK(first.objectScanAvailable);
+    CHECK_NEAR(first.objectScanMs, 0.42, 1e-9);
+    CHECK(first.analysisAvailable);
+    CHECK_NEAR(first.analysisMs, 0.31, 1e-9);
+    CHECK(first.levelAnalysisAvailable);
+    CHECK_NEAR(first.levelAnalysisMs, 0.08, 1e-9);
+    CHECK(first.profilerAvailable);
+    CHECK_NEAR(first.profilerMs, 0.05, 1e-9);
+    CHECK(first.uiRefreshAvailable);
+    CHECK_NEAR(first.uiRefreshMs, 1.7, 1e-9);
+    CHECK(first.graphRedrawAvailable);
+    CHECK(first.graphRedrew);
+    CHECK_NEAR(first.graphRedrawMs, 0.9, 1e-9);
+    CHECK(first.rescanAvailable);
+    CHECK(first.rescanCursor == 480);
+    CHECK(first.rescanObjects == 48);
+    CHECK(!first.thermalAvailable);
+    CHECK(first.memoryAvailable);
+    CHECK(first.memoryMb == 512);
+    CHECK(first.policyAvailable);
+    CHECK(first.policyFlags == 0x5);
+    CHECK(first.sessionGeneration == 9);
+
+    const FrameSampleDetails& second = recorder.incidents()[1].details;
+    CHECK(!second.cpuCallbackAvailable);
+    CHECK(!second.objectScanAvailable);
+    CHECK(!second.analysisAvailable);
+    CHECK(!second.levelAnalysisAvailable);
+    CHECK(!second.profilerAvailable);
+    CHECK(!second.uiRefreshAvailable);
+    CHECK(!second.graphRedrawAvailable);
+    CHECK(!second.rescanAvailable);
+    CHECK(!second.thermalAvailable);
+    CHECK(!second.memoryAvailable);
+    CHECK(!second.policyAvailable);
+    CHECK(second.sessionGeneration == 0);
+
+    const std::string json = recorder.toJson();
+    CHECK(json.find("\"object_scan_ms\": 0.420") != std::string::npos);
+    CHECK(json.find("\"level_analysis_ms\": 0.080") != std::string::npos);
+    CHECK(json.find("\"graph_redraw_ms\": 0.900") != std::string::npos);
+    CHECK(json.find("\"rescan_cursor\": 480") != std::string::npos);
+    CHECK(json.find("\"thermal\": \"unavailable\"") != std::string::npos);
+    // The second incident states every missing measurement explicitly.
+    CHECK(json.find("\"object_scan_ms\": null") != std::string::npos);
+    CHECK(json.find("\"level_analysis_ms\": null") != std::string::npos);
+    CHECK(json.find("\"graph_redraw_ms\": null") != std::string::npos);
+    CHECK(json.find("\"rescan_objects\": null") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -610,6 +705,7 @@ int main() {
     test_ownOverhead();
     test_exports();
     test_resetClearsState();
+    test_optionalSubsystemFields();
 
     std::printf("\n%d checks, %d failure%s\n", g_checks, g_failures,
                 g_failures == 1 ? "" : "s");

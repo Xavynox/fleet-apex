@@ -13,6 +13,7 @@
 #include "LevelAnalyzer.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -542,6 +543,156 @@ void test_movementKeepsCountersExact() {
     CHECK(a.getProfile().totalObjectCount == 0);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.6: object removal is a LIVE gameplay hook (GJBaseGameLayer::
+// destroyObject). Removing an object must keep the counters, histograms and
+// membership list exact WITHOUT a full-object recount, which was the remaining
+// level-sized scan on the gameplay path.
+// ---------------------------------------------------------------------------
+void test_removalHotPath() {
+    g_currentTest = "removal hot path";
+
+    LevelAnalyzer a;
+    a.beginLevelScan("Remove", 24);
+    a.addObject(1, 0, 0, 100);      // OTHER, no effect -> marked static below
+    a.markAsStatic(1);
+    a.addObject(2, 100, 0, 1);      // CUBE -> UI_ELEMENT, gameplay critical
+    a.endLevelScan();
+
+    const auto& p = a.getProfile();
+    CHECK(p.totalObjectCount == 2);
+    CHECK(p.staticObjectCount == 1);
+    CHECK(p.dynamicObjectCount == 1);
+    REQUIRE(p.staticObjectIds.size() == 1);
+    CHECK(p.staticObjectIds[0] == 1);
+    CHECK(p.objectDistribution.at(LevelAnalyzer::ObjectType::OTHER) == 1);
+    CHECK(p.objectDistribution.at(LevelAnalyzer::ObjectType::CUBE) == 1);
+    CHECK(p.effectDistribution.at(LevelAnalyzer::EffectCategory::NONE) == 1);
+    CHECK(p.effectDistribution.at(LevelAnalyzer::EffectCategory::UI_ELEMENT) == 1);
+
+    // The scan finalisation is the last permitted full recount.
+    const uint64_t scansAfterLoad = a.getFullRecountCount();
+    CHECK(scansAfterLoad > 0);
+
+    // --- removing a static object -----------------------------------------
+    CHECK(a.removeObject(1));
+    CHECK(p.totalObjectCount == 1);
+    CHECK(p.staticObjectCount == 0);
+    CHECK(p.dynamicObjectCount == 1);
+    CHECK(p.staticObjectIds.empty());
+    CHECK(p.objectDistribution.count(LevelAnalyzer::ObjectType::OTHER) == 0);
+    CHECK(p.objectDistribution.at(LevelAnalyzer::ObjectType::CUBE) == 1);
+    CHECK(p.effectDistribution.count(LevelAnalyzer::EffectCategory::NONE) == 0);
+    CHECK(p.effectDistribution.at(LevelAnalyzer::EffectCategory::UI_ELEMENT) == 1);
+    // No full-object recount happened on the removal path.
+    CHECK(a.getFullRecountCount() == scansAfterLoad);
+
+    // --- unknown id and duplicate removal are no-ops -----------------------
+    CHECK(!a.removeObject(4242));
+    CHECK(!a.removeObject(1));
+    CHECK(p.totalObjectCount == 1);
+    CHECK(p.staticObjectCount == 0);
+    CHECK(p.dynamicObjectCount == 1);
+    CHECK(a.getFullRecountCount() == scansAfterLoad);
+
+    // --- removing the dynamic object ---------------------------------------
+    CHECK(a.removeObject(2));
+    CHECK(p.totalObjectCount == 0);
+    CHECK(p.staticObjectCount == 0);
+    CHECK(p.dynamicObjectCount == 0);
+    CHECK(p.objectDistribution.empty());
+    CHECK(p.effectDistribution.empty());
+    CHECK(a.getFullRecountCount() == scansAfterLoad);
+}
+
+// ---------------------------------------------------------------------------
+// Several removals in one gameplay frame: swap-removal must keep the static-id
+// membership list, the counters and the spatial grid consistent.
+// ---------------------------------------------------------------------------
+void test_removalKeepsMembershipAndGrid() {
+    g_currentTest = "removal keeps membership and grid";
+
+    LevelAnalyzer a;
+    a.beginLevelScan("RemoveMany", 25);
+    for (int32_t id = 11; id <= 16; ++id) {
+        a.addObject(id, id * 10, 0, 100);   // OTHER, effect NONE
+    }
+    for (int32_t id = 11; id <= 14; ++id) a.markAsStatic(id);
+    a.endLevelScan();
+
+    const auto& p = a.getProfile();
+    REQUIRE(p.totalObjectCount == 6);
+    CHECK(p.staticObjectCount == 4);
+    CHECK(p.dynamicObjectCount == 2);
+    REQUIRE(p.staticObjectIds.size() == 4);
+
+    const uint64_t baseline = a.getFullRecountCount();
+
+    auto listed = [&p](int32_t id) {
+        uint64_t count = 0;
+        for (const int32_t listedId : p.staticObjectIds) {
+            if (listedId == id) ++count;
+        }
+        return count;
+    };
+
+    // Swap-removal from the middle of the list: the entry that moves into the
+    // hole must remain findable, and the removed id must be gone.
+    CHECK(a.removeObject(12));
+    CHECK(p.totalObjectCount == 5);
+    CHECK(p.staticObjectCount == 3);
+    CHECK(p.dynamicObjectCount == 2);
+    CHECK(p.staticObjectIds.size() == 3);
+    CHECK(listed(12) == 0);
+    CHECK(listed(11) == 1);
+    CHECK(listed(13) == 1);
+    CHECK(listed(14) == 1);
+
+    // Multiple removals in one frame (a spawner can destroy several objects).
+    CHECK(a.removeObject(11));
+    CHECK(a.removeObject(13));
+    CHECK(p.totalObjectCount == 3);
+    CHECK(p.staticObjectCount == 1);
+    CHECK(p.dynamicObjectCount == 2);
+    REQUIRE(p.staticObjectIds.size() == 1);
+    CHECK(p.staticObjectIds[0] == 14);
+
+    // Removing a dynamic object must not touch the static count.
+    CHECK(a.removeObject(15));
+    CHECK(p.totalObjectCount == 2);
+    CHECK(p.staticObjectCount == 1);
+    CHECK(p.dynamicObjectCount == 1);
+
+    // Re-adding a removed id counts it once, as a dynamic object.
+    CHECK(a.addObject(12, 500, 0, 1));
+    CHECK(p.totalObjectCount == 3);
+    CHECK(p.staticObjectCount == 1);
+    CHECK(p.dynamicObjectCount == 2);
+    CHECK(listed(12) == 0);
+    CHECK(p.objectDistribution.at(LevelAnalyzer::ObjectType::CUBE) == 1);
+
+    // Spatial-bucket consistency: folding the maintained grid yields exactly
+    // the objects still stored.
+    a.refreshSpatialDistribution();
+    uint64_t bucketed = 0;
+    for (const auto& region : p.regions) bucketed += region.objectCount;
+    CHECK(bucketed == p.totalObjectCount);
+    CHECK(p.regionsTruncated == false);
+    CHECK(a.getFullRecountCount() == baseline);
+
+    // Removing everything leaves no membership, no objects and an empty grid.
+    CHECK(a.removeObject(14));
+    CHECK(a.removeObject(16));
+    CHECK(a.removeObject(12));
+    CHECK(p.totalObjectCount == 0);
+    CHECK(p.staticObjectIds.empty());
+    CHECK(p.objectDistribution.empty());
+    a.refreshSpatialDistribution();
+    CHECK(p.regions.empty());
+    CHECK(p.overallDensity == 0.0);
+    CHECK(a.getFullRecountCount() == baseline);
+}
+
 } // namespace
 
 int main() {
@@ -562,6 +713,8 @@ int main() {
     test_noRemovalSupport();
     test_liveSessionCounterConsistency();
     test_movementKeepsCountersExact();
+    test_removalHotPath();
+    test_removalKeepsMembershipAndGrid();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

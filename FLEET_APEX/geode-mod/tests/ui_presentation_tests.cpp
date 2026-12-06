@@ -1168,6 +1168,156 @@ void test_measuredGpuTiming() {
     CHECK_EQ_STR(dashGpu->value, "4.50 ms");
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.6: the diagnostics benchmark capture is addressed through presets, and
+// its state is formatted from the recorder's own flags.
+// ---------------------------------------------------------------------------
+void test_benchmarkPresets() {
+    g_currentTest = "benchmark presets";
+
+    // Every preset has both parts; the current build is the default identity.
+    for (int i = 0; i < kBenchmarkPresetCount; ++i) {
+        const std::string label = benchmarkPresetLabel(i);
+        const std::string conditions = benchmarkPresetConditions(i);
+        CHECK(!label.empty());
+        CHECK(!conditions.empty());
+    }
+    CHECK(std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)) == "APEX V0.7.6");
+
+    // An out-of-range stored index is clamped, never trusted.
+    Preferences corrupt;
+    corrupt.benchmarkPreset = 99;
+    CHECK(sanitise(corrupt).benchmarkPreset == kDefaultBenchmarkPreset);
+    corrupt.benchmarkPreset = -3;
+    CHECK(sanitise(corrupt).benchmarkPreset == kDefaultBenchmarkPreset);
+    CHECK(std::string(benchmarkPresetLabel(99)) ==
+          std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)));
+
+    // Cycling wraps and always stays in range.
+    int index = 0;
+    for (int i = 0; i < kBenchmarkPresetCount + 1; ++i) {
+        index = nextBenchmarkPreset(index);
+        CHECK(index >= 0 && index < kBenchmarkPresetCount);
+    }
+    CHECK(nextBenchmarkPreset(kDefaultBenchmarkPreset) ==
+          (kDefaultBenchmarkPreset + 1) % kBenchmarkPresetCount);
+
+    // Persistence round trip, including the corruption path.
+    MemoryStore store;
+    Preferences prefs;
+    prefs.benchmarkPreset = 0;
+    savePreferences(store, prefs);
+    CHECK(loadPreferences(store, false).benchmarkPreset == 0);
+    store.put(kKeyBenchmarkPreset, "42");
+    CHECK(loadPreferences(store, false).benchmarkPreset == kDefaultBenchmarkPreset);
+    store.put(kKeyBenchmarkPreset, "not-a-number");
+    CHECK(loadPreferences(store, false).benchmarkPreset == kDefaultBenchmarkPreset);
+
+    // Choosing a capture identity never enables recording or visual density
+    // reduction on its own.
+    const Preferences loaded = loadPreferences(store, false);
+    CHECK(!loaded.particleBudgetEnabled);
+}
+
+void test_benchmarkCapturePresentation() {
+    g_currentTest = "benchmark capture presentation";
+
+    {
+        const auto idle = describeBenchmarkCapture(false, false, false, false, 0, 32768);
+        CHECK(!idle.recording);
+        CHECK(idle.stateText == "IDLE");
+        CHECK(idle.state == ValueState::Inactive);
+        CHECK(idle.framesText == "0 / 32768");
+        CHECK(idle.resultText == "NO CAPTURE");
+        CHECK(idle.resultState == ValueState::Inactive);
+    }
+    {
+        const auto recording = describeBenchmarkCapture(true, false, false, false, 1234, 32768);
+        CHECK(recording.recording);
+        CHECK(recording.stateText == "RECORDING");
+        CHECK(recording.state == ValueState::Warning);
+        CHECK(recording.framesText == "1234 / 32768");
+        // A capture still running has not produced a result.
+        CHECK(recording.resultText == "NO CAPTURE");
+    }
+    {
+        const auto complete = describeBenchmarkCapture(false, true, true, false, 500, 32768);
+        CHECK(complete.stateText == "IDLE");
+        CHECK(complete.resultText == "COMPLETE");
+        CHECK(complete.resultState == ValueState::Measured);
+    }
+    {
+        const auto truncated = describeBenchmarkCapture(false, true, false, true, 32768, 32768);
+        CHECK(truncated.truncated);
+        CHECK(truncated.resultText == "TRUNCATED");
+        CHECK(truncated.resultState == ValueState::Warning);
+    }
+    {
+        // Stopped without truncation and without completeness: samples were
+        // rejected, which must not be presented as a complete capture.
+        const auto incomplete = describeBenchmarkCapture(false, true, false, false, 10, 32768);
+        CHECK(incomplete.resultText == "INCOMPLETE");
+        CHECK(incomplete.resultState == ValueState::Warning);
+    }
+}
+
+void test_benchmarkCaptureEngineIntegration() {
+    g_currentTest = "benchmark capture engine integration";
+
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Capture", 77);
+    h.objects(10);
+    h.core.onLevelLoadComplete();
+
+    BenchmarkRecorder::Config config;
+    config.label = "APEX V0.7.6";
+    config.conditions = "unit test";
+
+    // Disabled by default: no subsystem can start a capture on its own, and the
+    // recorder's buffers have not been reserved.
+    CHECK(!h.core.getConfig().enableBenchmarkRecorder);
+    CHECK(!h.core.startBenchmarkCapture(config));
+    CHECK(!h.core.benchmarkCaptureActive());
+    CHECK(!h.core.benchmarkRecorder().isRecording());
+
+    // Warm the frame-interval baseline before the capture starts: the first
+    // observation after a session reset only establishes the baseline, and a
+    // capture must not be asked to treat that as a frame interval.
+    h.frames(2, 16.0);
+
+    // The explicit developer action grants the configuration gate.
+    auto coreConfig = h.core.getConfig();
+    coreConfig.enableBenchmarkRecorder = true;
+    h.core.setConfig(coreConfig);
+    REQUIRE(h.core.startBenchmarkCapture(config));
+    CHECK(h.core.benchmarkCaptureActive());
+
+    // Subsystem timings reported by the hooks are attached to the next frame,
+    // and the frame interval itself is a real observed interval.
+    h.core.recordObjectScanTiming(0.25, 120, 48);
+    h.core.recordDashboardTiming(1.5, true, 0.6);
+    h.frames(3, 16.0);
+    CHECK(h.core.benchmarkRecorder().frameCount() == 3);
+
+    REQUIRE(h.core.stopBenchmarkCapture());
+    const auto& stats = h.core.benchmarkRecorder().stats();
+    CHECK(stats.hasData);
+    CHECK(stats.frames == 3);
+    CHECK(!stats.truncated);
+    CHECK(stats.complete);
+    CHECK(stats.averageFps > 0.0);
+    CHECK(h.core.benchmarkRecorder().toSummaryText().find("frames: 3") != std::string::npos);
+    CHECK(h.core.benchmarkRecorder().toJson().find("\"label\": \"APEX V0.7.6\"") !=
+          std::string::npos);
+
+    // One capture describes one level session: a new load ends it.
+    REQUIRE(h.core.startBenchmarkCapture(config));
+    h.beginLevel("Next level", 78);
+    CHECK(!h.core.benchmarkCaptureActive());
+    CHECK(!h.core.benchmarkRecorder().isRecording());
+}
+
 } // namespace
 
 int main() {
@@ -1193,6 +1343,9 @@ int main() {
     test_formattingHelpers();
     test_pausePresentation();
     test_insufficientSampleBasis();
+    test_benchmarkPresets();
+    test_benchmarkCapturePresentation();
+    test_benchmarkCaptureEngineIntegration();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

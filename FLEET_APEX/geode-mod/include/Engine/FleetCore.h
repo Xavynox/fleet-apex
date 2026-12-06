@@ -203,6 +203,30 @@ private:
     /// begins, so it costs nothing while disabled.
     std::unique_ptr<BenchmarkRecorder> m_benchmarkRecorder;
 
+    /// Subsystem measurements waiting for the next recorded frame. Each carries
+    /// its own availability flag, so an unavailable measurement is never
+    /// published as a zero. `generation` ties a measurement to the session that
+    /// produced it, and every entry is consumed by exactly one frame.
+    struct PendingTimings {
+        bool objectScan = false;
+        double objectScanMs = 0.0;
+        uint32_t rescanCursor = 0;
+        uint32_t rescanObjects = 0;
+
+        bool uiRefresh = false;
+        double uiRefreshMs = 0.0;
+
+        bool graphRedraw = false;
+        bool graphRedrew = false;
+        double graphRedrawMs = 0.0;
+
+        bool levelAnalysis = false;
+        double levelAnalysisMs = 0.0;
+
+        uint64_t generation = 0;
+    } m_pending;
+    void clearPendingTimings() { m_pending = PendingTimings(); }
+
     // Lifecycle callbacks
     std::function<void()> m_onInitComplete;
     std::function<void(const std::string&)> m_onError;
@@ -335,6 +359,23 @@ public:
     bool startBenchmarkCapture(const BenchmarkRecorder::Config& config);
     /// Stop the running capture. A no-op when nothing is recording.
     bool stopBenchmarkCapture();
+
+    /// True while a capture is running. This is the ONE gate the hook layer and
+    /// the dashboard consult before paying for a subsystem timer, so a build
+    /// with capture disabled takes a single branch and reads no clock.
+    bool benchmarkCaptureActive() const {
+        return m_benchmarkRecorder && m_benchmarkRecorder->isRecording();
+    }
+
+    /// Measured duration of one bounded object-position rescan slice, with the
+    /// cursor to resume from and the number of objects it processed. Ignored
+    /// unless a capture is running; consumed by the next recorded frame.
+    void recordObjectScanTiming(double ms, uint32_t cursor, uint32_t objects);
+
+    /// Measured dashboard refresh, including the graph redraw it performed. The
+    /// panel calls this, never a gameplay callback; the values are consumed by
+    /// the next recorded frame of the same session.
+    void recordDashboardTiming(double refreshMs, bool graphRedrew, double graphRedrawMs);
 
     // Update loop (manual analysis tick; passive analysis only)
     void update();

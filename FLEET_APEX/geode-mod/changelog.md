@@ -10,11 +10,35 @@ tested on the host; the device benchmark campaign in
   every stored object; the bounded position sweep calls that once per object in
   the slice, so the first sweep after a level start or restart could spend
   `slice x objects` work inside a few gameplay frames (up to ~480,000 iterations
-  on a 10,000-object level). `markAsStatic()`, `markAsGameplayCritical()` and
+  on   a 10,000-object level). `markAsStatic()`, `markAsGameplayCritical()` and
   `invalidateStaticCache()` had the same shape. The static population is now
   maintained incrementally and published in O(1); the full scan remains only in
-  `endLevelScan()` and `removeObject()`, outside the frame path. Regression test:
+  `endLevelScan()`, off the frame path. Regression test:
   `test_movementKeepsCountersExact`.
+- **Object destruction also recounted the whole level.** `destroyObject()` is a
+  live hook and its chain reached `removeObject() -> recalcCounters()`, a
+  full-object scan per destroyed object in active gameplay, plus a linear erase
+  through `staticObjectIds` and an `ObjectInfo` copy that duplicated the
+  metadata string. Removal now decrements the maintained static count (O(1)),
+  publishes the counters without a scan, swap-removes the static-id entry
+  through a reverse index, and reads the object in place instead of copying it.
+  `getFullRecountCount()` exposes the scan count, and the new removal tests
+  assert it does not move. Regression tests: `test_removalHotPath`,
+  `test_removalKeepsMembershipAndGrid`.
+- **The recorder now receives real subsystem timings.** The object-position
+  sweep, the analyzer work, the adaptive analysis pass, profiler publication,
+  the dashboard refresh, the graph redraw and the rescan cursor/object count are
+  measured around the work they name, and attached to the next recorded frame.
+  Every timer is gated on `benchmarkCaptureActive()`, so a build with capture off
+  pays one branch and no clock reads. Unavailable measurements are exported as
+  `null`, never as zero.
+- **The capture is usable from the installed mod.** A diagnostics-only block in
+  the dashboard (pause menu -> APEX -> BENCHMARK CAPTURE) provides a run preset
+  (label and conditions), START, STOP, EXPORT, the live recording state, the
+  frame count and whether the last capture is complete, truncated or
+  incomplete. Export writes JSON and a readable summary into the mod's save
+  directory, on a button press, never inside a gameplay callback. Recording is
+  still off by default and a preset choice never enables it.
 - **The HUD rebuilt its whole presentation model for unchanged values.** Every
   refresh rebuilt the engine view and the HUD model, even when no new sample had
   been committed - the dominant case during a pause, a loading screen or a stale

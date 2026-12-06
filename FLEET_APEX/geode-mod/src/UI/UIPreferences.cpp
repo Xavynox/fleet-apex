@@ -42,6 +42,12 @@ Preferences sanitise(const Preferences& prefs) {
         cap = static_cast<int>(sanitiseParticleBudgetCap(static_cast<size_t>(cap)));
     }
     out.particleBudgetCap = cap;
+
+    // An out-of-range preset falls back to the current build's preset; a corrupt
+    // save cannot make the panel index past the table.
+    if (out.benchmarkPreset < 0 || out.benchmarkPreset >= kBenchmarkPresetCount) {
+        out.benchmarkPreset = kDefaultBenchmarkPreset;
+    }
     return out;
 }
 
@@ -57,6 +63,7 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
         store.getBool(kKeyParticleBudgetEnabled, false);
     prefs.particleBudgetCap = store.getInt(
         kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudget));
+    prefs.benchmarkPreset = store.getInt(kKeyBenchmarkPreset, kDefaultBenchmarkPreset);
     return sanitise(prefs);
 }
 
@@ -70,6 +77,7 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setInt(kKeyRefreshHz, clean.refreshHz);
     store.setBool(kKeyParticleBudgetEnabled, clean.particleBudgetEnabled);
     store.setInt(kKeyParticleBudgetCap, clean.particleBudgetCap);
+    store.setInt(kKeyBenchmarkPreset, clean.benchmarkPreset);
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {
@@ -108,6 +116,27 @@ int nextParticleBudgetCap(int currentCap) {
         return static_cast<int>(kDefaultParticleBudget);
     }
     return static_cast<int>(fleetapex::nextParticleBudgetCap(requested));
+}
+
+int nextBenchmarkPreset(int currentIndex) {
+    if (currentIndex < 0 || currentIndex >= kBenchmarkPresetCount) {
+        return kDefaultBenchmarkPreset;
+    }
+    return (currentIndex + 1) % kBenchmarkPresetCount;
+}
+
+const char* benchmarkPresetLabel(int index) {
+    if (index < 0 || index >= kBenchmarkPresetCount) {
+        return kBenchmarkPresets[kDefaultBenchmarkPreset].label;
+    }
+    return kBenchmarkPresets[index].label;
+}
+
+const char* benchmarkPresetConditions(int index) {
+    if (index < 0 || index >= kBenchmarkPresetCount) {
+        return kBenchmarkPresets[kDefaultBenchmarkPreset].conditions;
+    }
+    return kBenchmarkPresets[index].conditions;
 }
 
 std::string refreshName(int hz) {

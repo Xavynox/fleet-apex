@@ -30,6 +30,26 @@ enum class HudAnchor : int {
     TopRight = 3
 };
 
+/// One diagnostics run identity: what the capture is labelled and under which
+/// configuration it was taken. The pair travels verbatim into the recorder's
+/// configuration, and therefore into its JSON/summary export.
+struct BenchmarkPreset {
+    const char* label;
+    const char* conditions;
+};
+
+/// The three configurations the v0.7.6 device campaign compares, plus an idle
+/// baseline. Index 2 is the current build, which is the honest default for a
+/// capture a developer starts from this build.
+constexpr BenchmarkPreset kBenchmarkPresets[] = {
+    {"GD ONLY", "Geometry Dash 2.2081 with FLEET APEX inactive"},
+    {"APEX BETA2", "FLEET APEX Beta 2 enabled, same level and settings"},
+    {"APEX V0.7.6", "FLEET APEX v0.7.6 enabled, same level and settings"},
+    {"IDLE MENU", "main menu idle, no gameplay"},
+};
+constexpr int kBenchmarkPresetCount = 4;
+constexpr int kDefaultBenchmarkPreset = 2;
+
 struct Preferences {
     /// Compact overlay visibility. The initial value comes from the existing
     /// FleetCore configuration default when no saved preference exists.
@@ -47,6 +67,12 @@ struct Preferences {
     /// Player-selectable cap. Validated against the engine's bounded range;
     /// an invalid or zero value falls back to the default.
     int particleBudgetCap = static_cast<int>(kDefaultParticleBudget);
+
+    /// Diagnostics-only benchmark capture preset (see kBenchmarkPresets). It
+    /// supplies the recorder's run label AND its conditions string. A phone has
+    /// no keyboard, so this is a documented preset rather than free text; it
+    /// never enables capture on its own.
+    int benchmarkPreset = kDefaultBenchmarkPreset;
 };
 
 /// Every stored refresh rate must be one of these; anything else is clamped to
@@ -65,6 +91,7 @@ constexpr char kKeyEngineStatus[] = "fleet-apex.ui.engineStatus";
 constexpr char kKeyRefreshHz[] = "fleet-apex.ui.refreshHz";
 constexpr char kKeyParticleBudgetEnabled[] = "fleet-apex.ui.particleBudgetEnabled";
 constexpr char kKeyParticleBudgetCap[] = "fleet-apex.ui.particleBudgetCap";
+constexpr char kKeyBenchmarkPreset[] = "fleet-apex.benchmark.preset";
 
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
@@ -92,6 +119,12 @@ HudAnchor nextAnchor(HudAnchor anchor);
 int nextRefreshRate(int currentHz);
 /// Next bounded particle cap. An invalid current value maps to the default.
 int nextParticleBudgetCap(int currentCap);
+
+/// Next benchmark capture preset. An invalid current index maps to the default.
+int nextBenchmarkPreset(int currentIndex);
+/// Label / conditions of a preset, or the default preset's when out of range.
+const char* benchmarkPresetLabel(int index);
+const char* benchmarkPresetConditions(int index);
 
 /// Human-readable anchor/refresh labels for the controls.
 const char* anchorName(HudAnchor anchor);

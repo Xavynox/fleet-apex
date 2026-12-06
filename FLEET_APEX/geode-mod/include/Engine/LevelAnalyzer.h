@@ -175,8 +175,10 @@ private:
     static double estimateObjectCost(const ObjectInfo& obj);
 
     /// Derives staticObjectCount/dynamicObjectCount from the per-object flags by
-    /// scanning every stored object. O(objects), so it is only used where a full
-    /// pass is already happening: endLevelScan() and an object removal.
+    /// scanning every stored object. O(objects). It is only called from
+    /// endLevelScan(), i.e. off the gameplay path; an object removal adjusts the
+    /// maintained static count in O(1) instead (v0.7.6), because a removal is a
+    /// live hook and must never cost a level-sized scan.
     void recalcCounters();
 
     /// Publishes the derived counters from the incrementally maintained static
@@ -202,14 +204,27 @@ private:
     void addToBuckets(const ObjectInfo& obj);
     void removeFromBuckets(const ObjectInfo& obj);
 
+    /// Bounded static-id index maintenance. staticObjectIds is a membership
+    /// list, and a gameplay-frame removal used to erase from it with a linear
+    /// std::remove over the whole vector. m_staticIdIndex maps each listed id to
+    /// its slot, so removing one is a swap-remove plus one index fix: O(1).
+    void addStaticId(int32_t objectId);
+    void removeStaticId(int32_t objectId);
+
     LevelProfile m_profile;
     /// Number of stored objects whose isStatic flag is set, maintained on every
     /// add, remove and staticness change. recalcCounters() re-derives it.
     uint64_t m_staticCount = 0;
+    /// Number of recalcCounters() passes, so an audit (and a test) can prove the
+    /// gameplay removal path performs none.
+    uint64_t m_fullRecounts = 0;
     std::vector<ObjectInfo> m_objects;
     /// objectId -> index into m_objects, so a repeated addObject() for the same
     /// object updates it instead of counting it twice.
     std::unordered_map<int32_t, size_t> m_indexById;
+    /// objectId -> index into LevelProfile::staticObjectIds, maintained by
+    /// addStaticId()/removeStaticId(). Never rebuilt by a scan on the hot path.
+    std::unordered_map<int32_t, size_t> m_staticIdIndex;
     /// Live spatial grid, maintained incrementally on add / move / remove.
     std::map<std::pair<int32_t, int32_t>, Bucket> m_buckets;
     /// True when the published regions no longer describe m_buckets.
@@ -282,6 +297,11 @@ public:
     void clear();
     void reset();
     bool isAnalyzed() const { return m_analyzed; }
+
+    /// Diagnostic: how many full-object counter recounts this session performed.
+    /// The removal hot path must not raise it (v0.7.6). Cumulative since the
+    /// last beginLevelScan()/clear().
+    uint64_t getFullRecountCount() const { return m_fullRecounts; }
 };
 
 } // namespace fleetapex

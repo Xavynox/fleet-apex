@@ -485,6 +485,11 @@ std::string BenchmarkRecorder::toJson() const {
         } else {
             out << ", \"analysis_ms\": null";
         }
+        if (d.levelAnalysisAvailable) {
+            out << ", \"level_analysis_ms\": " << number(d.levelAnalysisMs);
+        } else {
+            out << ", \"level_analysis_ms\": null";
+        }
         if (d.profilerAvailable) {
             out << ", \"profiler_ms\": " << number(d.profilerMs);
         } else {
@@ -496,9 +501,10 @@ std::string BenchmarkRecorder::toJson() const {
             out << ", \"ui_refresh_ms\": null";
         }
         if (d.graphRedrawAvailable) {
-            out << ", \"graph_redrew\": " << (d.graphRedrew ? "true" : "false");
+            out << ", \"graph_redrew\": " << (d.graphRedrew ? "true" : "false")
+                << ", \"graph_redraw_ms\": " << number(d.graphRedrawMs);
         } else {
-            out << ", \"graph_redrew\": null";
+            out << ", \"graph_redrew\": null, \"graph_redraw_ms\": null";
         }
         if (d.rescanAvailable) {
             out << ", \"rescan_cursor\": " << d.rescanCursor

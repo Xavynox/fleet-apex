@@ -1206,5 +1206,46 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
     return model;
 }
 
+// ---------------------------------------------------------------------------
+// Diagnostics benchmark capture state
+// ---------------------------------------------------------------------------
+
+BenchmarkCaptureState describeBenchmarkCapture(bool recording, bool hasResult,
+                                               bool complete, bool truncated, size_t frames,
+                                               size_t capacity) {
+    BenchmarkCaptureState state;
+    state.recording = recording;
+    state.hasResult = hasResult;
+    state.complete = complete;
+    state.truncated = truncated;
+    state.frames = frames;
+    state.capacity = capacity;
+
+    state.stateText = recording ? "RECORDING" : "IDLE";
+    // RECORDING is real but needs attention: it is an explicit diagnostic mode,
+    // not a normal play state.
+    state.state = recording ? ValueState::Warning : ValueState::Inactive;
+
+    state.framesText = formatCount(static_cast<uint64_t>(frames)) + " / " +
+                       formatCount(static_cast<uint64_t>(capacity));
+
+    if (truncated) {
+        state.resultText = "TRUNCATED";
+        state.resultState = ValueState::Warning;
+    } else if (!hasResult) {
+        state.resultText = "NO CAPTURE";
+        state.resultState = ValueState::Inactive;
+    } else if (complete) {
+        state.resultText = "COMPLETE";
+        state.resultState = ValueState::Measured;
+    } else {
+        // Stopped, neither complete nor flagged truncated: samples were rejected
+        // as invalid, which the export counts separately.
+        state.resultText = "INCOMPLETE";
+        state.resultState = ValueState::Warning;
+    }
+    return state;
+}
+
 } // namespace ui
 } // namespace fleetapex

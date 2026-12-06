@@ -527,16 +527,34 @@ class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
         const size_t sliceBudget = g_core
             ? g_core->optimization().diagnosticsRescanSlice()
             : kPositionRescanSliceFallback;
+        // The scan's duration is measured around the ACTUAL loop, and only
+        // while a benchmark capture is running, so a normal play session pays a
+        // single branch and reads no clock. The value describes this sweep, not
+        // the frame interval.
+        const bool measureScan = g_core->benchmarkCaptureActive();
+        const auto scanStarted = measureScan ? std::chrono::steady_clock::now()
+                                             : std::chrono::steady_clock::time_point();
+        size_t processed = 0;
         for (size_t i = 0; i < sliceBudget && s_rescanCursor < total;
              ++i, ++s_rescanCursor) {
             auto* object =
                 static_cast<GameObject*>(this->m_objects->objectAtIndex(s_rescanCursor));
+            ++processed;
             if (!object || object->m_uniqueID <= 0) continue;
             g_core->onObjectMoved(static_cast<int32_t>(object->m_uniqueID),
                                   static_cast<int32_t>(object->m_positionX),
                                   static_cast<int32_t>(object->m_positionY));
         }
+        // Reported cursor is the position the sweep reached, captured before
+        // the wrap so a completed sweep is not reported as "at the start".
+        const size_t reached = s_rescanCursor;
         if (s_rescanCursor >= total) s_rescanCursor = 0;
+        if (measureScan) {
+            const double scanMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - scanStarted).count();
+            g_core->recordObjectScanTiming(scanMs, static_cast<uint32_t>(reached),
+                                           static_cast<uint32_t>(processed));
+        }
     }
 
     void destroyObject(GameObject* object) {

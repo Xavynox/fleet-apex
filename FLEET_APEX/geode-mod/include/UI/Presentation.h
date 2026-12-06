@@ -305,6 +305,31 @@ struct EngineView {
     std::string platform;
 };
 
+/// Live state of the diagnostics-only benchmark capture, formatted from the
+/// recorder's own flags. Nothing here is inferred: a capture that has not run
+/// says so, and a truncated capture is named as truncated.
+struct BenchmarkCaptureState {
+    bool recording = false;
+    bool hasResult = false;
+    bool complete = false;
+    bool truncated = false;
+    size_t frames = 0;
+    size_t capacity = 0;
+    /// RECORDING / IDLE.
+    std::string stateText;
+    /// "<frames> / <capacity>".
+    std::string framesText;
+    /// COMPLETE / TRUNCATED / NO CAPTURE.
+    std::string resultText;
+    ValueState state = ValueState::Inactive;
+    ValueState resultState = ValueState::Inactive;
+};
+
+/// Format the capture state. Pure: the caller supplies the recorder's values.
+BenchmarkCaptureState describeBenchmarkCapture(bool recording, bool hasResult,
+                                               bool complete, bool truncated, size_t frames,
+                                               size_t capacity);
+
 struct PresentationOptions {
     bool showGraph = true;
     bool showLevelDetails = true;

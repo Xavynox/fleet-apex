@@ -84,6 +84,19 @@ private:
         ButtonSprite* buttonSprite = nullptr;
     };
 
+    /// Nodes of the diagnostics-only benchmark capture block. They are built
+    /// once per rebuild and updated in place, so a state change (recording
+    /// started, a frame recorded) never rebuilds the dashboard.
+    struct BenchmarkNodes {
+        cocos2d::CCLabelBMFont* state = nullptr;
+        cocos2d::CCLabelBMFont* frames = nullptr;
+        cocos2d::CCLabelBMFont* result = nullptr;
+        cocos2d::CCLabelBMFont* exportNote = nullptr;
+        CCMenuItemSpriteExtra* startButton = nullptr;
+        CCMenuItemSpriteExtra* stopButton = nullptr;
+        CCMenuItemSpriteExtra* exportButton = nullptr;
+    };
+
     struct GraphNodes {
         cocos2d::CCDrawNode* grid = nullptr;
         cocos2d::CCDrawNode* data = nullptr;
@@ -124,6 +137,20 @@ private:
     /// is what made the plot flash).
     ui::GraphFrameSignature m_graphSignature;
 
+    BenchmarkNodes m_benchmark;
+    /// Result of the last export attempt, shown under the benchmark block.
+    std::string m_benchmarkExportNote;
+    /// Duration of the last graph redraw, when a capture measured it. Reported
+    /// with the refresh so the two are not conflated.
+    double m_lastGraphRedrawMs = 0.0;
+    bool m_lastGraphRedrew = false;
+    /// Value state last written into the benchmark block's labels, so a state
+    /// refresh does not re-colour unchanged text.
+    ui::ValueState m_benchmarkStateShown = ui::ValueState::Inactive;
+    bool m_benchmarkStateShownValid = false;
+    ui::ValueState m_benchmarkResultShown = ui::ValueState::Inactive;
+    bool m_benchmarkResultShownValid = false;
+
     float m_sinceRefresh = 0.f;
     /// A preference change was applied from inside a control's own callback.
     /// The node tree (including that control's CCMenu) must not be rebuilt
@@ -144,6 +171,15 @@ private:
     void addRow(const ui::Metric& metric);
     void addGraphBlock(const ui::GraphModel& graph);
     void addControls();
+    /// Diagnostics-only capture block: preset, state, frame count, result and
+    /// the start/stop/export controls. Off by default and never started
+    /// implicitly.
+    void addBenchmarkBlock();
+    void refreshBenchmarkBlock();
+    void onCycleBenchmarkPreset(cocos2d::CCObject* sender);
+    void onStartBenchmark(cocos2d::CCObject* sender);
+    void onStopBenchmark(cocos2d::CCObject* sender);
+    void onExportBenchmark(cocos2d::CCObject* sender);
     void addFooter(const std::string& text);
 
     float rowHeight(const ui::Metric& metric) const;

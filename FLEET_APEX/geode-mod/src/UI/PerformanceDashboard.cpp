@@ -2,9 +2,14 @@
 
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
+#include <Geode/loader/Mod.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 
 #include "UI/EngineView.h"
 #include "UI/GeodePreferences.h"
@@ -179,15 +184,23 @@ void PerformanceDashboard::update(float dt) {
         m_rebuildPending = false;
         m_sinceRefresh = 0.f;
         refresh();
+        refreshBenchmarkBlock();
         return;
     }
 
     const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
     const float interval = 1.f / static_cast<float>(hz);
     m_sinceRefresh += dt;
-    if (m_sinceRefresh < interval) return;
+    if (m_sinceRefresh < interval) {
+        // The capture's own state changes every frame while it runs, and it is
+        // rewritten in place: switching capture on or off must never force a
+        // node rebuild.
+        refreshBenchmarkBlock();
+        return;
+    }
     m_sinceRefresh = 0.f;
     refresh();
+    refreshBenchmarkBlock();
 }
 
 float PerformanceDashboard::contentWidth() const {
@@ -200,6 +213,14 @@ float PerformanceDashboard::rowHeight(const ui::Metric& metric) const {
 }
 
 void PerformanceDashboard::refresh() {
+    // The refresh's real cost is measured around the work it performs, and only
+    // while a capture is running, so a normal panel session reads no clock.
+    const bool measure = m_core != nullptr && m_core->benchmarkCaptureActive();
+    const auto refreshStarted =
+        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    m_lastGraphRedrawMs = 0.0;
+    m_lastGraphRedrew = false;
+
     ui::EngineView view;
     if (m_core && m_core->isReady()) {
         view = ui::makeEngineView(*m_core);
@@ -221,10 +242,17 @@ void PerformanceDashboard::refresh() {
         m_pendingReason = RebuildReason::Model;
         m_signature = signature;
         rebuild(model, reason, previous, changed);
-        return;
+    } else {
+        refreshRows(model);
+        drawGraph(model.graph);
     }
-    refreshRows(model);
-    drawGraph(model.graph);
+
+    if (measure) {
+        const double elapsed = std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - refreshStarted)
+                                   .count();
+        m_core->recordDashboardTiming(elapsed, m_lastGraphRedrew, m_lastGraphRedrawMs);
+    }
 }
 
 ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardModel& model) const {
@@ -286,6 +314,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     m_rows.clear();
     m_controls.clear();
     m_graph = GraphNodes();
+    m_benchmark = BenchmarkNodes();
     // The nodes were replaced: the next draw must rebuild the plot even if the
     // model happens to look identical to the signature.
     m_graphSignature = ui::GraphFrameSignature();
@@ -348,6 +377,8 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
         }
         m_cursor += 14.f;
     }
+
+    addBenchmarkBlock();
 
     addHeader(model.planned.title);
     for (const auto& metric : model.planned.metrics) {
@@ -763,8 +794,23 @@ void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
 
     if (!redraw) return;
 
+    // Recorded so the dashboard refresh can report the plot's own cost rather
+    // than attributing the whole refresh to the graph. Only timed while a
+    // capture is running.
+    const bool measure = m_core != nullptr && m_core->benchmarkCaptureActive();
+    const auto redrawStart =
+        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    m_lastGraphRedrew = true;
+
     m_graph.data->clear();
-    if (!next.available) return;
+    if (!next.available) {
+        if (measure) {
+            m_lastGraphRedrawMs = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - redrawStart)
+                                      .count();
+        }
+        return;
+    }
 
     const float width = m_graph.width;
     const float height = m_graph.height;
@@ -784,6 +830,11 @@ void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
     if (count == 1) {
         m_graph.data->drawDot(pointAt(0), 1.6f,
                               graph.points[0].spike ? spikeColor : normalColor);
+        if (measure) {
+            m_lastGraphRedrawMs = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - redrawStart)
+                                      .count();
+        }
         return;
     }
 
@@ -792,6 +843,275 @@ void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
         m_graph.data->drawSegment(pointAt(i - 1), pointAt(i), graph.points[i].spike ? 1.8f : 1.2f,
                                   color);
     }
+
+    if (measure) {
+        m_lastGraphRedrawMs = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - redrawStart)
+                                  .count();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics benchmark capture
+// ---------------------------------------------------------------------------
+
+void PerformanceDashboard::addBenchmarkBlock() {
+    addHeader("BENCHMARK CAPTURE (DIAGNOSTIC)");
+
+    // Preset cycle: the run label and the conditions string both come from it,
+    // so a capture taken on a phone is identifiable without a keyboard. It never
+    // starts a capture; START does that.
+    {
+        const auto& prefs = ui::current();
+        const std::string value = ui::benchmarkPresetLabel(prefs.benchmarkPreset);
+
+        float labelWidth = 0.f;
+        auto* text = ui::makeLabel("RUN PRESET", 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+            labelWidth = text->getContentSize().width * text->getScale();
+        }
+
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto* sprite = ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 1.f);
+            if (sprite) {
+                const float rawWidth = sprite->getContentSize().width;
+                const auto layout = ui::layoutCycleControl(contentWidth(), kRowLineInset,
+                                                           labelWidth, rawWidth, kCycleScale,
+                                                           kControlGap, kMinCycleScale);
+                sprite->setScale(layout.scale);
+                auto* button = CCMenuItemSpriteExtra::create(
+                    sprite, this, menu_selector(PerformanceDashboard::onCycleBenchmarkPreset));
+                if (button) {
+                    menu->setPosition({layout.centreX, -(m_cursor + 9.f)});
+                    menu->addChild(button);
+                }
+            }
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 20.f;
+    }
+
+    auto addStatusRow = [this](const char* label, cocos2d::CCLabelBMFont*& valueNode) {
+        auto* text = ui::makeLabel(label, 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+        }
+        valueNode = ui::makeRightLabel("-", 0.35f);
+        if (valueNode) {
+            valueNode->setColor(ui::colorDim());
+            valueNode->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(valueNode, 2);
+        }
+        m_cursor += 20.f;
+    };
+
+    // New labels: the colour cache must be dropped with the old nodes.
+    m_benchmarkStateShownValid = false;
+    m_benchmarkResultShownValid = false;
+
+    addStatusRow("CAPTURE STATE", m_benchmark.state);
+    addStatusRow("FRAMES RECORDED", m_benchmark.frames);
+    addStatusRow("LAST CAPTURE", m_benchmark.result);
+
+    // START / STOP / EXPORT. Explicit developer actions only; a fresh install
+    // never starts a capture and the recorder's buffers stay unallocated.
+    auto* menu = cocos2d::CCMenu::create();
+    if (menu) {
+        auto makeButton = [this](const char* label, cocos2d::SEL_MenuHandler callback) {
+            auto* sprite = ButtonSprite::create(label, "bigFont.fnt", "GJ_button_01.png", 1.f);
+            if (!sprite) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
+            sprite->setScale(0.42f);
+            return CCMenuItemSpriteExtra::create(sprite, this, callback);
+        };
+
+        m_benchmark.startButton =
+            makeButton("START", menu_selector(PerformanceDashboard::onStartBenchmark));
+        m_benchmark.stopButton =
+            makeButton("STOP", menu_selector(PerformanceDashboard::onStopBenchmark));
+        m_benchmark.exportButton =
+            makeButton("EXPORT", menu_selector(PerformanceDashboard::onExportBenchmark));
+        if (m_benchmark.startButton) menu->addChild(m_benchmark.startButton);
+        if (m_benchmark.stopButton) menu->addChild(m_benchmark.stopButton);
+        if (m_benchmark.exportButton) menu->addChild(m_benchmark.exportButton);
+        menu->alignItemsHorizontallyWithPadding(4.f);
+        menu->setPosition({contentWidth() * 0.5f, -(m_cursor + 10.f)});
+        m_layout->addChild(menu, 4);
+    }
+    m_cursor += 22.f;
+
+    m_benchmark.exportNote = ui::makeLabel("recording is off by default; capture is a diagnostic action",
+                                          0.25f);
+    if (m_benchmark.exportNote) {
+        m_benchmark.exportNote->setColor(ui::colorDim());
+        m_benchmark.exportNote->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+        m_layout->addChild(m_benchmark.exportNote, 2);
+    }
+    m_cursor += 14.f;
+
+    refreshBenchmarkBlock();
+}
+
+void PerformanceDashboard::refreshBenchmarkBlock() {
+    if (!m_core) return;
+    const auto& recorder = m_core->benchmarkRecorder();
+    const auto& stats = recorder.stats();
+    const ui::BenchmarkCaptureState state = ui::describeBenchmarkCapture(
+        recorder.isRecording(), recorder.hasResult(), stats.complete, stats.truncated,
+        recorder.frameCount(), BenchmarkRecorder::kFrameCapacity);
+
+    // Strings and colours are rewritten only when they changed, so a running
+    // capture does not rebuild label textures (or the panel) every tick.
+    auto setText = [](cocos2d::CCLabelBMFont* label, const std::string& text) {
+        if (!label) return;
+        if (label->getString() == nullptr || text != std::string(label->getString())) {
+            label->setString(text.c_str());
+        }
+    };
+    auto setColor = [](cocos2d::CCLabelBMFont* label, ui::ValueState valueState,
+                       ui::ValueState& lastState, bool& hasState) {
+        if (!label) return;
+        if (!hasState || lastState != valueState) {
+            label->setColor(ui::stateColor(valueState));
+            lastState = valueState;
+            hasState = true;
+        }
+    };
+
+    setText(m_benchmark.state, state.stateText);
+    setColor(m_benchmark.state, state.state, m_benchmarkStateShown,
+             m_benchmarkStateShownValid);
+    setText(m_benchmark.frames, state.framesText);
+    setText(m_benchmark.result, state.resultText);
+    setColor(m_benchmark.result, state.resultState, m_benchmarkResultShown,
+             m_benchmarkResultShownValid);
+
+    if (m_benchmark.exportNote && !m_benchmarkExportNote.empty()) {
+        if (m_benchmark.exportNote->getString() == nullptr ||
+            m_benchmarkExportNote != std::string(m_benchmark.exportNote->getString())) {
+            m_benchmark.exportNote->setString(m_benchmarkExportNote.c_str());
+        }
+    }
+
+    if (m_benchmark.startButton) m_benchmark.startButton->setEnabled(!recorder.isRecording());
+    if (m_benchmark.stopButton) m_benchmark.stopButton->setEnabled(recorder.isRecording());
+    if (m_benchmark.exportButton) {
+        m_benchmark.exportButton->setEnabled(recorder.hasResult() && !recorder.isRecording());
+    }
+}
+
+void PerformanceDashboard::onCycleBenchmarkPreset(cocos2d::CCObject* sender) {
+    (void)sender;
+    ui::Preferences prefs = ui::current();
+    prefs.benchmarkPreset = ui::nextBenchmarkPreset(prefs.benchmarkPreset);
+    // A preference write, not a capture action: this only changes the identity a
+    // later capture will carry.
+    applyPreferences(prefs);
+    log::info("{} dashboard: benchmark preset -> {} ({})", kUiLog,
+              ui::benchmarkPresetLabel(prefs.benchmarkPreset),
+              ui::benchmarkPresetConditions(prefs.benchmarkPreset));
+}
+
+void PerformanceDashboard::onStartBenchmark(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+
+    // The capture gate is a configuration flag that is OFF on a fresh install.
+    // Pressing START is the explicit developer action that grants it, and it is
+    // never persisted, so a restart returns to the disabled default.
+    auto config = m_core->getConfig();
+    config.enableBenchmarkRecorder = true;
+    m_core->setConfig(config);
+
+    const ui::Preferences prefs = ui::current();
+    BenchmarkRecorder::Config capture;
+    capture.label = ui::benchmarkPresetLabel(prefs.benchmarkPreset);
+    capture.conditions = ui::benchmarkPresetConditions(prefs.benchmarkPreset);
+    capture.targetFps = 60.0;
+
+    const bool started = m_core->startBenchmarkCapture(capture);
+    log::info("{} dashboard: benchmark capture start -> {} (label '{}', conditions '{}')",
+              kUiLog, started ? "recording" : "refused", capture.label.c_str(),
+              capture.conditions.c_str());
+    m_benchmarkExportNote = started ? "recording - press STOP, then EXPORT"
+                                    : "capture refused (already running or unusable config)";
+    refreshBenchmarkBlock();
+}
+
+void PerformanceDashboard::onStopBenchmark(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    const bool stopped = m_core->stopBenchmarkCapture();
+    const auto& stats = m_core->benchmarkRecorder().stats();
+    log::info("{} dashboard: benchmark capture stop -> {} (frames={} complete={} truncated={})",
+              kUiLog, stopped ? "stopped" : "was not recording", stats.frames,
+              stats.complete, stats.truncated);
+    m_benchmarkExportNote = stopped ? "capture stopped - press EXPORT"
+                                    : "no capture was running";
+    refreshBenchmarkBlock();
+}
+
+void PerformanceDashboard::onExportBenchmark(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    const auto& recorder = m_core->benchmarkRecorder();
+    if (!recorder.hasResult()) {
+        m_benchmarkExportNote = "nothing to export - stop a capture first";
+        refreshBenchmarkBlock();
+        return;
+    }
+
+    const std::string json = recorder.toJson();
+    const std::string summary = recorder.toSummaryText();
+    if (json.empty() || summary.empty()) {
+        m_benchmarkExportNote = "export failed: the recorder produced no report";
+        refreshBenchmarkBlock();
+        return;
+    }
+
+    // Export happens here, on a button press in the pause menu - never inside a
+    // gameplay callback. Both files go into the mod's own save container.
+    const std::filesystem::path directory =
+        geode::Mod::get()->getSaveDir() / "benchmarks";
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+
+    const std::string base = recorder.runId();
+    const std::filesystem::path jsonPath = directory / (base + ".json");
+    const std::filesystem::path textPath = directory / (base + ".txt");
+
+    bool wroteJson = false;
+    {
+        std::ofstream file(jsonPath, std::ios::binary | std::ios::trunc);
+        if (file) {
+            file << json;
+            wroteJson = static_cast<bool>(file);
+        }
+    }
+    bool wroteText = false;
+    {
+        std::ofstream file(textPath, std::ios::binary | std::ios::trunc);
+        if (file) {
+            file << summary;
+            wroteText = static_cast<bool>(file);
+        }
+    }
+
+    if (wroteJson && wroteText) {
+        m_benchmarkExportNote = "saved " + base + ".json and " + base + ".txt (benchmarks/)";
+        log::info("{} dashboard: benchmark exported to {} and {}", kUiLog,
+                  jsonPath.string(), textPath.string());
+    } else {
+        m_benchmarkExportNote = "export failed: could not write into benchmarks/";
+        log::warn("{} dashboard: benchmark export failed (json={} text={}, error={})", kUiLog,
+                  wroteJson, wroteText, ec ? ec.message() : std::string("write failed"));
+    }
+    refreshBenchmarkBlock();
 }
 
 // ---------------------------------------------------------------------------
