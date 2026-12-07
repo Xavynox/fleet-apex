@@ -111,6 +111,55 @@ void BenchmarkRecorder::reserve() {
     }
 }
 
+void BenchmarkRecorder::resetCaptureState() {
+    // One place for every capture-scoped field, used by both begin() and reset().
+    // The dashboard runs START -> STOP -> START without a reset() in between, so
+    // begin() must clear the per-subsystem accumulators itself: otherwise the
+    // second capture inherited the first capture's counts, sums, maxima and ring
+    // contents, which contaminated every A/B comparison the recorder exists to
+    // support.
+    //
+    // Capacity is kept (the vectors are cleared, not freed) and m_runCounter is
+    // deliberately NOT reset: run identity has to stay unique for the life of the
+    // process, so two captures can never share a run id.
+
+    m_frames.clear();
+    m_callbacks.clear();
+    m_scratch.clear();
+    m_incidents.clear();
+    m_stats = Stats();
+
+    m_sumMs = 0.0;
+    m_sumSqMs = 0.0;
+    m_minMs = 0.0;
+    m_maxMs = 0.0;
+    m_callbackSum = 0.0;
+
+    m_overheadSum = 0.0;
+    m_overheadMax = 0.0;
+    m_overheadSamples = 0;
+
+    m_offeredFrames = 0;
+    m_rejectedInvalid = 0;
+    m_overflowDropped = 0;
+    m_incidentsDropped = 0;
+    m_overflow = false;
+    m_hasResult = false;
+
+    // Fixed rings: restoring the valid range (stored = head = 0) and the totals is
+    // what makes the percentiles read only this capture's samples. The value array
+    // is NOT zeroed: a slot is written before it can be read, and computeStats()
+    // only reads [0, m_subsystemStored), so clearing 7 x 512 doubles per capture
+    // would be pure cost with no correctness effect.
+    for (size_t i = 0; i < kSubsystemCount; ++i) {
+        m_subsystemStored[i] = 0;
+        m_subsystemHead[i] = 0;
+        m_subsystemTotal[i] = 0;
+        m_subsystemSum[i] = 0.0;
+        m_subsystemMax[i] = 0.0;
+    }
+}
+
 bool BenchmarkRecorder::begin(const Config& config) {
     if (m_recording) return false;
     if (!std::isfinite(config.targetFps) || config.targetFps <= 0.0 ||
@@ -123,29 +172,10 @@ bool BenchmarkRecorder::begin(const Config& config) {
     }
 
     reserve();
+    resetCaptureState();
 
     m_config = config;
-    m_frames.clear();
-    m_callbacks.clear();
-    m_scratch.clear();
-    m_incidents.clear();
-    m_stats = Stats();
     m_runId = "apex-run-" + std::to_string(++m_runCounter);
-
-    m_sumMs = 0.0;
-    m_sumSqMs = 0.0;
-    m_minMs = 0.0;
-    m_maxMs = 0.0;
-    m_callbackSum = 0.0;
-    m_overheadSum = 0.0;
-    m_overheadMax = 0.0;
-    m_overheadSamples = 0;
-    m_offeredFrames = 0;
-    m_rejectedInvalid = 0;
-    m_overflowDropped = 0;
-    m_incidentsDropped = 0;
-    m_overflow = false;
-    m_hasResult = false;
     m_recording = true;
     return true;
 }
@@ -160,35 +190,9 @@ bool BenchmarkRecorder::stop() {
 
 void BenchmarkRecorder::reset() {
     m_recording = false;
-    m_hasResult = false;
     m_config = Config();
-    m_stats = Stats();
     m_runId.clear();
-    m_frames.clear();
-    m_callbacks.clear();
-    m_scratch.clear();
-    m_incidents.clear();
-    m_sumMs = 0.0;
-    m_sumSqMs = 0.0;
-    m_minMs = 0.0;
-    m_maxMs = 0.0;
-    m_callbackSum = 0.0;
-    m_overheadSum = 0.0;
-    m_overheadMax = 0.0;
-    m_overheadSamples = 0;
-    m_offeredFrames = 0;
-    m_rejectedInvalid = 0;
-    m_overflowDropped = 0;
-    m_incidentsDropped = 0;
-    m_overflow = false;
-
-    for (size_t i = 0; i < kSubsystemCount; ++i) {
-        m_subsystemStored[i] = 0;
-        m_subsystemHead[i] = 0;
-        m_subsystemTotal[i] = 0;
-        m_subsystemSum[i] = 0.0;
-        m_subsystemMax[i] = 0.0;
-    }
+    resetCaptureState();
 }
 
 void BenchmarkRecorder::recordSubsystem(Subsystem subsystem, double ms) {

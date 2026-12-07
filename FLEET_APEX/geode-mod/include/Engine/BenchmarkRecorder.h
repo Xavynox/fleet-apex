@@ -23,6 +23,11 @@
  *     as a complete one.
  *   - A subsystem timing that was not supplied is UNAVAILABLE, never zero. Each
  *     optional field carries its own availability flag.
+ *   - EVERY CAPTURE IS ISOLATED. begin() clears all capture-scoped state through
+ *     resetCaptureState(), including the per-subsystem rings, whether or not
+ *     reset() was called first. The dashboard supports START -> STOP -> START,
+ *     so a second capture must never inherit the first capture's counts, sums,
+ *     maxima or percentile-ring contents.
  *   - The recorder measures its own cost (recordOwnOverhead) so a report can
  *     state how much the instrumentation added.
  *
@@ -287,6 +292,10 @@ public:
 
 private:
     void reserve();
+    /// Clear every capture-scoped field. Shared by begin() and reset() so the two
+    /// cannot drift apart and silently omit an aggregate. Capacity is retained and
+    /// the process-wide run-ID counter is deliberately left untouched.
+    void resetCaptureState();
     void computeStats();
 
     std::vector<double> m_frames;

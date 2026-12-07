@@ -825,6 +825,325 @@ void test_uiTimingWithoutFrames() {
               .totalSamples == 2);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.6 benchmark-isolation hotfix - consecutive captures without reset()
+// ---------------------------------------------------------------------------
+// The dashboard supports START -> STOP -> START and never calls reset();
+// startBenchmarkCapture() goes straight into begin(). The per-subsystem rings
+// therefore have to be re-initialised by begin() itself, or a second capture
+// inherits the first one's counts, sums, maxima and ring state. Every test below
+// begins the second capture WITHOUT reset() on purpose.
+
+using fleetapex::Subsystem;
+using fleetapex::SubsystemSummary;
+
+const SubsystemSummary& summaryOf(const BenchmarkRecorder& recorder, Subsystem subsystem) {
+    return recorder.stats().subsystems[static_cast<size_t>(subsystem)];
+}
+
+/// Five subsystem measurements at recognisable, well-separated values.
+FrameSampleDetails detailSet(double base) {
+    FrameSampleDetails details;
+    details.profilerAvailable = true;
+    details.profilerMs = base + 0.010;
+    details.analysisAvailable = true;
+    details.analysisMs = base + 0.020;
+    details.objectScanAvailable = true;
+    details.objectScanMs = base + 0.030;
+    details.levelAnalysisAvailable = true;
+    details.levelAnalysisMs = base + 0.040;
+    details.cpuCallbackAvailable = true;
+    details.cpuCallbackMs = base + 0.050;
+    return details;
+}
+
+// Test A - Capture 1 at 1.x, capture 2 at 3.x, begun directly.
+void test_consecutiveCaptureIsolation() {
+    g_currentTest = "consecutive captures without reset";
+
+    BenchmarkRecorder recorder;
+
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 100; ++i) {
+        recorder.addFrame(16.0, detailSet(1.0));
+        recorder.addUiSample(0.10, true, 0.05);
+    }
+    REQUIRE(recorder.stop());
+    const std::string firstRun = recorder.runId();
+    CHECK(recorder.stats().frames == 100);
+    CHECK(summaryOf(recorder, Subsystem::Profiler).totalSamples == 100);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::Profiler).averageMs, 1.010, 1e-9);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::DashboardRefresh).averageMs, 0.10, 1e-9);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::GraphRedraw).averageMs, 0.05, 1e-9);
+    CHECK(summaryOf(recorder, Subsystem::GraphRedraw).totalSamples == 100);
+    CHECK(recorder.incidents().empty());
+
+    // No reset(): begin() alone must isolate the new capture.
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 7; ++i) recorder.addFrame(20.0, detailSet(3.0));
+    REQUIRE(recorder.stop());
+
+    CHECK(recorder.runId() != firstRun);
+    CHECK(recorder.stats().frames == 7);
+    CHECK(recorder.stats().offeredFrames == 7);
+    CHECK(recorder.incidents().empty());
+
+    const auto& profiler = summaryOf(recorder, Subsystem::Profiler);
+    CHECK(profiler.available);
+    CHECK(profiler.totalSamples == 7);
+    CHECK(profiler.samples == 7);
+    CHECK_NEAR(profiler.averageMs, 3.010, 1e-9);
+    CHECK_NEAR(profiler.p95Ms, 3.010, 1e-9);
+    CHECK_NEAR(profiler.p99Ms, 3.010, 1e-9);
+    CHECK_NEAR(profiler.maxMs, 3.010, 1e-9);
+
+    const auto& analysis = summaryOf(recorder, Subsystem::AdaptiveAnalysis);
+    CHECK(analysis.totalSamples == 7);
+    CHECK(analysis.samples == 7);
+    CHECK_NEAR(analysis.averageMs, 3.020, 1e-9);
+    CHECK_NEAR(analysis.maxMs, 3.020, 1e-9);
+
+    const auto& scan = summaryOf(recorder, Subsystem::ObjectScan);
+    CHECK(scan.totalSamples == 7);
+    CHECK_NEAR(scan.maxMs, 3.030, 1e-9);
+
+    const auto& level = summaryOf(recorder, Subsystem::LevelAnalysis);
+    CHECK(level.totalSamples == 7);
+    CHECK_NEAR(level.maxMs, 3.040, 1e-9);
+
+    const auto& callback = summaryOf(recorder, Subsystem::CpuCallback);
+    CHECK(callback.totalSamples == 7);
+    CHECK_NEAR(callback.maxMs, 3.050, 1e-9);
+    CHECK_NEAR(recorder.stats().averageCpuCallbackMs, 3.050, 1e-9);
+
+    // Capture 2 took no dashboard measurement at all, so nothing may be inherited
+    // from capture 1's 100 samples.
+    CHECK(!summaryOf(recorder, Subsystem::DashboardRefresh).available);
+    CHECK(!summaryOf(recorder, Subsystem::GraphRedraw).available);
+    CHECK(summaryOf(recorder, Subsystem::DashboardRefresh).totalSamples == 0);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::DashboardRefresh).maxMs, 0.0, 0.0);
+}
+
+// Test B - a capture that measures nothing must report every subsystem
+// unavailable, not the previous capture's numbers.
+void test_emptySecondCaptureIsUnavailable() {
+    g_currentTest = "empty second capture inherits nothing";
+
+    BenchmarkRecorder recorder;
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 50; ++i) recorder.addFrame(16.0, detailSet(2.0));
+    recorder.addUiSample(1.5, true, 0.4);
+    REQUIRE(recorder.stop());
+    CHECK(summaryOf(recorder, Subsystem::Profiler).available);
+    CHECK(summaryOf(recorder, Subsystem::Profiler).totalSamples == 50);
+
+    REQUIRE(recorder.begin(makeConfig()));
+    recorder.addFrame(16.0);   // a frame, but no subsystem measurement
+    REQUIRE(recorder.stop());
+
+    for (size_t i = 0; i < fleetapex::kSubsystemCount; ++i) {
+        const auto& summary = recorder.stats().subsystems[i];
+        CHECK(!summary.available);
+        CHECK(summary.samples == 0);
+        CHECK(summary.totalSamples == 0);
+        CHECK_NEAR(summary.averageMs, 0.0, 0.0);
+        CHECK_NEAR(summary.p95Ms, 0.0, 0.0);
+        CHECK_NEAR(summary.p99Ms, 0.0, 0.0);
+        CHECK_NEAR(summary.maxMs, 0.0, 0.0);
+    }
+
+    const std::string json = recorder.toJson();
+    CHECK(json.find("dashboard_refresh") == std::string::npos);
+    CHECK(json.find("\"percentile_samples\"") == std::string::npos);
+    CHECK(recorder.toSummaryText().find("subsystems (full run)") != std::string::npos);
+}
+
+// Test C - gameplay capture, then a dashboard-only capture.
+void test_mixedUiAndGameplayIsolation() {
+    g_currentTest = "mixed ui and gameplay captures";
+
+    BenchmarkRecorder recorder;
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 20; ++i) recorder.addFrame(16.0, detailSet(0.5));
+    for (int i = 0; i < 3; ++i) recorder.addUiSample(3.0, true, 0.5);
+    REQUIRE(recorder.stop());
+    CHECK(summaryOf(recorder, Subsystem::DashboardRefresh).totalSamples == 3);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::DashboardRefresh).averageMs, 3.0, 1e-12);
+    CHECK_NEAR(summaryOf(recorder, Subsystem::GraphRedraw).averageMs, 0.5, 1e-12);
+
+    // Dashboard only: the game is paused behind the panel, so no gameplay frame
+    // carries a subsystem timing.
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 4; ++i) recorder.addUiSample(0.25, false, 0.0);
+    REQUIRE(recorder.stop());
+
+    const auto& dashboard = summaryOf(recorder, Subsystem::DashboardRefresh);
+    CHECK(dashboard.available);
+    CHECK(dashboard.totalSamples == 4);
+    CHECK(dashboard.samples == 4);
+    CHECK_NEAR(dashboard.averageMs, 0.25, 1e-12);
+    CHECK_NEAR(dashboard.maxMs, 0.25, 1e-12);
+    CHECK_NEAR(dashboard.p95Ms, 0.25, 1e-12);
+    // None of the four refreshes redrew the graph.
+    CHECK(!summaryOf(recorder, Subsystem::GraphRedraw).available);
+    CHECK(!summaryOf(recorder, Subsystem::Profiler).available);
+    CHECK(!recorder.stats().hasData);
+    CHECK(recorder.stats().frames == 0);
+}
+
+// Test D - five START -> STOP -> START cycles, each independent.
+void test_fiveConsecutiveCaptures() {
+    g_currentTest = "five consecutive captures";
+
+    BenchmarkRecorder recorder;
+    std::vector<std::string> runIds;
+
+    for (int cycle = 1; cycle <= 5; ++cycle) {
+        REQUIRE(recorder.begin(makeConfig()));
+        const double value = static_cast<double>(cycle);
+        for (int i = 0; i < cycle; ++i) {
+            FrameSampleDetails details;
+            details.profilerAvailable = true;
+            details.profilerMs = value;
+            recorder.addFrame(16.0, details);
+        }
+        recorder.addUiSample(value * 2.0, false, 0.0);
+        REQUIRE(recorder.stop());
+
+        const auto& profiler = summaryOf(recorder, Subsystem::Profiler);
+        CHECK(profiler.available);
+        CHECK(profiler.totalSamples == static_cast<uint64_t>(cycle));
+        CHECK(profiler.samples == static_cast<size_t>(cycle));
+        CHECK_NEAR(profiler.averageMs, value, 1e-12);
+        CHECK_NEAR(profiler.maxMs, value, 1e-12);
+        CHECK_NEAR(profiler.p99Ms, value, 1e-12);
+
+        const auto& dashboard = summaryOf(recorder, Subsystem::DashboardRefresh);
+        CHECK(dashboard.totalSamples == 1);
+        CHECK_NEAR(dashboard.averageMs, value * 2.0, 1e-12);
+        // Never measured in any cycle: cannot inherit anything either.
+        CHECK(!summaryOf(recorder, Subsystem::CpuCallback).available);
+        CHECK(recorder.stats().frames == static_cast<size_t>(cycle));
+
+        runIds.push_back(recorder.runId());
+    }
+
+    for (size_t i = 1; i < runIds.size(); ++i) {
+        CHECK(!runIds[i].empty());
+        CHECK(runIds[i] != runIds[i - 1]);
+    }
+}
+
+// Test E - a wrapped ring must not leak old samples into a new capture.
+void test_ringCapacityIsolatedAcrossCaptures() {
+    g_currentTest = "ring capacity across captures";
+
+    BenchmarkRecorder recorder;
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 600; ++i) {
+        FrameSampleDetails details;
+        details.profilerAvailable = true;
+        details.profilerMs = 400.0;
+        recorder.addFrame(16.0, details);
+    }
+    REQUIRE(recorder.stop());
+    const auto& wrapped = summaryOf(recorder, Subsystem::Profiler);
+    CHECK(wrapped.totalSamples == 600);
+    CHECK(wrapped.samples == fleetapex::kSubsystemSampleCapacity);
+    CHECK_NEAR(wrapped.p95Ms, 400.0, 1e-9);
+    CHECK_NEAR(wrapped.maxMs, 400.0, 1e-9);
+
+    // New capture without reset(): ring indices must restart from a clean range,
+    // so no 400 ms sample can enter the new percentiles.
+    REQUIRE(recorder.begin(makeConfig()));
+    for (int i = 0; i < 3; ++i) {
+        FrameSampleDetails details;
+        details.profilerAvailable = true;
+        details.profilerMs = 2.0;
+        recorder.addFrame(16.0, details);
+    }
+    REQUIRE(recorder.stop());
+
+    const auto& fresh = summaryOf(recorder, Subsystem::Profiler);
+    CHECK(fresh.totalSamples == 3);
+    CHECK(fresh.samples == 3);
+    CHECK_NEAR(fresh.averageMs, 2.0, 1e-12);
+    CHECK_NEAR(fresh.p95Ms, 2.0, 1e-12);
+    CHECK_NEAR(fresh.p99Ms, 2.0, 1e-12);
+    CHECK_NEAR(fresh.maxMs, 2.0, 1e-12);
+}
+
+// Test F - JSON, CSV and text exports of the second capture contain none of the
+// first capture's values, label or incidents.
+void test_exportIsolationBetweenCaptures() {
+    g_currentTest = "export isolation between captures";
+
+    BenchmarkRecorder recorder;
+
+    BenchmarkRecorder::Config first = makeConfig(60.0, 50.0);
+    first.label = "capture-one";
+    REQUIRE(recorder.begin(first));
+    for (int i = 0; i < 40; ++i) {
+        FrameSampleDetails details;
+        details.profilerAvailable = true;
+        details.profilerMs = 12.345;
+        details.sessionGeneration = 42;
+        recorder.addFrame(16.0, details);
+    }
+    FrameSampleDetails spike;
+    spike.sessionGeneration = 42;
+    recorder.addFrame(300.0, spike);
+    REQUIRE(recorder.stop());
+
+    const std::string firstRun = recorder.runId();
+    const std::string firstJson = recorder.toJson();
+    const std::string firstCsv = recorder.toCsv();
+    const std::string firstText = recorder.toSummaryText();
+    CHECK(firstJson.find("capture-one") != std::string::npos);
+    CHECK(firstJson.find("12.345") != std::string::npos);
+    CHECK(firstJson.find("\"incidents_captured\": 1") != std::string::npos);
+    CHECK(firstCsv.find("capture-one") != std::string::npos);
+    CHECK(firstText.find("capture-one") != std::string::npos);
+    // The stopped capture stays exportable until the next begin() replaces it.
+    CHECK(!recorder.toJson().empty());
+
+    BenchmarkRecorder::Config second = makeConfig(60.0, 50.0);
+    second.label = "capture-two";
+    REQUIRE(recorder.begin(second));
+    // While the new capture runs, the previous report must not be exported as if
+    // it were this capture's result.
+    CHECK(recorder.toJson().empty());
+    CHECK(recorder.toCsv().empty());
+    CHECK(recorder.toSummaryText().empty());
+
+    for (int i = 0; i < 3; ++i) recorder.addFrame(16.0);
+    REQUIRE(recorder.stop());
+
+    const std::string json = recorder.toJson();
+    const std::string csv = recorder.toCsv();
+    const std::string text = recorder.toSummaryText();
+
+    CHECK(recorder.runId() != firstRun);
+    CHECK(json.find("capture-two") != std::string::npos);
+    CHECK(csv.find("capture-two") != std::string::npos);
+    CHECK(text.find("capture-two") != std::string::npos);
+
+    CHECK(json.find("capture-one") == std::string::npos);
+    CHECK(csv.find("capture-one") == std::string::npos);
+    CHECK(text.find("capture-one") == std::string::npos);
+    CHECK(json.find(firstRun) == std::string::npos);
+    CHECK(csv.find(firstRun) == std::string::npos);
+    CHECK(text.find(firstRun) == std::string::npos);
+
+    // No inherited subsystem value, no inherited incident.
+    CHECK(json.find("12.345") == std::string::npos);
+    CHECK(text.find("12.345") == std::string::npos);
+    CHECK(json.find("300.000") == std::string::npos);
+    CHECK(json.find("\"incidents_captured\": 0") != std::string::npos);
+    CHECK(json.find("\"profiler\"") == std::string::npos);
+    CHECK(recorder.stats().frames == 3);
+}
+
 } // namespace
 
 int main() {
@@ -846,6 +1165,12 @@ int main() {
     test_optionalSubsystemFields();
     test_subsystemSummaries();
     test_uiTimingWithoutFrames();
+    test_consecutiveCaptureIsolation();
+    test_emptySecondCaptureIsUnavailable();
+    test_mixedUiAndGameplayIsolation();
+    test_fiveConsecutiveCaptures();
+    test_ringCapacityIsolatedAcrossCaptures();
+    test_exportIsolationBetweenCaptures();
 
     std::printf("\n%d checks, %d failure%s\n", g_checks, g_failures,
                 g_failures == 1 ? "" : "s");

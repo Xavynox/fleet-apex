@@ -1,3 +1,31 @@
+## v0.7.6 hotfix 2 — consecutive benchmark captures shared subsystem state
+
+Isolation fix for the recorder. Nothing is tagged, published or merged; no device
+was available, so this is a host-test and CI result only. Report:
+`docs/V0.7.6_EMERGENCY_HOTFIX.md` §L.
+
+- **A second capture inherited the first capture's subsystem aggregates.**
+  `BenchmarkRecorder::begin()` cleared frames, callbacks, incidents, sums and
+  overhead, but never `m_subsystemStored`, `m_subsystemHead`, `m_subsystemTotal`,
+  `m_subsystemSum` or `m_subsystemMax`. Only `reset()` cleared those, and the
+  dashboard's START → STOP → START path (`FleetCore::startBenchmarkCapture` →
+  `begin()`) never calls `reset()`. A capture that followed an earlier one
+  therefore reported the previous run's counts, cumulative averages, maxima and
+  percentile-ring contents, which silently contaminated every A/B comparison.
+  The buggy build reports a 7-sample profiler average of 1.140841 ms — exactly
+  `(100 x 1.01 + 7 x 3.01) / 107` — where the correct answer is 3.010 ms.
+- **One shared reset path.** All capture-scoped state now lives in
+  `resetCaptureState()`, called by both `begin()` and `reset()`, so the two cannot
+  drift apart again. It covers frame storage and sums, callback storage and sums,
+  incidents and their dropped counter, recorder overhead, offered/rejected/
+  overflow counts, result availability and every per-subsystem accumulator. Ring
+  storage is not zeroed (only the valid range is restored) and the process-wide
+  run-ID counter is preserved, so captures keep distinct ids.
+- **Regression tests.** Six new host tests (223 checks) drive consecutive
+  captures without `reset()`: mixed subsystem values, an empty second capture, a
+dashboard-only capture after a gameplay capture, five consecutive cycles, a
+  wrapped ring, and JSON/CSV/text export isolation.
+
 ## v0.7.6 hotfix — dashboard rebuilds, refresh cost, capture summaries
 
 Emergency candidate for the dashboard instability and the "Geode isn't
