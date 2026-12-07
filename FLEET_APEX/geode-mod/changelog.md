@@ -1,3 +1,53 @@
+## v0.7.6 hotfix — dashboard rebuilds, refresh cost, capture summaries
+
+Emergency candidate for the dashboard instability and the "Geode isn't
+responding" dialogs seen on the Galaxy M12 recording. No Android device was
+available in the build environment, so nothing below is a device measurement and
+no ANR is claimed fixed. Report: `docs/V0.7.6_EMERGENCY_HOTFIX.md`.
+
+- **A number change rebuilt the whole panel.** `PerformanceDashboard` treated
+  `metric.noteLines.size()` as structure (`appendMetrics`), so every FRESH/STALE/
+  INSUFFICIENT transition changed the signature, deleted the body, recreated
+  ~190 labels, recomputed the content height and re-applied the scroll offset.
+  `rowHeight()` used the same dynamic count (`15 + 10 * noteLines.size()`), which
+  is why rows disappeared, the content shrank and the panel jumped vertically.
+  Context/footer text, the CLASSIFICATION slot width (2 → 3 lines at the first
+  analysis pass), a conditional LAST ACTION row and three different benchmark
+  row sets had the same effect.
+- **Fixed row geometry.** `ui::Metric::noteSlots` reserves explanation slots from
+  the row schema (`kNoteSlotsStandard = 2`, `kNoteSlotsWide = 3`), always; rows
+  create one note node per slot and `refreshRows()` rewrites text in place,
+  clearing empty slots without reclaiming space. `rowHeightForSlots()` is
+  constant per schema. A note longer than its slots is clipped to the last line
+  with an ellipsis instead of overlapping the next row.
+- **Identity-only signature.** The rule moved to `include/UI/DashboardStructure.h`
+  and now contains section/metric identity, reserved slots, graph visibility and
+  control captions only. Context, footer and version text are fixed slots updated
+  in place.
+- **Benchmark section schema fixed.** It emits the same 14 rows idle, recording
+  and retained, so starting or stopping a capture no longer rebuilds the panel.
+- **Refresh cost and cadence.** Default dashboard refresh is now 2 Hz (4 Hz
+  maximum; 8 Hz removed, and a saved 8 Hz is sanitised to 4). `update()` returns
+  when the panel is not in a running scene, and `refreshBenchmarkBlock()` runs on
+  the refresh tick instead of all ~60 ticks per second.
+- **Stall diagnostics.** The refresh measures itself (pause panel only), logs
+  `[APEX-UI] dashboard: slow refresh …` when it exceeds 25 ms, rate-limited to one
+  line per 2 s, and exposes structural-rebuild, graph-redraw and max-refresh
+  counters for the device session.
+- **Full-run subsystem statistics.** `BenchmarkRecorder` aggregates profiler,
+  adaptive analysis, object scan, level analysis, dashboard refresh, graph redraw
+  and CPU callback cost across the run (count, average, P95, P99, max) in a fixed
+  512-entry ring per subsystem, exported in JSON and text. Dashboard timings have
+  their own channel (`addUiSample`) because the game is paused while the panel is
+  open; they are no longer lost when a capture stops.
+- **Capture target is explicit.** The dashboard no longer hard-codes 60 FPS: it
+  reads the engine's animation interval and otherwise uses the new TARGET FPS
+  selection (30/60/90/120). The capture block states that "GD ONLY" is a label,
+  not a mode, because FLEET APEX remains active while recording.
+- Tests: **3,979 → 4,450 checks**, 0 failures; new signature-invariance, note-slot,
+  fixed-schema, 60-second simulation, refresh-policy, subsystem-summary and
+  UI-channel tests. CI run #118 (`47739359280`) passed every job.
+
 ## v0.7.6 — performance stability, bounded analysis work and a benchmark recorder
 
 No device measurement was performed for this candidate: there is no Galaxy M12 or
