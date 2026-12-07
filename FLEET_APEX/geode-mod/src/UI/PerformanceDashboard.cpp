@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
 
+#include "UI/DashboardStructure.h"
 #include "UI/EngineView.h"
 #include "UI/GeodePreferences.h"
 #include "UI/UITheme.h"
@@ -57,16 +59,12 @@ void forEachMetric(const ui::DashboardModel& model, Callback callback) {
     for (const auto& metric : model.planned.metrics) callback(metric);
 }
 
-/// Append "label:noteLineCount;" for a metric list. Note-line count is what
-/// changes the layout, so it is what the signature tracks.
-void appendMetrics(std::string& out, const std::vector<ui::Metric>& metrics) {
-    for (const auto& metric : metrics) {
-        out += metric.label;
-        out += ':';
-        out += std::to_string(metric.noteLines.size());
-        out += ';';
-    }
-}
+/// A refresh slower than this is logged (rate-limited), because it is real
+/// main-thread work while the game is paused behind the panel.
+constexpr double kSlowRefreshLogMs = 25.0;
+/// At most one slow-refresh line per this window, so a stalled device cannot
+/// turn the diagnostic into an I/O storm.
+constexpr double kSlowRefreshLogWindowMs = 2000.0;
 
 } // namespace
 
@@ -176,6 +174,12 @@ void PerformanceDashboard::onClose(cocos2d::CCObject* sender) {
 }
 
 void PerformanceDashboard::update(float dt) {
+    // Never touch the node tree once the panel has left the scene: a scheduled
+    // callback that outlives the panel would rebuild nodes nobody can see.
+    if (!isRunning() || getParent() == nullptr || m_body == nullptr) return;
+
+    m_sinceSlowLogMs += static_cast<double>(dt) * 1000.0;
+
     // A preference control asked for a rebuild. It is performed here, on the
     // update tick, never inside the control's own touch callback: rebuilding
     // there would delete the CCMenu (and the CCMenuItem) that Cocos2d is still
@@ -188,18 +192,16 @@ void PerformanceDashboard::update(float dt) {
         return;
     }
 
-    const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz : 4;
+    const int hz = ui::current().refreshHz > 0 ? ui::current().refreshHz
+                                              : ui::kMinRefreshHz;
     const float interval = 1.f / static_cast<float>(hz);
     m_sinceRefresh += dt;
-    if (m_sinceRefresh < interval) {
-        // The capture's own state changes every frame while it runs, and it is
-        // rewritten in place: switching capture on or off must never force a
-        // node rebuild.
-        refreshBenchmarkBlock();
-        return;
-    }
+    if (m_sinceRefresh < interval) return;
     m_sinceRefresh = 0.f;
     refresh();
+    // Part of the refresh tick, not of every update: the capture block's text
+    // only needs to be current when the panel is, and rewriting it on all 60
+    // ticks per second was pure main-thread work while recording.
     refreshBenchmarkBlock();
 }
 
@@ -209,15 +211,19 @@ float PerformanceDashboard::contentWidth() const {
 }
 
 float PerformanceDashboard::rowHeight(const ui::Metric& metric) const {
-    return 15.f + 10.f * static_cast<float>(metric.noteLines.size());
+    // RESERVED slots, never the current note count: this is what makes ordinary
+    // metric updates incapable of changing the content height.
+    return ui::rowHeightForSlots(metric.noteSlots);
 }
 
 void PerformanceDashboard::refresh() {
-    // The refresh's real cost is measured around the work it performs, and only
-    // while a capture is running, so a normal panel session reads no clock.
+    // The refresh's cost is measured around the work it performs. This is the
+    // pause dashboard, not a gameplay callback: two clock reads at the configured
+    // 2-4 Hz are negligible and they are what makes a main-thread stall visible
+    // in the log instead of merely felt on the device. The capture timing below
+    // stays gated on an active capture, so the ledger is unchanged.
     const bool measure = m_core != nullptr && m_core->benchmarkCaptureActive();
-    const auto refreshStarted =
-        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    const auto refreshStarted = std::chrono::steady_clock::now();
     m_lastGraphRedrawMs = 0.0;
     m_lastGraphRedrew = false;
 
@@ -247,41 +253,46 @@ void PerformanceDashboard::refresh() {
         drawGraph(model.graph);
     }
 
-    if (measure) {
-        const double elapsed = std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - refreshStarted)
-                                   .count();
+    const double elapsed = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - refreshStarted)
+                               .count();
+    m_lastRefreshMs = elapsed;
+    if (elapsed > m_maxRefreshMs) m_maxRefreshMs = elapsed;
+
+    // Rate-limited main-thread stall diagnostic. It names the operation, its
+    // duration, the rows/objects it processed and whether a structural rebuild
+    // happened, so an ANR report can be matched against it. At most one line per
+    // window; never per frame, never on disk.
+    if (elapsed >= kSlowRefreshLogMs &&
+        m_sinceSlowLogMs >= kSlowRefreshLogWindowMs) {
+        m_sinceSlowLogMs = 0.0;
+        log::warn("{} dashboard: slow refresh {:.1f} ms ({} rows, {} sections, graph redrew {}, "
+                  "{} ms) structural rebuilds so far {}",
+                  kUiLog, elapsed, m_rows.size(), model.sections.size(), m_lastGraphRedrew,
+                  m_lastGraphRedrawMs, m_structuralRebuilds);
+    }
+
+    if (measure && m_core) {
         m_core->recordDashboardTiming(elapsed, m_lastGraphRedrew, m_lastGraphRedrawMs);
     }
 }
 
 ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardModel& model) const {
-    ui::DashboardSignature signature;
-    signature.title = model.title;
-    signature.context = model.context;
-    signature.footer = model.footer;
-
-    std::string structure;
-    for (const auto& section : model.sections) {
-        structure += section.title;
-        structure += '|';
-        appendMetrics(structure, section.metrics);
-    }
-    signature.structure = structure;
-
-    std::string planned = model.planned.title;
-    planned += '|';
-    appendMetrics(planned, model.planned.metrics);
-    signature.planned = planned;
-
-    signature.graph = model.showGraph ? "on" : "off";
-    signature.controls = std::to_string(static_cast<int>(ui::current().hudAnchor)) + "/" +
-                         std::to_string(ui::current().refreshHz) + "/" +
-                         (ui::current().hudVisible ? "H" : "h") + "/P" +
-                         (ui::current().particleBudgetEnabled ? "1" : "0") + "/C" +
-                         std::to_string(ui::current().particleBudgetCap) + "/S" +
-                         (m_core && m_core->particleBudgetSupported() ? "1" : "0");
-    return signature;
+    // The rule itself lives in ui::dashboardSignatureOf so it is unit-tested
+    // against the production model: only section/metric identity, RESERVED note
+    // slots, graph visibility and control captions are structural. Values,
+    // colours, freshness, context, footer and benchmark counts are not.
+    ui::StructureOptions options;
+    options.graphVisible = model.showGraph;
+    options.controlsKey =
+        std::to_string(static_cast<int>(ui::current().hudAnchor)) + "/" +
+        std::to_string(ui::current().refreshHz) + "/" +
+        (ui::current().hudVisible ? "H" : "h") + "/P" +
+        (ui::current().particleBudgetEnabled ? "1" : "0") + "/C" +
+        std::to_string(ui::current().particleBudgetCap) + "/S" +
+        (m_core && m_core->particleBudgetSupported() ? "1" : "0") + "/T" +
+        std::to_string(ui::current().targetFps);
+    return ui::dashboardSignatureOf(model, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +326,10 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     m_controls.clear();
     m_graph = GraphNodes();
     m_benchmark = BenchmarkNodes();
+    m_contextNode = nullptr;
+    m_footerNode = nullptr;
+    m_versionNode = nullptr;
+    ++m_structuralRebuilds;
     // The nodes were replaced: the next draw must rebuild the plot even if the
     // model happens to look identical to the signature.
     m_graphSignature = ui::GraphFrameSignature();
@@ -340,12 +355,14 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
 
     m_cursor = 0.f;
 
-    // Context line: which level and session these numbers belong to.
-    auto* context = ui::makeLabel(model.context, 0.30f);
-    if (context) {
-        context->setColor(ui::colorDim());
-        context->setPosition({kRowLineInset, -(m_cursor + 8.f)});
-        m_layout->addChild(context, 2);
+    // Context line: which level and session these numbers belong to. It is a
+    // fixed slot updated in place, so a level change or a new session id can no
+    // longer rebuild the panel.
+    m_contextNode = ui::makeLabel(model.context, 0.30f);
+    if (m_contextNode) {
+        m_contextNode->setColor(ui::colorDim());
+        m_contextNode->setPosition({kRowLineInset, -(m_cursor + 8.f)});
+        m_layout->addChild(m_contextNode, 2);
     }
     m_cursor += 20.f;
 
@@ -519,12 +536,18 @@ void PerformanceDashboard::addRow(const ui::Metric& metric) {
         m_layout->addChild(row.valueNode, 2);
     }
 
-    for (size_t i = 0; i < metric.noteLines.size(); ++i) {
-        auto* note = ui::makeLabel(metric.noteLines[i], 0.27f);
+    // One node per RESERVED slot, created once. An empty slot keeps its space
+    // and its node: text changes are setString() on an existing label, so a
+    // note appearing or disappearing never creates, deletes or moves anything.
+    for (size_t i = 0; i < metric.noteSlots; ++i) {
+        auto* note = ui::makeLabel(i < metric.noteLines.size() ? metric.noteLines[i]
+                                                              : std::string(),
+                                   0.27f);
         if (!note) continue;
         note->setColor(ui::colorDim());
         note->setPosition({kRowLineInset + 6.f,
-                           -(m_cursor + 8.f + 10.f * static_cast<float>(i + 1))});
+                           -(m_cursor + 8.f +
+                             ui::kRowNoteLineHeight * static_cast<float>(i + 1))});
         m_layout->addChild(note, 2);
         row.noteNodes.push_back(note);
     }
@@ -714,17 +737,18 @@ void PerformanceDashboard::addControls() {
 
 void PerformanceDashboard::addFooter(const std::string& text) {
     m_cursor += 8.f;
-    auto* label = ui::makeLabel(text, 0.25f);
-    if (label) {
-        label->setColor(ui::colorDim());
-        label->setPosition({kRowLineInset, -(m_cursor + 6.f)});
-        m_layout->addChild(label, 2);
+    m_footerNode = ui::makeLabel(text, 0.25f);
+    if (m_footerNode) {
+        m_footerNode->setColor(ui::colorDim());
+        m_footerNode->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+        m_layout->addChild(m_footerNode, 2);
     }
-    auto* version = ui::makeLabel(m_core && m_core->isReady() ? m_core->getFullVersion() : "", 0.25f);
-    if (version) {
-        version->setColor(ui::colorDim());
-        version->setPosition({kRowLineInset, -(m_cursor + 16.f)});
-        m_layout->addChild(version, 2);
+    m_versionNode = ui::makeLabel(
+        m_core && m_core->isReady() ? m_core->getFullVersion() : "", 0.25f);
+    if (m_versionNode) {
+        m_versionNode->setColor(ui::colorDim());
+        m_versionNode->setPosition({kRowLineInset, -(m_cursor + 16.f)});
+        m_layout->addChild(m_versionNode, 2);
     }
     m_cursor += 24.f;
 }
@@ -734,6 +758,20 @@ void PerformanceDashboard::addFooter(const std::string& text) {
 // ---------------------------------------------------------------------------
 
 void PerformanceDashboard::refreshRows(const ui::DashboardModel& model) {
+    auto setText = [](cocos2d::CCLabelBMFont* label, const std::string& text) {
+        if (!label) return;
+        if (label->getString() != nullptr && text == std::string(label->getString())) return;
+        label->setString(text.c_str());
+    };
+
+    // Dynamic text in fixed slots: rewritten when the text changes, never a
+    // reason to rebuild (and never a reason to move anything).
+    setText(m_contextNode, model.context);
+    setText(m_footerNode, model.footer);
+    if (m_versionNode && m_core) {
+        setText(m_versionNode, m_core->isReady() ? m_core->getFullVersion() : std::string());
+    }
+
     size_t index = 0;
     forEachMetric(model, [&](const ui::Metric& metric) {
         if (index >= m_rows.size()) return;
@@ -754,13 +792,12 @@ void PerformanceDashboard::refreshRows(const ui::DashboardModel& model) {
             }
         }
 
+        // Every reserved slot is updated; a slot with no text is cleared in
+        // place and keeps its layout space, so the rows below never move.
         for (size_t i = 0; i < row.noteNodes.size(); ++i) {
-            auto* note = row.noteNodes[i];
-            if (!note) continue;
-            const std::string line = i < metric.noteLines.size() ? metric.noteLines[i] : std::string();
-            if (note->getString() == nullptr || line != std::string(note->getString())) {
-                note->setString(line.c_str());
-            }
+            const std::string line =
+                i < metric.noteLines.size() ? metric.noteLines[i] : std::string();
+            setText(row.noteNodes[i], line);
         }
         ++index;
     });
@@ -802,6 +839,7 @@ void PerformanceDashboard::drawGraph(const ui::GraphModel& graph) {
         measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     m_lastGraphRedrew = true;
 
+    ++m_graphRedraws;
     m_graph.data->clear();
     if (!next.available) {
         if (measure) {
@@ -893,6 +931,59 @@ void PerformanceDashboard::addBenchmarkBlock() {
             m_layout->addChild(menu, 4);
         }
         m_cursor += 20.f;
+    }
+
+    // Explicit frame-rate target. The capture path prefers the engine's own
+    // configured target and falls back to this selection; it is never silently
+    // assumed to be 60 FPS.
+    {
+        const auto& prefs = ui::current();
+        const std::string value = ui::targetFpsName(prefs.targetFps);
+
+        float labelWidth = 0.f;
+        auto* text = ui::makeLabel("TARGET FPS", 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+            labelWidth = text->getContentSize().width * text->getScale();
+        }
+
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto* sprite = ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 1.f);
+            if (sprite) {
+                const float rawWidth = sprite->getContentSize().width;
+                const auto layout = ui::layoutCycleControl(contentWidth(), kRowLineInset,
+                                                           labelWidth, rawWidth, kCycleScale,
+                                                           kControlGap, kMinCycleScale);
+                sprite->setScale(layout.scale);
+                auto* button = CCMenuItemSpriteExtra::create(
+                    sprite, this, menu_selector(PerformanceDashboard::onCycleTargetFps));
+                if (button) {
+                    menu->setPosition({layout.centreX, -(m_cursor + 9.f)});
+                    menu->addChild(button);
+                }
+            }
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 20.f;
+    }
+
+    // Truthfulness: the preset is a label, not a mode. A capture always runs
+    // with FLEET APEX active, so it can never be presented as a game-only
+    // baseline.
+    {
+        auto* note = ui::makeLabel(
+            "GD ONLY is a label, not a mode: every capture runs with FLEET APEX "
+            "active. A game-only baseline needs the mod disabled.",
+            0.24f);
+        if (note) {
+            note->setColor(ui::colorDim());
+            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+            m_layout->addChild(note, 2);
+        }
+        m_cursor += 14.f;
     }
 
     auto addStatusRow = [this](const char* label, cocos2d::CCLabelBMFont*& valueNode) {
@@ -1017,6 +1108,14 @@ void PerformanceDashboard::onCycleBenchmarkPreset(cocos2d::CCObject* sender) {
               ui::benchmarkPresetConditions(prefs.benchmarkPreset));
 }
 
+void PerformanceDashboard::onCycleTargetFps(cocos2d::CCObject* sender) {
+    (void)sender;
+    ui::Preferences prefs = ui::current();
+    prefs.targetFps = ui::nextTargetFps(prefs.targetFps);
+    applyPreferences(prefs);
+    log::info("{} dashboard: benchmark target -> {} fps", kUiLog, prefs.targetFps);
+}
+
 void PerformanceDashboard::onStartBenchmark(cocos2d::CCObject* sender) {
     (void)sender;
     if (!m_core) return;
@@ -1032,12 +1131,26 @@ void PerformanceDashboard::onStartBenchmark(cocos2d::CCObject* sender) {
     BenchmarkRecorder::Config capture;
     capture.label = ui::benchmarkPresetLabel(prefs.benchmarkPreset);
     capture.conditions = ui::benchmarkPresetConditions(prefs.benchmarkPreset);
-    capture.targetFps = 60.0;
+
+    // Frame-budget statistics need the ACTUAL configured target. The engine's
+    // animation interval is the configured frame rate; when it cannot be read,
+    // the tester's explicit selection is used. 60 is never assumed silently.
+    const double animationInterval =
+        cocos2d::CCDirector::sharedDirector()->getAnimationInterval();
+    const double detected = animationInterval > 0.0 ? 1.0 / animationInterval : 0.0;
+    const bool detectedValid = std::isfinite(detected) && detected >= 1.0 && detected <= 1000.0;
+    capture.targetFps = detectedValid ? detected : static_cast<double>(prefs.targetFps);
 
     const bool started = m_core->startBenchmarkCapture(capture);
-    log::info("{} dashboard: benchmark capture start -> {} (label '{}', conditions '{}')",
+    log::info("{} dashboard: benchmark capture start -> {} (label '{}', conditions '{}', "
+              "target {:.2f} fps from {})",
               kUiLog, started ? "recording" : "refused", capture.label.c_str(),
-              capture.conditions.c_str());
+              capture.conditions.c_str(), capture.targetFps,
+              detectedValid ? "engine animation interval" : "explicit selection");
+    if (prefs.benchmarkPreset == 0) {
+        log::warn("{} dashboard: GD ONLY selected - the capture still runs with FLEET APEX "
+                  "active, so it is not a game-only baseline", kUiLog);
+    }
     m_benchmarkExportNote = started ? "recording - press STOP, then EXPORT"
                                     : "capture refused (already running or unusable config)";
     refreshBenchmarkBlock();

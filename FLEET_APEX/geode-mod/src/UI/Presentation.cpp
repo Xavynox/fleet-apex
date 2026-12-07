@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fleetapex {
@@ -17,13 +18,31 @@ namespace {
 
 constexpr size_t kNoteWrapChars = 58;
 
+/// Write an explanation into a row's RESERVED slots. The slot count comes from
+/// the row schema, so the text is what moves between refreshes, never the
+/// geometry. A note longer than its slots is clipped to them with a trailing
+/// marker: overflow is bounded instead of overlapping the next row.
+void setNote(Metric& metric, const std::string& note) {
+    if (metric.noteSlots == 0) return;
+    metric.noteLines = wrapText(note, kNoteWrapChars);
+    if (metric.noteLines.size() > metric.noteSlots) {
+        metric.noteLines.resize(metric.noteSlots);
+        std::string& last = metric.noteLines.back();
+        if (last.size() > 3) {
+            last.resize(last.size() - 3);
+            last += "...";
+        }
+    }
+}
+
 Metric unavailable(const std::string& label, const std::string& value,
                    const std::string& note = std::string(), ValueState state = ValueState::Unavailable) {
     Metric m;
     m.label = label;
     m.value = value;
     m.state = state;
-    if (!note.empty()) m.noteLines = wrapText(note, kNoteWrapChars);
+    m.noteSlots = kNoteSlotsStandard;
+    if (!note.empty()) setNote(m, note);
     return m;
 }
 
@@ -94,6 +113,16 @@ std::string speechSession(const EngineView& view) {
     return "NO ACTIVE SESSION";
 }
 
+/// A metric whose note is written by the caller directly. Kept here so every
+/// direct Metric construction in this file reserves slots the same way.
+Metric noteSlotsMetric(std::string label, std::string value, size_t slots) {
+    Metric m;
+    m.label = std::move(label);
+    m.value = std::move(value);
+    m.noteSlots = slots;
+    return m;
+}
+
 Metric sessionMetric(const EngineView& view) {
     const std::string state = view.sessionState ? view.sessionState : "none";
     std::string note;
@@ -118,18 +147,25 @@ Metric sessionMetric(const EngineView& view) {
 
 Metric classificationMetric(const EngineView& view) {
     if (!view.analysis || !view.hasAnalysis) {
-        return unavailable("CLASSIFICATION", "NO ANALYSIS YET",
-                           "passive analysis has not run for this session", ValueState::Inactive);
+        // Same reserved width as the analysed branches: the first analysis pass
+        // must not change this row's height (that was a structural rebuild).
+        Metric m = unavailable("CLASSIFICATION", "NO ANALYSIS YET",
+                               "passive analysis has not run for this session",
+                               ValueState::Inactive);
+        m.noteSlots = kNoteSlotsWide;
+        return m;
     }
     Metric m;
     m.label = "CLASSIFICATION";
     m.value = classificationName(view);
     m.state = classificationState(view);
+    // Free-form engine text: three reserved slots, still a fixed row height.
+    m.noteSlots = kNoteSlotsWide;
     std::string note = view.analysis->classificationReason;
     if (!view.analysis->classificationValid) {
         note = note.empty() ? "evidence does not support a source" : ("not established: " + note);
     }
-    if (!note.empty()) m.noteLines = wrapText(note, kNoteWrapChars);
+    if (!note.empty()) setNote(m, note);
     return m;
 }
 
@@ -449,6 +485,10 @@ std::string formatPercent(double ratio) {
     return std::string(buffer);
 }
 
+float rowHeightForSlots(size_t noteSlots) {
+    return kRowBaseHeight + kRowNoteLineHeight * static_cast<float>(noteSlots);
+}
+
 std::vector<std::string> wrapText(const std::string& text, size_t maxChars) {
     std::vector<std::string> lines;
     if (maxChars < 8) maxChars = 8;
@@ -578,6 +618,7 @@ HudModel buildHud(const EngineView& view) {
     // 3. Performance state (classifier output only)
     Metric state;
     state.label = "STATE";
+    state.noteSlots = kNoteSlotsStandard;
     if (!view.hasAnalysis || !view.analysis) {
         state.value = "NO ANALYSIS";
         state.state = ValueState::Inactive;
@@ -747,46 +788,52 @@ void pushThermalSection(std::vector<Section>& sections, const EngineView& view) 
 }
 
 /// Benchmark comparison section: baseline vs current, qualified.
+///
+/// FIXED SCHEMA. Earlier revisions returned early with 13 rows when no capture
+/// existed, 16 while recording and a different set once a run was retained, so
+/// starting or stopping a capture changed the section's metric list - a
+/// structural change that rebuilt the whole panel. Every row below is now
+/// emitted exactly once, in the same order, in every state; a capture rewrites
+/// their values only.
 void pushBenchmarkSection(std::vector<Section>& sections, const EngineView& view) {
     Section b;
     b.title = "BENCHMARK COMPARISON";
 
     const BenchmarkView& bench = view.optimization.benchmark;
+    const bool idle = !bench.hasRun && !bench.recording;
+    const bool hasComparison = bench.hasRun && bench.hasComparison && bench.comparisonComparable;
 
-    if (!bench.hasRun && !bench.recording) {
-        for (const char* label : {"BASELINE", "CURRENT RUN", "COMPARABLE",
-                                  "AVERAGE DELTA", "P95 DELTA", "P99 DELTA",
-                                  "WORST FRAME DELTA", "1% LOW DELTA",
-                                  "CPU CALLBACK DELTA", "IMPROVEMENT"}) {
-            b.metrics.push_back(unavailable(
-                label, "UNAVAILABLE",
-                "no benchmark has been recorded in this session",
-                ValueState::Inactive));
-        }
-        b.metrics.push_back(unavailable(
-            "ENVIRONMENT", "UNAVAILABLE", "", ValueState::Inactive));
-        b.metrics.push_back(unavailable(
-            "THERMAL CONDITIONS", "UNAVAILABLE",
-            "a run records the thermal condition at its start and end",
-            ValueState::Inactive));
-        b.metrics.push_back(unavailable(
-            "MEASUREMENT SOURCES", "UNAVAILABLE", "", ValueState::Inactive));
-        sections.push_back(std::move(b));
-        return;
+    // --- BASELINE -----------------------------------------------------------
+    if (idle) {
+        b.metrics.push_back(unavailable("BASELINE", "UNAVAILABLE",
+                                        "no benchmark has been recorded in this session",
+                                        ValueState::Inactive));
+    } else if (bench.hasComparison) {
+        b.metrics.push_back(measured("BASELINE", "RETAINED RUN"));
+    } else {
+        b.metrics.push_back(unavailable("BASELINE", "NONE",
+                                        "the current run is the first one recorded",
+                                        ValueState::Inactive));
     }
 
-    b.metrics.push_back(bench.hasComparison
-                            ? measured("BASELINE", "RETAINED RUN")
-                            : unavailable("BASELINE", "NONE",
-                                          "the current run is the first one recorded",
-                                          ValueState::Inactive));
+    // --- CURRENT RUN --------------------------------------------------------
+    if (idle) {
+        b.metrics.push_back(unavailable("CURRENT RUN", "IDLE",
+                                        "press START in the capture block to record",
+                                        ValueState::Inactive));
+    } else {
+        b.metrics.push_back(measured(
+            "CURRENT RUN",
+            bench.recording ? std::string("RECORDING")
+                            : formatCount(static_cast<uint64_t>(bench.samples)) + " frames"));
+    }
 
-    b.metrics.push_back(measured(
-        "CURRENT RUN",
-        bench.recording ? std::string("RECORDING")
-                        : formatCount(static_cast<uint64_t>(bench.samples)) + " frames"));
-
-    if (!bench.hasComparison) {
+    // --- COMPARABLE ---------------------------------------------------------
+    if (idle) {
+        b.metrics.push_back(unavailable("COMPARABLE", "UNAVAILABLE",
+                                        "no benchmark has been recorded in this session",
+                                        ValueState::Inactive));
+    } else if (!bench.hasComparison) {
         b.metrics.push_back(unavailable("COMPARABLE", "NO BASELINE",
                                         "record two comparable runs to compare",
                                         ValueState::Inactive));
@@ -800,32 +847,34 @@ void pushBenchmarkSection(std::vector<Section>& sections, const EngineView& view
                                         ValueState::Warning));
     }
 
-    // Per-metric deltas. A pair that is not comparable reports none.
-    if (!bench.hasComparison || !bench.comparisonComparable) {
-        for (const char* label : {"AVERAGE DELTA", "P95 DELTA", "P99 DELTA",
-                                  "WORST FRAME DELTA", "1% LOW DELTA",
-                                  "CPU CALLBACK DELTA"}) {
-            b.metrics.push_back(unavailable(label, "UNAVAILABLE", "",
-                                            ValueState::Unavailable));
+    // --- Deltas -------------------------------------------------------------
+    auto delta = [&](const char* label, const std::string& value, bool available,
+                     bool sufficient) {
+        if (!hasComparison || !available) {
+            b.metrics.push_back(unavailable(label, sufficient ? "UNAVAILABLE" : "N/A",
+                                            sufficient ? "no comparable pair in this session"
+                                                       : "both runs need the same measurement",
+                                            sufficient ? ValueState::Unavailable
+                                                       : ValueState::Insufficient));
+            return;
         }
-    } else {
-        b.metrics.push_back(measured("AVERAGE DELTA", bench.comparisonAverage));
-        b.metrics.push_back(measured("P95 DELTA", bench.comparisonP95));
-        b.metrics.push_back(measured("P99 DELTA", bench.comparisonP99));
-        b.metrics.push_back(measured("WORST FRAME DELTA", bench.comparisonWorst));
-        b.metrics.push_back(bench.comparisonHasOnePercentLow
-                                ? measured("1% LOW DELTA", bench.comparisonOnePercentLow)
-                                : unavailable("1% LOW DELTA", "N/A",
-                                              "both runs need at least 100 frames",
-                                              ValueState::Insufficient));
-        b.metrics.push_back(bench.comparisonHasCpuCallback
-                                ? measured("CPU CALLBACK DELTA", bench.comparisonCpuCallback)
-                                : unavailable("CPU CALLBACK DELTA", "N/A",
-                                              "no callback duration in both runs",
-                                              ValueState::Insufficient));
-    }
+        b.metrics.push_back(measured(label, value));
+    };
+    delta("AVERAGE DELTA", bench.comparisonAverage, true, true);
+    delta("P95 DELTA", bench.comparisonP95, true, true);
+    delta("P99 DELTA", bench.comparisonP99, true, true);
+    delta("WORST FRAME DELTA", bench.comparisonWorst, true, true);
+    delta("1% LOW DELTA", bench.comparisonOnePercentLow, bench.comparisonHasOnePercentLow,
+          false);
+    delta("CPU CALLBACK DELTA", bench.comparisonCpuCallback, bench.comparisonHasCpuCallback,
+          false);
 
-    if (!bench.hasComparison || !bench.comparisonComparable) {
+    // --- IMPROVEMENT --------------------------------------------------------
+    if (idle) {
+        b.metrics.push_back(unavailable("IMPROVEMENT", "UNAVAILABLE",
+                                        "no benchmark has been recorded in this session",
+                                        ValueState::Inactive));
+    } else if (!hasComparison) {
         b.metrics.push_back(unavailable("IMPROVEMENT", "NOT ESTABLISHED",
                                         "a comparison is required before any claim",
                                         ValueState::Inactive));
@@ -839,39 +888,38 @@ void pushBenchmarkSection(std::vector<Section>& sections, const EngineView& view
                                     "neither the average nor P99 improved beyond noise"));
     }
 
+    // --- Run metadata -------------------------------------------------------
     if (!bench.hasRun) {
         b.metrics.push_back(unavailable("ENVIRONMENT", "UNAVAILABLE", "",
                                         ValueState::Inactive));
-        b.metrics.push_back(unavailable("THERMAL CONDITIONS", "UNAVAILABLE", "",
-                                        ValueState::Inactive));
+        b.metrics.push_back(unavailable(
+            "THERMAL CONDITIONS", "UNAVAILABLE",
+            "a run records the thermal condition at its start and end",
+            ValueState::Inactive));
         b.metrics.push_back(unavailable("MEASUREMENT SOURCES", "UNAVAILABLE", "",
                                         ValueState::Inactive));
         b.metrics.push_back(unavailable("CONDITIONS", "UNAVAILABLE", "",
                                         ValueState::Inactive));
-        sections.push_back(std::move(b));
-        return;
-    }
-
-    b.metrics.push_back(measured("ENVIRONMENT", bench.environmentSummary,
-                                "platform and version metadata of the retained run"));
-
-    if (bench.thermalKnown) {
-        b.metrics.push_back(measured(
-            "THERMAL CONDITIONS",
-            std::string(thermalStateName(bench.startThermal)) + " -> " +
-                thermalStateName(bench.endThermal),
-            "thermal condition at the start and end of the run"));
     } else {
-        b.metrics.push_back(unavailable(
-            "THERMAL CONDITIONS", "UNKNOWN",
-            "the run has no recorded thermal reading",
-            ValueState::Insufficient));
+        b.metrics.push_back(measured("ENVIRONMENT", bench.environmentSummary,
+                                    "platform and version metadata of the retained run"));
+        if (bench.thermalKnown) {
+            b.metrics.push_back(measured(
+                "THERMAL CONDITIONS",
+                std::string(thermalStateName(bench.startThermal)) + " -> " +
+                    thermalStateName(bench.endThermal),
+                "thermal condition at the start and end of the run"));
+        } else {
+            b.metrics.push_back(unavailable(
+                "THERMAL CONDITIONS", "UNKNOWN",
+                "the run has no recorded thermal reading",
+                ValueState::Insufficient));
+        }
+        b.metrics.push_back(measured("MEASUREMENT SOURCES", bench.measurementSources,
+                                    "what actually produced the recorded values"));
+        b.metrics.push_back(measured("CONDITIONS", bench.conditions,
+                                    "the player's description of the test situation"));
     }
-
-    b.metrics.push_back(measured("MEASUREMENT SOURCES", bench.measurementSources,
-                                "what actually produced the recorded values"));
-    b.metrics.push_back(measured("CONDITIONS", bench.conditions,
-                                "the player's description of the test situation"));
 
     sections.push_back(std::move(b));
 }
@@ -1097,34 +1145,32 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         {
             const auto& p = o.particleBudget;
 
-            Metric budget;
-            budget.label = "PARTICLE BUDGET";
+            Metric budget = noteSlotsMetric("PARTICLE BUDGET", std::string(), kNoteSlotsStandard);
             if (!p.supported) {
                 budget.value = "UNAVAILABLE";
                 budget.state = ValueState::Unavailable;
-                budget.noteLines.push_back(p.supportReason);
+                setNote(budget, p.supportReason);
             } else if (p.applied) {
                 budget.value = "APPLIED";
                 budget.state = ValueState::Measured;
-                budget.noteLines.push_back(
-                    "confirmed by the runtime executor; newly created systems only");
+                setNote(budget,
+                        "confirmed by the runtime executor; newly created systems only");
             } else if (p.consentEnabled) {
                 budget.value = "CONSENTED, NOT APPLIED";
                 budget.state = ValueState::Warning;
-                budget.noteLines.push_back(
-                    "the executor has not confirmed the runtime change; nothing "
-                    "is reported as applied");
+                setNote(budget,
+                        "the executor has not confirmed the runtime change; nothing "
+                        "is reported as applied");
             } else if (p.offerFromProfile) {
                 budget.value = "AVAILABLE - CONSENT REQUIRED";
                 budget.state = ValueState::Inactive;
-                budget.noteLines.push_back(
-                    "PERFORMANCE offers it, but enabling it is your explicit "
-                    "action and lowers visual particle density");
+                setNote(budget,
+                        "PERFORMANCE offers it, but enabling it is your explicit "
+                        "action and lowers visual particle density");
             } else {
                 budget.value = "AVAILABLE - DISABLED";
                 budget.state = ValueState::Inactive;
-                budget.noteLines.push_back(
-                    "off by default; enabling it lowers visual particle density");
+                setNote(budget, "off by default; enabling it lowers visual particle density");
             }
             optimisation.metrics.push_back(std::move(budget));
 
@@ -1164,17 +1210,21 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
             // The particle budget has its dedicated rows above; the generic
             // capability row would only duplicate (and could contradict) them.
             if (feature.id == "cpu.particleBudget") continue;
-            Metric metric;
-            metric.label = feature.name;
-            metric.value = feature.value;
+            Metric metric = noteSlotsMetric(feature.name, feature.value, kNoteSlotsStandard);
             metric.state = feature.state;
-            if (!feature.note.empty()) metric.noteLines.push_back(feature.note);
+            if (!feature.note.empty()) setNote(metric, feature.note);
             optimisation.metrics.push_back(std::move(metric));
         }
 
+        // Always present: an action appearing or an action being recorded must
+        // not add or remove a row (that would be a structural rebuild).
         if (!o.lastAction.empty()) {
             optimisation.metrics.push_back(measured(
                 "LAST ACTION", o.lastAction, "most recent recorded action"));
+        } else {
+            optimisation.metrics.push_back(unavailable(
+                "LAST ACTION", "NONE", "no optimisation action has been recorded",
+                ValueState::Inactive));
         }
     }
 

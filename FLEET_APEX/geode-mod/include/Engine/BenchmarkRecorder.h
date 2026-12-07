@@ -96,6 +96,38 @@ struct FrameSampleDetails {
     uint64_t sessionGeneration = 0;
 };
 
+/// Subsystems whose cost is aggregated across the WHOLE run, independently of
+/// the incident ring. The incident ring answers "what was happening in that
+/// spike"; this answers "what does this subsystem cost on an ordinary frame".
+enum class Subsystem : int {
+    Profiler = 0,
+    AdaptiveAnalysis,
+    ObjectScan,
+    LevelAnalysis,
+    DashboardRefresh,
+    GraphRedraw,
+    CpuCallback,
+    Count
+};
+constexpr size_t kSubsystemCount = static_cast<size_t>(Subsystem::Count);
+const char* subsystemName(Subsystem subsystem);
+
+/// Bounded per-subsystem aggregation. Values live in a fixed ring reserved at
+/// capture start, so the frame path never allocates. `samples` is how many
+/// values the percentiles were computed from and `totalSamples` is every value
+/// offered, so a wrapped ring is never presented as the whole run.
+constexpr size_t kSubsystemSampleCapacity = 512;
+
+struct SubsystemSummary {
+    bool available = false;
+    size_t samples = 0;
+    uint64_t totalSamples = 0;
+    double averageMs = 0.0;
+    double p95Ms = 0.0;
+    double p99Ms = 0.0;
+    double maxMs = 0.0;
+};
+
 /// One captured hitch: the frame interval and everything the caller could state
 /// about that frame. Bounded and copied by value into the ring.
 struct SpikeIncident {
@@ -190,6 +222,10 @@ public:
         size_t ownOverheadSamples = 0;
         double averageOwnOverheadMs = 0.0;
         double maxOwnOverheadMs = 0.0;
+
+        /// Full-run per-subsystem cost. A subsystem that was never measured in
+        /// this run keeps available == false; nothing is zero-filled.
+        std::array<SubsystemSummary, kSubsystemCount> subsystems{};
     };
 
     BenchmarkRecorder() = default;
@@ -215,6 +251,18 @@ public:
     /// Record the recorder's own commit cost for one frame, when the caller
     /// measured it. Ignored outside a capture.
     void recordOwnOverhead(double ms);
+
+    /// Record one subsystem duration. O(1), no allocation; ignored outside a
+    /// capture. This feeds the full-run summary only, never the incident ring.
+    void recordSubsystem(Subsystem subsystem, double ms);
+
+    /// Record a pause-dashboard refresh and (optionally) that it redrew the
+    /// graph. Dashboard work happens while the game is paused, so it may never
+    /// coincide with a gameplay frame: this writes straight into the independent
+    /// summary and does not need a frame to carry it. A capture that is stopped
+    /// while the panel is open therefore keeps every dashboard measurement it
+    /// already took instead of discarding a pending value.
+    void addUiSample(double refreshMs, bool graphRedrew, double graphRedrawMs);
 
     size_t frameCount() const { return m_frames.size(); }
     uint64_t offeredFrames() const { return m_offeredFrames; }
@@ -260,6 +308,16 @@ private:
     double m_overheadSum = 0.0;
     double m_overheadMax = 0.0;
     size_t m_overheadSamples = 0;
+
+    /// Fixed-size per-subsystem rings. Inline (no allocation), reserved with the
+    /// recorder itself, and only written while a capture is running.
+    std::array<std::array<double, kSubsystemSampleCapacity>, kSubsystemCount>
+        m_subsystemValues{};
+    std::array<size_t, kSubsystemCount> m_subsystemStored{};
+    std::array<size_t, kSubsystemCount> m_subsystemHead{};
+    std::array<uint64_t, kSubsystemCount> m_subsystemTotal{};
+    std::array<double, kSubsystemCount> m_subsystemSum{};
+    std::array<double, kSubsystemCount> m_subsystemMax{};
 
     uint64_t m_offeredFrames = 0;
     uint64_t m_rejectedInvalid = 0;

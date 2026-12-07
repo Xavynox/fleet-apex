@@ -10,6 +10,8 @@ on:
       # Development branches get the same full gate before they are merged, so a
       # regression is caught on the branch rather than on the baseline.
       - 'feature/**'
+      # Emergency hotfix branches get the same full gate.
+      - 'hotfix/**'
   workflow_dispatch:
     inputs:
       target:
@@ -449,6 +451,7 @@ jobs:
             src/Engine/MemoryProbe.cpp \
             src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
             src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp \
+            src/UI/UIInteraction.cpp \
             tests/ui_presentation_tests.cpp \
             -o "${RUNNER_TEMP}/ui_presentation_tests"
           "${RUNNER_TEMP}/ui_presentation_tests"

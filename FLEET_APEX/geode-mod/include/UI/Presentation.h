@@ -81,8 +81,30 @@ struct Metric {
     std::string value;
     ValueState state = ValueState::Unavailable;
     /// Optional wrapped explanation lines. Empty when nothing needs saying.
+    /// This is DYNAMIC presentation: it changes with freshness and evidence.
     std::vector<std::string> noteLines;
+    /// Reserved explanation slots for this row's fixed layout schema. Assigned
+    /// by the builder from the row identity, never from noteLines.size(), so a
+    /// FRESH/STALE/INSUFFICIENT transition can never change the row's height
+    /// or the dashboard's content height (v0.7.6 emergency hotfix).
+    size_t noteSlots = 0;
 };
+
+/// Reserved explanation slots for an ordinary metric row. 2 x 58 wrapped
+/// characters covers every fixed explanatory sentence this build emits; a note
+/// is clamped to these slots so it can never overflow into the next row.
+constexpr size_t kNoteSlotsStandard = 2;
+/// Reserved slots for a row whose note is free-form engine text (the classifier's
+/// reason), which is longer and less predictable than a fixed sentence.
+constexpr size_t kNoteSlotsWide = 3;
+
+/// Fixed row geometry. A row is always the same height for the same schema:
+/// base line plus one line per RESERVED slot. Dynamic notes never change it.
+constexpr float kRowBaseHeight = 13.f;
+constexpr float kRowNoteLineHeight = 9.f;
+
+/// Height of a metric row with `noteSlots` reserved explanation slots.
+float rowHeightForSlots(size_t noteSlots);
 
 struct Section {
     std::string title;
@@ -339,6 +361,12 @@ struct PresentationOptions {
 /// Hard cap on graph points derived from retained history. Keeps drawing work
 /// bounded no matter how the profiler window is configured.
 constexpr size_t kGraphPointBudget = 120;
+
+/// Fixed layout metrics shared by the renderer and the structural signature, so
+/// the two cannot disagree about the height a row or the graph block occupies.
+constexpr float kSectionHeaderHeight = 28.f;
+constexpr float kGraphPlotHeight = 84.f;
+constexpr float kGraphBlockHeight = 12.f + kGraphPlotHeight + 22.f;
 
 /// A retained interval at or above this multiple of the window mean is drawn as
 /// a spike. Purely a display heuristic derived from the same samples it marks.

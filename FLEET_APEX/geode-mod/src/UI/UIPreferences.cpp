@@ -48,7 +48,36 @@ Preferences sanitise(const Preferences& prefs) {
     if (out.benchmarkPreset < 0 || out.benchmarkPreset >= kBenchmarkPresetCount) {
         out.benchmarkPreset = kDefaultBenchmarkPreset;
     }
+
+    out.targetFps = sanitiseTargetFps(out.targetFps);
     return out;
+}
+
+int sanitiseTargetFps(int fps) {
+    if (fps < kMinTargetFps || fps > kMaxTargetFps) return 60;
+    int best = kTargetFpsOptions[0];
+    int bestDistance = std::abs(fps - best);
+    for (int i = 1; i < kTargetFpsOptionCount; ++i) {
+        const int distance = std::abs(fps - kTargetFpsOptions[i]);
+        if (distance < bestDistance) {
+            best = kTargetFpsOptions[i];
+            bestDistance = distance;
+        }
+    }
+    return best;
+}
+
+int nextTargetFps(int currentFps) {
+    for (int i = 0; i < kTargetFpsOptionCount; ++i) {
+        if (kTargetFpsOptions[i] == currentFps) {
+            return kTargetFpsOptions[(i + 1) % kTargetFpsOptionCount];
+        }
+    }
+    return 60;
+}
+
+std::string targetFpsName(int fps) {
+    return std::to_string(sanitiseTargetFps(fps)) + " FPS";
 }
 
 Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
@@ -58,12 +87,13 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
     prefs.showGraph = store.getBool(kKeyGraphVisible, true);
     prefs.showLevelDetails = store.getBool(kKeyLevelDetails, true);
     prefs.showEngineStatus = store.getBool(kKeyEngineStatus, true);
-    prefs.refreshHz = store.getInt(kKeyRefreshHz, 4);
+    prefs.refreshHz = store.getInt(kKeyRefreshHz, 2);
     prefs.particleBudgetEnabled =
         store.getBool(kKeyParticleBudgetEnabled, false);
     prefs.particleBudgetCap = store.getInt(
         kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudget));
     prefs.benchmarkPreset = store.getInt(kKeyBenchmarkPreset, kDefaultBenchmarkPreset);
+    prefs.targetFps = store.getInt(kKeyTargetFps, 60);
     return sanitise(prefs);
 }
 
@@ -78,6 +108,7 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setBool(kKeyParticleBudgetEnabled, clean.particleBudgetEnabled);
     store.setInt(kKeyParticleBudgetCap, clean.particleBudgetCap);
     store.setInt(kKeyBenchmarkPreset, clean.benchmarkPreset);
+    store.setInt(kKeyTargetFps, clean.targetFps);
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {
@@ -96,7 +127,7 @@ int nextRefreshRate(int currentHz) {
             return kRefreshOptions[(i + 1) % kRefreshOptionCount];
         }
     }
-    return 4;
+    return 2;
 }
 
 const char* anchorName(HudAnchor anchor) {

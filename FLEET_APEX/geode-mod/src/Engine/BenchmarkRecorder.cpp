@@ -84,6 +84,20 @@ std::string number(double value, int precision = 3) {
 
 } // namespace
 
+const char* subsystemName(Subsystem subsystem) {
+    switch (subsystem) {
+        case Subsystem::Profiler: return "profiler";
+        case Subsystem::AdaptiveAnalysis: return "adaptive_analysis";
+        case Subsystem::ObjectScan: return "object_scan";
+        case Subsystem::LevelAnalysis: return "level_analysis";
+        case Subsystem::DashboardRefresh: return "dashboard_refresh";
+        case Subsystem::GraphRedraw: return "graph_redraw";
+        case Subsystem::CpuCallback: return "cpu_callback";
+        case Subsystem::Count: break;
+    }
+    return "unknown";
+}
+
 void BenchmarkRecorder::reserve() {
     // Reserved once per capture. A default-constructed recorder owns no storage,
     // so an installed mod that never starts a capture pays nothing.
@@ -167,6 +181,37 @@ void BenchmarkRecorder::reset() {
     m_overflowDropped = 0;
     m_incidentsDropped = 0;
     m_overflow = false;
+
+    for (size_t i = 0; i < kSubsystemCount; ++i) {
+        m_subsystemStored[i] = 0;
+        m_subsystemHead[i] = 0;
+        m_subsystemTotal[i] = 0;
+        m_subsystemSum[i] = 0.0;
+        m_subsystemMax[i] = 0.0;
+    }
+}
+
+void BenchmarkRecorder::recordSubsystem(Subsystem subsystem, double ms) {
+    if (!m_recording) return;
+    const size_t index = static_cast<size_t>(subsystem);
+    if (index >= kSubsystemCount) return;
+    if (!std::isfinite(ms) || ms < 0.0 || ms > kMaxFrameMs) return;
+
+    // Fixed ring: the newest kSubsystemSampleCapacity values, overwritten in
+    // place. Every cumulative figure is still updated, so a long run reports its
+    // true count/mean/max even after the ring wraps.
+    m_subsystemValues[index][m_subsystemHead[index]] = ms;
+    m_subsystemHead[index] = (m_subsystemHead[index] + 1) % kSubsystemSampleCapacity;
+    if (m_subsystemStored[index] < kSubsystemSampleCapacity) ++m_subsystemStored[index];
+    ++m_subsystemTotal[index];
+    m_subsystemSum[index] += ms;
+    if (ms > m_subsystemMax[index]) m_subsystemMax[index] = ms;
+}
+
+void BenchmarkRecorder::addUiSample(double refreshMs, bool graphRedrew, double graphRedrawMs) {
+    if (!m_recording) return;
+    recordSubsystem(Subsystem::DashboardRefresh, refreshMs);
+    if (graphRedrew) recordSubsystem(Subsystem::GraphRedraw, graphRedrawMs);
 }
 
 bool BenchmarkRecorder::addFrame(double frameMs, const FrameSampleDetails& details) {
@@ -206,6 +251,25 @@ bool BenchmarkRecorder::addFrame(double frameMs, const FrameSampleDetails& detai
             m_callbacks.push_back(details.cpuCallbackMs);
             m_callbackSum += details.cpuCallbackMs;
         }
+    }
+
+    // Full-run subsystem cost. Each measurement keeps its own availability, so
+    // a subsystem that produced nothing stays unavailable. Dashboard and graph
+    // values are deliberately NOT fed from here: they arrive through
+    // addUiSample() while the game is paused, and counting them twice would
+    // report dashboard work that never happened.
+    if (details.profilerAvailable) recordSubsystem(Subsystem::Profiler, details.profilerMs);
+    if (details.analysisAvailable) {
+        recordSubsystem(Subsystem::AdaptiveAnalysis, details.analysisMs);
+    }
+    if (details.objectScanAvailable) {
+        recordSubsystem(Subsystem::ObjectScan, details.objectScanMs);
+    }
+    if (details.levelAnalysisAvailable) {
+        recordSubsystem(Subsystem::LevelAnalysis, details.levelAnalysisMs);
+    }
+    if (details.cpuCallbackAvailable) {
+        recordSubsystem(Subsystem::CpuCallback, details.cpuCallbackMs);
     }
 
     if (frameMs >= m_config.hitchThresholdMs) {
@@ -249,6 +313,29 @@ void BenchmarkRecorder::computeStats() {
         stats.ownOverheadSamples = m_overheadSamples;
         stats.averageOwnOverheadMs = m_overheadSum / static_cast<double>(m_overheadSamples);
         stats.maxOwnOverheadMs = m_overheadMax;
+    }
+
+    // Per-subsystem full-run summaries, computed once here from the fixed rings.
+    // They are aggregated BEFORE the frame-count early return: dashboard work
+    // happens while the game is paused, so a capture stopped without recording a
+    // single gameplay frame must still keep the dashboard measurements it took.
+    for (size_t i = 0; i < kSubsystemCount; ++i) {
+        if (m_subsystemTotal[i] == 0) continue;
+        SubsystemSummary summary;
+        summary.available = true;
+        summary.samples = m_subsystemStored[i];
+        summary.totalSamples = m_subsystemTotal[i];
+        summary.maxMs = m_subsystemMax[i];
+        summary.averageMs = m_subsystemSum[i] / static_cast<double>(m_subsystemTotal[i]);
+        if (m_subsystemStored[i] > 0) {
+            m_scratch.assign(m_subsystemValues[i].begin(),
+                             m_subsystemValues[i].begin() +
+                                 static_cast<std::ptrdiff_t>(m_subsystemStored[i]));
+            std::sort(m_scratch.begin(), m_scratch.end());
+            summary.p95Ms = percentile(m_scratch, 0.95);
+            summary.p99Ms = percentile(m_scratch, 0.99);
+        }
+        stats.subsystems[i] = summary;
     }
 
     const size_t count = m_frames.size();
@@ -371,6 +458,16 @@ std::string BenchmarkRecorder::toSummaryText() const {
     } else {
         out << "  cpu callback: unavailable\n";
     }
+    out << "  subsystems (full run):\n";
+    for (size_t i = 0; i < kSubsystemCount; ++i) {
+        const SubsystemSummary& summary = s.subsystems[i];
+        if (!summary.available) continue;
+        out << "    " << subsystemName(static_cast<Subsystem>(i)) << " ms: avg "
+            << number(summary.averageMs, 4) << " p95 " << number(summary.p95Ms, 4)
+            << " p99 " << number(summary.p99Ms, 4) << " max "
+            << number(summary.maxMs, 4) << " samples " << summary.totalSamples
+            << " (percentiles from " << summary.samples << ")\n";
+    }
     out << "  incidents captured: " << s.incidents
         << " dropped: " << s.incidentsDropped << "\n";
     if (s.hasOwnOverhead) {
@@ -458,6 +555,23 @@ std::string BenchmarkRecorder::toJson() const {
             << "},\n";
     } else {
         out << "  \"recorder_overhead_ms\": null,\n";
+    }
+    out << "  \"subsystems\": {\n";
+    {
+        bool first = true;
+        for (size_t i = 0; i < kSubsystemCount; ++i) {
+            const SubsystemSummary& summary = s.subsystems[i];
+            if (!summary.available) continue;
+            if (!first) out << ",\n";
+            first = false;
+            out << "    \"" << subsystemName(static_cast<Subsystem>(i)) << "\": {\"average\": "
+                << number(summary.averageMs, 6) << ", \"p95\": "
+                << number(summary.p95Ms, 6) << ", \"p99\": " << number(summary.p99Ms, 6)
+                << ", \"max\": " << number(summary.maxMs, 6)
+                << ", \"samples\": " << summary.totalSamples
+                << ", \"percentile_samples\": " << summary.samples << "}";
+        }
+        out << "\n  },\n";
     }
     out << "  \"incidents_captured\": " << s.incidents << ",\n";
     out << "  \"incidents_dropped\": " << s.incidentsDropped << ",\n";

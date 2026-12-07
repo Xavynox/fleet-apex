@@ -978,6 +978,14 @@ void FleetCore::recordDashboardTiming(double refreshMs, bool graphRedrew,
         m_pending.graphRedrawMs += graphRedrawMs;
     }
     m_pending.generation = m_sessionGeneration;
+
+    // Independent channel: dashboard work happens while the game is paused, so
+    // it must not need a gameplay frame to be retained. This is what keeps the
+    // full-run dashboard cost in the report even when a capture is stopped while
+    // the panel is open, and it is never attributed to an unrelated frame.
+    if (m_benchmarkRecorder) {
+        m_benchmarkRecorder->addUiSample(refreshMs, graphRedrew, graphRedrawMs);
+    }
 }
 
 void FleetCore::onFrameStart() {

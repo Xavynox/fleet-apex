@@ -17,14 +17,21 @@
  * mod-global FleetCore.
  *
  * ---------------------------------------------------------------------------
- * COST
+ * COST AND GEOMETRY (v0.7.6 emergency hotfix)
  * ---------------------------------------------------------------------------
- * Nodes are created when the panel opens and only rebuilt when the *structure*
- * changes (a section is shown/hidden or a note line appears/disappears). A data
- * refresh rewrites changed strings only, at the configured rate (2/4/8 Hz), and
- * redraws the graph into a single CCDrawNode, and only when the plotted
- * content actually changed (ui::graphNeedsRedraw). The graph is capped at
- * kGraphPointBudget points, so drawing work cannot grow with session length.
+ * Nodes are created when the panel opens and are rebuilt ONLY for a genuine
+ * structural change: a section or the graph shown/hidden, or a preference that
+ * moves a control caption. Ordinary metric refreshes - including FRESH/STALE
+ * transitions, warning colours and benchmark frame counts - rewrite strings on
+ * the existing nodes. Every metric row reserves a fixed number of explanation
+ * slots from its own layout schema (ui::Metric::noteSlots), so dynamic text can
+ * never change a row's height, the content height or the scroll geometry.
+ *
+ * A data refresh rewrites changed strings only, at the configured rate (2/4 Hz;
+ * 8 Hz was removed as a phone default - see ui::kRefreshOptions), and redraws
+ * the graph into a single CCDrawNode only when the plotted content actually
+ * changed (ui::graphNeedsRedraw). The graph is capped at kGraphPointBudget
+ * points, so drawing work cannot grow with session length.
  */
 
 #ifndef FLEET_APEX_UI_DASHBOARD_H
@@ -50,6 +57,13 @@ public:
     /// The open dashboard, or nullptr.
     static PerformanceDashboard* get();
     static bool isOpen();
+
+    /// Diagnostics for the ANR investigation. Counters are process-lifetime for
+    /// this panel instance and never drive behaviour.
+    size_t structuralRebuildCount() const { return m_structuralRebuilds; }
+    size_t graphRedrawCount() const { return m_graphRedraws; }
+    double lastRefreshMs() const { return m_lastRefreshMs; }
+    double maxRefreshMs() const { return m_maxRefreshMs; }
 
 protected:
     /// Clears the static handle even if the scene is destroyed without an
@@ -132,6 +146,23 @@ private:
     std::vector<Row> m_rows;
     std::vector<Control> m_controls;
     GraphNodes m_graph;
+
+    /// Text that changes with the session. It lives in FIXED slots and is
+    /// rewritten in place: a new level name or session id must never rebuild
+    /// the panel (it used to be part of the structural signature).
+    cocos2d::CCLabelBMFont* m_contextNode = nullptr;
+    cocos2d::CCLabelBMFont* m_footerNode = nullptr;
+    cocos2d::CCLabelBMFont* m_versionNode = nullptr;
+
+    /// ANR/rebuild diagnostics: total structural rebuilds and graph redraws for
+    /// this panel, and the refresh's own duration (measured once per refresh,
+    /// never inside a gameplay callback).
+    size_t m_structuralRebuilds = 0;
+    size_t m_graphRedraws = 0;
+    double m_lastRefreshMs = 0.0;
+    double m_maxRefreshMs = 0.0;
+    /// Rate limit for the slow-refresh diagnostic: at most one line per window.
+    double m_sinceSlowLogMs = 0.0;
     /// What the plot currently draws. A refresh redraws only when this changes,
     /// so an unchanged graph is never cleared and rebuilt (that repeated clear
     /// is what made the plot flash).
@@ -177,6 +208,9 @@ private:
     void addBenchmarkBlock();
     void refreshBenchmarkBlock();
     void onCycleBenchmarkPreset(cocos2d::CCObject* sender);
+    /// Explicit frame-rate target for a capture, used when the engine does not
+    /// report its own configured target.
+    void onCycleTargetFps(cocos2d::CCObject* sender);
     void onStartBenchmark(cocos2d::CCObject* sender);
     void onStopBenchmark(cocos2d::CCObject* sender);
     void onExportBenchmark(cocos2d::CCObject* sender);

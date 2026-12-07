@@ -54,7 +54,7 @@ run_suite level_analyzer "src/Engine/LevelAnalyzer.cpp" tests/level_analyzer_tes
 run_suite bottleneck "src/Engine/Profiler.cpp src/Engine/BottleneckClassifier.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/bottleneck_classifier_tests.cpp
 run_suite adaptive "src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/adaptive_engine_tests.cpp
 run_suite pipeline "$CORE" tests/pipeline_integration_tests.cpp
-run_suite ui_presentation "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp" tests/ui_presentation_tests.cpp
+run_suite ui_presentation "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp src/UI/UIInteraction.cpp" tests/ui_presentation_tests.cpp
 run_suite ui_interaction "src/UI/UIInteraction.cpp" tests/ui_interaction_tests.cpp
 run_suite observability "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp" tests/observability_tests.cpp
 run_suite hotfix "src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/hotfix_performance_tests.cpp

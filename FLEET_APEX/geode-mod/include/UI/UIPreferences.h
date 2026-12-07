@@ -59,7 +59,10 @@ struct Preferences {
     bool showLevelDetails = true;
     bool showEngineStatus = true;
     /// Dashboard/HUD refresh rate in Hz. Restricted to kRefreshOptions.
-    int refreshHz = 4;
+    /// Default lowered to 2 Hz by the v0.7.6 hotfix: on the Galaxy M12 an 8 Hz
+    /// dashboard cost a full model build + signature + row rewrite eight times
+    /// a second on the render thread for no additional information.
+    int refreshHz = 2;
 
     /// The player's EXPLICIT consent to the particle allocation budget.
     /// Never granted by a profile, never on a fresh install.
@@ -73,14 +76,33 @@ struct Preferences {
     /// no keyboard, so this is a documented preset rather than free text; it
     /// never enables capture on its own.
     int benchmarkPreset = kDefaultBenchmarkPreset;
+
+    /// The frame-rate target a benchmark capture is measured against. The
+    /// dashboard reads the engine's actual configured target when the platform
+    /// reports one and otherwise uses this explicit selection. It is never
+    /// silently assumed to be 60: the value travels into the capture config.
+    int targetFps = 60;
 };
 
 /// Every stored refresh rate must be one of these; anything else is clamped to
 /// the nearest allowed value so a corrupt save cannot cause per-frame redraws.
-constexpr int kRefreshOptions[] = {2, 4, 8};
-constexpr int kRefreshOptionCount = 3;
+///
+/// 8 Hz was removed in the v0.7.6 hotfix. It gave no additional information on
+/// the Galaxy M12 (the underlying measurement window updates far more slowly)
+/// while tripling main-thread dashboard work, and the recording showed the
+/// panel rebuilding at that rate. A faster option returns only with a device
+/// measurement that shows a practical benefit and acceptable overhead.
+constexpr int kRefreshOptions[] = {2, 4};
+constexpr int kRefreshOptionCount = 2;
 constexpr int kMinRefreshHz = 2;
-constexpr int kMaxRefreshHz = 8;
+constexpr int kMaxRefreshHz = 4;
+
+/// Frame-rate targets a capture may be measured against. The recorder computes
+/// frame-budget-relative statistics only from an explicit, non-zero target.
+constexpr int kTargetFpsOptions[] = {30, 60, 90, 120};
+constexpr int kTargetFpsOptionCount = 4;
+constexpr int kMinTargetFps = 30;
+constexpr int kMaxTargetFps = 120;
 
 /// Saved-value keys. Stable, because they are persisted on players' devices.
 constexpr char kKeyHudVisible[] = "fleet-apex.hud.visible";
@@ -92,6 +114,7 @@ constexpr char kKeyRefreshHz[] = "fleet-apex.ui.refreshHz";
 constexpr char kKeyParticleBudgetEnabled[] = "fleet-apex.ui.particleBudgetEnabled";
 constexpr char kKeyParticleBudgetCap[] = "fleet-apex.ui.particleBudgetCap";
 constexpr char kKeyBenchmarkPreset[] = "fleet-apex.benchmark.preset";
+constexpr char kKeyTargetFps[] = "fleet-apex.benchmark.targetFps";
 
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
@@ -122,6 +145,12 @@ int nextParticleBudgetCap(int currentCap);
 
 /// Next benchmark capture preset. An invalid current index maps to the default.
 int nextBenchmarkPreset(int currentIndex);
+/// Next explicit frame-rate target. An invalid value maps to 60.
+int nextTargetFps(int currentFps);
+/// Formatted target label ("60 FPS").
+std::string targetFpsName(int fps);
+/// Snap a requested target into the supported option set.
+int sanitiseTargetFps(int fps);
 /// Label / conditions of a preset, or the default preset's when out of range.
 const char* benchmarkPresetLabel(int index);
 const char* benchmarkPresetConditions(int index);

@@ -26,6 +26,7 @@
 
 #include "CPULiberationEngine.h"
 #include "FleetCore.h"
+#include "UI/DashboardStructure.h"
 #include "UI/EngineView.h"
 #include "UI/Presentation.h"
 #include "UI/UIPreferences.h"
@@ -878,7 +879,7 @@ void test_preferencePersistence() {
     prefs.showGraph = false;
     prefs.showLevelDetails = false;
     prefs.showEngineStatus = true;
-    prefs.refreshHz = 8;
+    prefs.refreshHz = 4;
     prefs.particleBudgetEnabled = true;
     prefs.particleBudgetCap = 2000;
     savePreferences(store, prefs);
@@ -889,7 +890,13 @@ void test_preferencePersistence() {
     CHECK(!loaded.showGraph);
     CHECK(!loaded.showLevelDetails);
     CHECK(loaded.showEngineStatus);
-    CHECK(loaded.refreshHz == 8);
+    CHECK(loaded.refreshHz == 4);
+    // 8 Hz is no longer a supported option: it is clamped into the set on load,
+    // so a save written by an older build cannot restore the high-rate loop.
+    MemoryStore oldSave;
+    oldSave.put(kKeyRefreshHz, "8");
+    CHECK(loadPreferences(oldSave, false).refreshHz == kMaxRefreshHz);
+    CHECK(kMaxRefreshHz == 4);
     CHECK(loaded.particleBudgetEnabled);
     CHECK(loaded.particleBudgetCap == 2000);
 
@@ -956,9 +963,9 @@ void test_preferencePersistence() {
 
     // Cycling controls stay inside their option sets.
     CHECK(nextRefreshRate(2) == 4);
-    CHECK(nextRefreshRate(4) == 8);
+    CHECK(nextRefreshRate(4) == 2);
     CHECK(nextRefreshRate(8) == 2);
-    CHECK(nextRefreshRate(37) == 4);
+    CHECK(nextRefreshRate(37) == 2);
 
     CHECK(nextAnchor(HudAnchor::BottomLeft) == HudAnchor::BottomRight);
     CHECK(nextAnchor(HudAnchor::TopRight) == HudAnchor::BottomLeft);
@@ -1318,6 +1325,273 @@ void test_benchmarkCaptureEngineIntegration() {
     CHECK(!h.core.benchmarkRecorder().isRecording());
 }
 
+// ---------------------------------------------------------------------------
+// Hotfix 1 - value-only state cannot change the structural signature
+// ---------------------------------------------------------------------------
+// This is the regression test for the device defect: FRESH/STALE/INSUFFICIENT
+// transitions add and remove explanatory note lines, which used to enter the
+// signature, rebuild the whole body and move every row.
+void test_dashboardSignatureValueInvariance() {
+    g_currentTest = "dashboard signature value invariance";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Signature", 21);
+    h.objects(4);
+    h.core.onLevelLoadComplete();
+
+    StructureOptions options;
+
+    const auto collecting = buildDashboard(h.view(), PresentationOptions{});
+    const auto baseSignature = dashboardSignatureOf(collecting, options);
+    const float baseHeight = structureHeightOf(collecting);
+    const float baseGraphTop = graphBlockTopOf(collecting);
+
+    // Few samples: the ordered statistics become INSUFFICIENT.
+    h.frames(4, 16.67);
+    const auto insufficient = buildDashboard(h.view(), PresentationOptions{});
+    CHECK(dashboardSignatureOf(insufficient, options) == baseSignature);
+
+    // A full window: FRESH, with the explanations removed.
+    h.frames(140, 16.67);
+    const auto fresh = buildDashboard(h.view(), PresentationOptions{});
+    CHECK(dashboardSignatureOf(fresh, options) == baseSignature);
+
+    // FRESH versus STALE with the SAME reported number. This is the exact
+    // transition the device recording showed, driven from a synthetic snapshot
+    // so it does not depend on the profiler's own recompute cadence.
+    EngineView synth = h.view();
+    Profiler::PerformanceSnapshot snap = *synth.snapshot;
+    snap.hasValidData = true;
+    snap.frameSamples = 400;
+    snap.current.frameTimeMs = 16.6;
+    snap.current.averageFrameTimeMs = 16.6;
+    snap.current.medianFrameTimeMs = 16.6;
+    snap.current.p99FrameTimeMs = 20.0;
+    snap.current.worstFrameTimeMs = 33.0;
+    snap.current.fps = 60.0;
+    snap.current.fpsValid = true;
+    snap.current.orderedStatisticsFresh = true;
+    snap.current.orderedStatisticsSamples = 120;
+    snap.current.samplesSinceOrderedRecompute = 0;
+    synth.snapshot = &snap;
+
+    const auto synthFresh = buildDashboard(synth, PresentationOptions{});
+    snap.current.orderedStatisticsFresh = false;
+    snap.current.samplesSinceOrderedRecompute = 7;
+    const auto synthStale = buildDashboard(synth, PresentationOptions{});
+
+    const Metric* freshMedian = findDashboardMetric(synthFresh, "MEDIAN FRAME TIME");
+    const Metric* staleMedian = findDashboardMetric(synthStale, "MEDIAN FRAME TIME");
+    REQUIRE(freshMedian != nullptr);
+    REQUIRE(staleMedian != nullptr);
+    CHECK(freshMedian->state == ValueState::Measured);
+    CHECK(staleMedian->state == ValueState::Stale);
+    CHECK_EQ_STR(staleMedian->value, freshMedian->value);
+    CHECK(staleMedian->noteLines.size() > freshMedian->noteLines.size());
+
+    // Same number, one more explanatory line, identical structure and geometry.
+    CHECK(dashboardSignatureOf(synthStale, options) ==
+          dashboardSignatureOf(synthFresh, options));
+    CHECK(structureHeightOf(synthStale) == structureHeightOf(synthFresh));
+
+    // Geometry is identical in every state: same rows, same reserved slots,
+    // same content height, same graph position.
+    CHECK(structureHeightOf(collecting) == baseHeight);
+    CHECK(structureHeightOf(insufficient) == baseHeight);
+    CHECK(structureHeightOf(fresh) == baseHeight);
+    CHECK(structureHeightOf(synthFresh) == baseHeight);
+    CHECK(structureHeightOf(synthStale) == baseHeight);
+    CHECK(graphBlockTopOf(fresh) == baseGraphTop);
+    CHECK(graphBlockTopOf(synthStale) == baseGraphTop);
+
+    // Values, colours, notes, context text and footer text are dynamic too.
+    auto recoloured = fresh;
+    recoloured.context = "another level (id 99) | session 77";
+    recoloured.footer = "a completely different footer";
+    for (auto& section : recoloured.sections) {
+        for (auto& metric : section.metrics) {
+            metric.value = "999.99";
+            metric.state = ValueState::Problem;
+            metric.noteLines.clear();
+        }
+    }
+    CHECK(dashboardSignatureOf(recoloured, options) == baseSignature);
+    CHECK(structureHeightOf(recoloured) == baseHeight);
+
+    // A real structural preference change must still be detected.
+    PresentationOptions graphOff;
+    graphOff.showGraph = false;
+    const auto withoutGraph = buildDashboard(h.view(), graphOff);
+    CHECK(dashboardSignatureOf(withoutGraph, options) != baseSignature);
+    CHECK(structureHeightOf(withoutGraph) != baseHeight);
+
+    PresentationOptions levelOff;
+    levelOff.showLevelDetails = false;
+    CHECK(dashboardSignatureOf(buildDashboard(h.view(), levelOff), options) != baseSignature);
+
+    // A control-caption change is a preference rebuild, and it must not be
+    // confused with a section/schema change.
+    StructureOptions otherCaption = options;
+    otherCaption.controlsKey = "2/4";
+    CHECK(dashboardSignatureOf(fresh, otherCaption).structure == baseSignature.structure);
+    CHECK(dashboardSignatureOf(fresh, otherCaption) != baseSignature);
+}
+
+// ---------------------------------------------------------------------------
+// Hotfix 2 - every row reserves its explanation slots
+// ---------------------------------------------------------------------------
+void test_noteSlotReservation() {
+    g_currentTest = "note slot reservation";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Slots", 22);
+    h.objects(6);
+    h.core.onLevelLoadComplete();
+    h.frames(120, 16.67);
+
+    const auto model = buildDashboard(h.view(), PresentationOptions{});
+
+    size_t rows = 0;
+    for (const auto& section : model.sections) {
+        for (const auto& metric : section.metrics) {
+            ++rows;
+            // No row may rely on the CURRENT note count for its height.
+            CHECK(metric.noteSlots >= kNoteSlotsStandard);
+            CHECK(metric.noteLines.size() <= metric.noteSlots);
+            CHECK(metric.noteSlots == kNoteSlotsStandard ||
+                  metric.noteSlots == kNoteSlotsWide);
+            CHECK(rowHeightForSlots(metric.noteSlots) > kRowBaseHeight);
+        }
+    }
+    CHECK(rows > 50);
+
+    // The classifier's free-form explanation gets the wider reservation.
+    CHECK(reservedNoteSlotsOf(model) == kNoteSlotsWide);
+
+    // A row's height depends only on its reserved slots.
+    CHECK(rowHeightForSlots(kNoteSlotsStandard) ==
+          kRowBaseHeight + kRowNoteLineHeight * static_cast<float>(kNoteSlotsStandard));
+    CHECK(rowHeightForSlots(kNoteSlotsStandard) != rowHeightForSlots(kNoteSlotsWide));
+}
+
+// ---------------------------------------------------------------------------
+// Hotfix 3 - the benchmark section schema is fixed in every capture state
+// ---------------------------------------------------------------------------
+void test_benchmarkSectionSchemaIsFixed() {
+    g_currentTest = "benchmark section schema is fixed";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Bench", 31);
+    h.objects(2);
+    h.core.onLevelLoadComplete();
+
+    EngineView view = h.view();
+    const auto idle = buildDashboard(view, PresentationOptions{});
+    const Section* idleSection = findSection(idle, "BENCHMARK COMPARISON");
+    REQUIRE(idleSection != nullptr);
+    CHECK(idleSection->metrics.size() == 14);
+
+    // A capture starting must not add or remove a row.
+    EngineView recording = view;
+    recording.optimization.benchmark.recording = true;
+    const auto recordingModel = buildDashboard(recording, PresentationOptions{});
+    CHECK(sectionSchema(recordingModel) == sectionSchema(idle));
+    CHECK(structureHeightOf(recordingModel) == structureHeightOf(idle));
+
+    // Neither must a retained run.
+    EngineView retained = view;
+    retained.optimization.benchmark.hasRun = true;
+    retained.optimization.benchmark.samples = 500;
+    retained.optimization.benchmark.environmentSummary = "Android arm64";
+    retained.optimization.benchmark.measurementSources = "profiler";
+    retained.optimization.benchmark.conditions = "same level and settings";
+    const auto retainedModel = buildDashboard(retained, PresentationOptions{});
+    CHECK(sectionSchema(retainedModel) == sectionSchema(idle));
+    CHECK(structureHeightOf(retainedModel) == structureHeightOf(idle));
+
+    const Section* retainedSection = findSection(retainedModel, "BENCHMARK COMPARISON");
+    REQUIRE(retainedSection != nullptr);
+    CHECK(retainedSection->metrics.size() == 14);
+    const Metric* currentRun = findMetric(*retainedSection, "CURRENT RUN");
+    REQUIRE(currentRun != nullptr);
+    CHECK_EQ_STR(currentRun->value, "500 frames");
+    CHECK(currentRun->state == ValueState::Measured);
+}
+
+// ---------------------------------------------------------------------------
+// Hotfix 4 - sixty seconds of metric updates cannot request a rebuild
+// ---------------------------------------------------------------------------
+// The production rule is "rebuild only when the structural signature changes".
+// 120 ticks is one minute at the panel's 2 Hz default refresh rate; every tick
+// changes values, colours, an applied count and the capture state.
+void test_sixtySecondMetricUpdateSimulation() {
+    g_currentTest = "sixty second metric update simulation";
+    Harness h;
+    REQUIRE(h.start());
+    h.beginLevel("Simulation", 41);
+    h.objects(8);
+    h.core.onLevelLoadComplete();
+    h.frames(160, 16.67);
+
+    EngineView view = h.view();
+    StructureOptions options;
+    const auto base =
+        dashboardSignatureOf(buildDashboard(view, PresentationOptions{}), options);
+
+    size_t structuralChanges = 0;
+    size_t valueChanges = 0;
+    size_t expectedValueChanges = 0;
+    for (int tick = 0; tick < 120; ++tick) {
+        EngineView tickView = view;
+        tickView.optimization.benchmark.recording = (tick % 2) == 0;
+        tickView.optimization.benchmark.hasRun = tick >= 10;
+        tickView.optimization.benchmark.samples = static_cast<size_t>(tick) * 3;
+        tickView.optimization.appliedNow = static_cast<uint32_t>(tick % 3);
+        tickView.optimization.actionsThisSession = static_cast<uint32_t>(tick);
+        tickView.optimization.diagnosticsReduced = (tick % 7) == 0;
+        const auto model = buildDashboard(tickView, PresentationOptions{});
+        if (dashboardSignatureOf(model, options) != base) ++structuralChanges;
+        const Metric* run = findDashboardMetric(model, "CURRENT RUN");
+        if (run != nullptr && run->value != "IDLE") ++valueChanges;
+        if (tickView.optimization.benchmark.recording ||
+            tickView.optimization.benchmark.hasRun) {
+            ++expectedValueChanges;
+        }
+    }
+    CHECK(structuralChanges == 0);
+    CHECK(expectedValueChanges > 100);
+    CHECK(valueChanges == expectedValueChanges);
+}
+
+// ---------------------------------------------------------------------------
+// Hotfix 5 - low-end refresh policy and an explicit capture target
+// ---------------------------------------------------------------------------
+void test_lowEndRefreshPolicy() {
+    g_currentTest = "low-end refresh policy";
+
+    // Defaults favour a low-overhead panel; 8 Hz is not reachable at all.
+    Preferences defaults;
+    CHECK(defaults.refreshHz == 2);
+    CHECK(kMaxRefreshHz == 4);
+    MemoryStore fresh;
+    CHECK(loadPreferences(fresh, false).refreshHz == 2);
+    MemoryStore corrupt;
+    corrupt.put(kKeyRefreshHz, "1000");
+    CHECK(loadPreferences(corrupt, false).refreshHz == kMaxRefreshHz);
+
+    // The capture target is explicit and never silently assumed.
+    CHECK(defaults.targetFps == 60);
+    CHECK(nextTargetFps(30) == 60);
+    CHECK(nextTargetFps(120) == 30);
+    CHECK(sanitiseTargetFps(0) == 60);
+    CHECK(sanitiseTargetFps(200) == 60);
+    CHECK(sanitiseTargetFps(87) == 90);
+    CHECK_EQ_STR(targetFpsName(90), "90 FPS");
+    MemoryStore savedTarget;
+    savedTarget.put(kKeyTargetFps, "90");
+    CHECK(loadPreferences(savedTarget, false).targetFps == 90);
+}
+
 } // namespace
 
 int main() {
@@ -1346,6 +1620,11 @@ int main() {
     test_benchmarkPresets();
     test_benchmarkCapturePresentation();
     test_benchmarkCaptureEngineIntegration();
+    test_dashboardSignatureValueInvariance();
+    test_noteSlotReservation();
+    test_benchmarkSectionSchemaIsFixed();
+    test_sixtySecondMetricUpdateSimulation();
+    test_lowEndRefreshPolicy();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);
     if (g_failures != 0) {

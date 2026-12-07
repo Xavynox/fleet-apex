@@ -687,6 +687,144 @@ void test_optionalSubsystemFields() {
     CHECK(json.find("\"rescan_objects\": null") != std::string::npos);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.6 hotfix - full-run subsystem summaries
+// ---------------------------------------------------------------------------
+// Incident-only timing cannot state what a subsystem costs on an ORDINARY
+// frame. These summaries aggregate every measured value across the run, in a
+// fixed ring reserved with the recorder.
+void test_subsystemSummaries() {
+    g_currentTest = "subsystem summaries";
+
+    fleetapex::BenchmarkRecorder recorder;
+    fleetapex::BenchmarkRecorder::Config config;
+    config.label = "APEX V0.7.6";
+    config.targetFps = 60.0;
+    REQUIRE(recorder.begin(config));
+
+    for (int i = 0; i < 100; ++i) {
+        fleetapex::FrameSampleDetails details;
+        details.profilerAvailable = true;
+        details.profilerMs = 0.020;
+        details.analysisAvailable = true;
+        details.analysisMs = 0.100;
+        details.objectScanAvailable = true;
+        details.objectScanMs = 0.300;
+        details.levelAnalysisAvailable = true;
+        details.levelAnalysisMs = 0.050;
+        details.cpuCallbackAvailable = true;
+        details.cpuCallbackMs = 12.0;
+        recorder.addFrame(16.7, details);
+    }
+
+    // Dashboard work happens while paused: it is recorded independently of any
+    // gameplay frame and must never need one to be retained.
+    recorder.addUiSample(1.5, true, 0.4);
+    recorder.addUiSample(2.5, false, 0.0);
+
+    REQUIRE(recorder.stop());
+    const auto& stats = recorder.stats();
+
+    const auto& profiler = stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::Profiler)];
+    CHECK(profiler.available);
+    CHECK(profiler.totalSamples == 100);
+    CHECK_NEAR(profiler.averageMs, 0.020, 1e-12);
+    CHECK_NEAR(profiler.p95Ms, 0.020, 1e-12);
+    CHECK_NEAR(profiler.maxMs, 0.020, 1e-12);
+
+    const auto& analysis =
+        stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::AdaptiveAnalysis)];
+    CHECK(analysis.available);
+    CHECK_NEAR(analysis.averageMs, 0.100, 1e-12);
+
+    const auto& scan = stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::ObjectScan)];
+    CHECK(scan.available);
+    CHECK(scan.totalSamples == 100);
+
+    const auto& dashboard =
+        stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)];
+    CHECK(dashboard.available);
+    CHECK(dashboard.totalSamples == 2);
+    CHECK_NEAR(dashboard.averageMs, 2.0, 1e-12);
+    CHECK_NEAR(dashboard.maxMs, 2.5, 1e-12);
+
+    const auto& redraw =
+        stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::GraphRedraw)];
+    CHECK(redraw.available);
+    CHECK(redraw.totalSamples == 1);
+
+    const std::string json = recorder.toJson();
+    CHECK(json.find("\"subsystems\"") != std::string::npos);
+    CHECK(json.find("\"dashboard_refresh\"") != std::string::npos);
+    CHECK(json.find("\"graph_redraw\"") != std::string::npos);
+    CHECK(json.find("\"percentile_samples\"") != std::string::npos);
+    const std::string summary = recorder.toSummaryText();
+    CHECK(summary.find("subsystems (full run)") != std::string::npos);
+    CHECK(summary.find("dashboard_refresh ms") != std::string::npos);
+
+    // A subsystem that produced nothing in a run stays UNAVAILABLE.
+    fleetapex::BenchmarkRecorder bare;
+    REQUIRE(bare.begin(config));
+    bare.addFrame(16.7);
+    REQUIRE(bare.stop());
+    CHECK(!bare.stats().subsystems[static_cast<size_t>(fleetapex::Subsystem::CpuCallback)]
+               .available);
+    CHECK(!bare.stats().subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)]
+               .available);
+
+    // Bounded storage: the ring keeps the newest values and never grows.
+    fleetapex::BenchmarkRecorder bounded;
+    REQUIRE(bounded.begin(config));
+    for (int i = 0; i < 600; ++i) {
+        fleetapex::FrameSampleDetails details;
+        details.profilerAvailable = true;
+        details.profilerMs = 0.01;
+        bounded.addFrame(16.7, details);
+    }
+    REQUIRE(bounded.stop());
+    const auto& ring =
+        bounded.stats().subsystems[static_cast<size_t>(fleetapex::Subsystem::Profiler)];
+    CHECK(ring.available);
+    CHECK(ring.totalSamples == 600);
+    CHECK(ring.samples == fleetapex::kSubsystemSampleCapacity);
+}
+
+// ---------------------------------------------------------------------------
+// A capture stopped while paused keeps the dashboard measurements it took
+// ---------------------------------------------------------------------------
+void test_uiTimingWithoutFrames() {
+    g_currentTest = "ui timing without frames";
+
+    fleetapex::BenchmarkRecorder recorder;
+    fleetapex::BenchmarkRecorder::Config config;
+    config.targetFps = 60.0;
+    REQUIRE(recorder.begin(config));
+
+    // No gameplay frame is recorded at all: the dashboard is open and the game
+    // is paused behind it.
+    recorder.addUiSample(3.0, true, 0.5);
+    recorder.addUiSample(4.0, true, 0.6);
+
+    REQUIRE(recorder.stop());
+    const auto& stats = recorder.stats();
+    CHECK(!stats.hasData);
+    CHECK(stats.frames == 0);
+    CHECK(stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)].available);
+    CHECK(stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)]
+              .totalSamples == 2);
+    CHECK_NEAR(
+        stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)].maxMs, 4.0,
+        1e-12);
+    CHECK(stats.subsystems[static_cast<size_t>(fleetapex::Subsystem::GraphRedraw)].totalSamples ==
+          2);
+
+    // Outside a capture the UI channel records nothing at all.
+    recorder.addUiSample(9.0, true, 1.0);
+    CHECK(recorder.stats()
+              .subsystems[static_cast<size_t>(fleetapex::Subsystem::DashboardRefresh)]
+              .totalSamples == 2);
+}
+
 } // namespace
 
 int main() {
@@ -706,6 +844,8 @@ int main() {
     test_exports();
     test_resetClearsState();
     test_optionalSubsystemFields();
+    test_subsystemSummaries();
+    test_uiTimingWithoutFrames();
 
     std::printf("\n%d checks, %d failure%s\n", g_checks, g_failures,
                 g_failures == 1 ? "" : "s");
