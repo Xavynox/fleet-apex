@@ -1,10 +1,10 @@
 {
   "geode": "5.11.1",
-  "version": "v0.7.6",
+  "version": "v0.7.7",
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations. The particle allocation budget is wired into CCParticleSystemQuad::initWithTotalParticles on macOS and iOS, where the binding has a real hookable address; it is UNAVAILABLE on Android and Windows because the binding is inlined there. Enabling it is an explicit player action, OFF by default, and it lowers visual particle density. The sprite draw fast-path, the adaptive diagnostics workload and a verification-gated batch render filter are also available; GPU compute filtering is NOT implemented. Automatic optimisation is opt-in, off by default, and never enables the particle budget.",
+  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations. The particle allocation budget is wired into CCParticleSystemQuad::initWithTotalParticles on macOS and iOS, where the binding has a real hookable address; it is UNAVAILABLE on Android and Windows because the binding is inlined there. Enabling it is an explicit player action, OFF by default, and it lowers visual particle density. v0.7.7 adds three operational modes: LIGHTWEIGHT is the default and runs essential frame timing only (no structural level scan, no object-position sweep, no automation, no experimental action); DIAGNOSTIC is an explicit opt-in that adds bounded analysis, the position sweep and diagnostic counters and states that it costs overhead; EXPERIMENTAL additionally permits individually-consented experimental actions. A mode grants permission, never consent, and no measurement, thermal state, profile or restart can promote it. The sprite draw fast-path and the particle budget require the Experimental mode plus their own consent. The batch render filter and GPU compute filtering are NOT implemented. Automatic optimisation is opt-in, off by default, and never enables the particle budget.",
   "gd": {
     "android": "2.2081",
     "win": "2.2081",

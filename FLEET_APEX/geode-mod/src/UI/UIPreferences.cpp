@@ -50,6 +50,10 @@ Preferences sanitise(const Preferences& prefs) {
     }
 
     out.targetFps = sanitiseTargetFps(out.targetFps);
+    // An out-of-range mode is the default, not the most expensive mode: a
+    // corrupt save must never opt a player into diagnostic or experimental work.
+    out.operatingMode =
+        sanitiseOperatingMode(static_cast<int>(out.operatingMode));
     return out;
 }
 
@@ -94,6 +98,10 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
         kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudget));
     prefs.benchmarkPreset = store.getInt(kKeyBenchmarkPreset, kDefaultBenchmarkPreset);
     prefs.targetFps = store.getInt(kKeyTargetFps, 60);
+    // No saved mode is the Lightweight default. A missing key is not evidence
+    // that the player ever selected a diagnostic mode.
+    prefs.operatingMode = sanitiseOperatingMode(store.getInt(
+        kKeyOperatingMode, static_cast<int>(kDefaultOperatingMode)));
     return sanitise(prefs);
 }
 
@@ -109,6 +117,7 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setInt(kKeyParticleBudgetCap, clean.particleBudgetCap);
     store.setInt(kKeyBenchmarkPreset, clean.benchmarkPreset);
     store.setInt(kKeyTargetFps, clean.targetFps);
+    store.setInt(kKeyOperatingMode, operatingModeValue(clean.operatingMode));
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {
@@ -128,6 +137,18 @@ int nextRefreshRate(int currentHz) {
         }
     }
     return 2;
+}
+
+OperatingMode nextMode(OperatingMode current) {
+    return nextOperatingMode(current);
+}
+
+const char* modeName(OperatingMode mode) {
+    return operatingModeName(mode);
+}
+
+const char* modeDescription(OperatingMode mode) {
+    return operatingModeDescription(mode);
 }
 
 const char* anchorName(HudAnchor anchor) {

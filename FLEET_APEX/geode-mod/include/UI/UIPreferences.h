@@ -17,6 +17,7 @@
 #include <string>
 
 #include "ParticleBudget.h"
+#include "OperatingMode.h"
 
 namespace fleetapex {
 namespace ui {
@@ -44,7 +45,7 @@ struct BenchmarkPreset {
 constexpr BenchmarkPreset kBenchmarkPresets[] = {
     {"GD ONLY", "Geometry Dash 2.2081 with FLEET APEX inactive"},
     {"APEX BETA2", "FLEET APEX Beta 2 enabled, same level and settings"},
-    {"APEX V0.7.6", "FLEET APEX v0.7.6 enabled, same level and settings"},
+    {"APEX V0.7.7", "FLEET APEX v0.7.7 enabled, same level and settings"},
     {"IDLE MENU", "main menu idle, no gameplay"},
 };
 constexpr int kBenchmarkPresetCount = 4;
@@ -63,6 +64,11 @@ struct Preferences {
     /// dashboard cost a full model build + signature + row rewrite eight times
     /// a second on the render thread for no additional information.
     int refreshHz = 2;
+
+    /// The selected workload mode. Lightweight on a fresh install and after any
+    /// corrupt save; Diagnostic and Experimental exist only because the player
+    /// selected them, and that selection is what is persisted.
+    OperatingMode operatingMode = kDefaultOperatingMode;
 
     /// The player's EXPLICIT consent to the particle allocation budget.
     /// Never granted by a profile, never on a fresh install.
@@ -115,6 +121,7 @@ constexpr char kKeyParticleBudgetEnabled[] = "fleet-apex.ui.particleBudgetEnable
 constexpr char kKeyParticleBudgetCap[] = "fleet-apex.ui.particleBudgetCap";
 constexpr char kKeyBenchmarkPreset[] = "fleet-apex.benchmark.preset";
 constexpr char kKeyTargetFps[] = "fleet-apex.benchmark.targetFps";
+constexpr char kKeyOperatingMode[] = "fleet-apex.mode";
 
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
@@ -147,6 +154,12 @@ int nextParticleBudgetCap(int currentCap);
 int nextBenchmarkPreset(int currentIndex);
 /// Next explicit frame-rate target. An invalid value maps to 60.
 int nextTargetFps(int currentFps);
+/// Next operating mode in the Lightweight -> Diagnostic -> Experimental cycle.
+/// An unknown value starts the cycle at Lightweight.
+OperatingMode nextMode(OperatingMode current);
+/// Display label and one-line disclosure for the mode control.
+const char* modeName(OperatingMode mode);
+const char* modeDescription(OperatingMode mode);
 /// Formatted target label ("60 FPS").
 std::string targetFpsName(int fps);
 /// Snap a requested target into the supported option set.

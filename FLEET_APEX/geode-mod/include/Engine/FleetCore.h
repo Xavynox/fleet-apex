@@ -46,6 +46,7 @@
 #include "Profiler.h"
 #include "LevelAnalyzer.h"
 #include "AdaptiveEngine.h"
+#include "OperatingMode.h"
 #include "ParticleBudget.h"
 #include "BenchmarkRecorder.h"
 
@@ -59,7 +60,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.7.6"
+#define FLEET_APEX_VERSION "0.7.7"
 #endif
 
 namespace fleetapex {
@@ -100,8 +101,16 @@ public:
         bool enableProfiling = true;
         size_t frameHistorySize = 120;
 
-        // Analysis
-        bool enableLevelAnalysis = true;
+        /// What the mod is allowed to run. Lightweight is the shipped default:
+        /// structural analysis is OFF there, so this flag now starts false.
+        /// Selecting Diagnostic or Experimental through setOperatingMode() is
+        /// the only automatic path to a true value, and it is a player action.
+        OperatingMode operatingMode = kDefaultOperatingMode;
+
+        // Analysis. OFF by default: the default mode is Lightweight, which is
+        // frame measurement only. An explicit configuration may still request
+        // it, and Diagnostic/Experimental switch it on as part of the mode.
+        bool enableLevelAnalysis = false;
 
         // Adaptive optimization (ACTUATION gate - never gates passive analysis).
         // Opt-in: automatic optimisation is OFF on a fresh install.
@@ -186,6 +195,12 @@ private:
     /// detected instead of re-applying a preset on every config write.
     AdaptiveEngine::PerformanceMode m_policyMode = AdaptiveEngine::PerformanceMode::SAFE;
 
+    /// The workload gates of the selected operating mode. Recomputed only when
+    /// the mode changes, so the frame path reads a bool, not a switch.
+    ModePolicy m_modePolicy = modePolicyOf(kDefaultOperatingMode);
+    /// Monotonic count of player-visible mode transitions (diagnostics only).
+    uint64_t m_operatingModeChanges = 0;
+
     /// True between a successful beginCallbackMeasurement() and its matching
     /// endCallbackMeasurement(). Guarantees at most one callback measurement is
     /// in flight, so a repeated, nested or duplicated entry cannot bracket the
@@ -254,6 +269,33 @@ public:
     void setConfig(const Config& config);
     const Config& getConfig() const { return m_config; }
     Config& getConfig() { return m_config; }
+
+    // --- Operational modes (v0.7.7) -----------------------------------------
+    /// Select the workload mode. This is the ONLY path into a more expensive
+    /// mode, it takes effect immediately (the same call, not on the next
+    /// frame), and leaving Experimental rolls its applied actions back through
+    /// the executor before the new gates apply. Returns true when the mode
+    /// actually changed; a repeated selection is a no-op so no callback or
+    /// action is duplicated.
+    bool setOperatingMode(OperatingMode mode);
+    OperatingMode getOperatingMode() const { return m_config.operatingMode; }
+    /// The gates the engine is reading right now.
+    const ModePolicy& modePolicy() const { return m_modePolicy; }
+    /// True when the selected mode allows the bounded structural scan. The
+    /// explicit configuration flag is still authoritative, so a saved
+    /// preference is never silently vetoed.
+    bool levelAnalysisEnabled() const {
+        return m_config.enableLevelAnalysis;
+    }
+    /// The object-position sweep is derived analysis, so the mode gates it:
+    /// Lightweight never runs it, even when level analysis is otherwise on.
+    bool positionRescanEnabled() const {
+        return m_config.enableLevelAnalysis && m_modePolicy.positionRescan &&
+               m_sessionState == SessionState::ACTIVE;
+    }
+    /// True when the player's automation consent is permitted by the mode.
+    bool automationPermitted() const { return m_modePolicy.automation; }
+    uint64_t operatingModeChanges() const { return m_operatingModeChanges; }
 
     // --- OptimizationExecutor -------------------------------------------------
     // The runtime switches behind the optimisation layer. `available()` says

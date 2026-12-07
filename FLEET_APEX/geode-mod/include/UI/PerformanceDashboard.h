@@ -227,6 +227,9 @@ private:
     void onToggleEngineStatus(cocos2d::CCObject* sender);
     void onCycleAnchor(cocos2d::CCObject* sender);
     void onCycleRate(cocos2d::CCObject* sender);
+    /// Cycle Lightweight -> Diagnostic -> Experimental. The selection is pushed
+    /// into the engine in the same call, so the gates change immediately.
+    void onCycleOperatingMode(cocos2d::CCObject* sender);
     /// Explicit consent toggle for the particle allocation budget. The control
     /// is disabled on a platform with no verified creation hook.
     void onToggleParticleBudget(cocos2d::CCObject* sender);

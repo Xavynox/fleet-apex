@@ -1,3 +1,40 @@
+## v0.7.7 (candidate) — operational modes, lightweight default
+
+Not tagged, published or merged. No device was available, so every statement
+below is a host-test or CI result. Report: `docs/V0.7.7_IMPLEMENTATION_REPORT.md`;
+per-feature truth: `docs/V0.7.7_CAPABILITY_AUDIT.md`.
+
+- **Three real operational modes.** LIGHTWEIGHT (default), DIAGNOSTIC and
+  EXPERIMENTAL are runtime workload gates in `Engine/OperatingMode.h`, read by
+  `FleetCore`. Lightweight keeps essential frame timing and bounded adaptive
+  analysis only: no structural level scan, no object-position sweep, no
+  automation, no experimental action. `Config::enableLevelAnalysis` now defaults
+  to false, so a fresh install does not scan the level.
+- **No silent promotion.** The mode changes only when the player cycles the new
+  dashboard control, takes effect in the same call, and is persisted as that
+  explicit selection. A missing or corrupt saved value loads as Lightweight, and
+  no measurement, thermal state, profile or restart selects a heavier mode.
+- **Permission is not consent.** The sprite draw fast-path and the particle
+  budget now additionally require the EXPERIMENTAL mode; their own consent flag
+  is still required, and is cleared when the mode is left. Leaving the mode
+  rolls the applied action back through the executor, so the runtime change is
+  undone rather than only un-recorded.
+- **Automation needs the mode too.** `enableAutoOptimization` is honoured only in
+  EXPERIMENTAL mode, so the default installation cannot apply an optimisation on
+  its own even if a preference file says so.
+- **Position sweep gated.** `FleetCore::positionRescanEnabled()` now guards the
+  gameplay-callback sweep, so Lightweight does not walk the level object list at
+  all. An explicitly saved level-analysis preference is still honoured; only the
+  automatic sweep is mode-gated.
+- **Capture records its mode.** A benchmark capture appends `mode=<id>` to its
+  conditions, because the same build produces different numbers in Diagnostic
+  and Lightweight.
+- **Version metadata synchronised.** CMake, `mod.json`, the About page, the
+  README and the default benchmark preset all report v0.7.7; the About page no
+  longer advertises v0.7.5-beta.1.
+- **Tests.** New `operating_mode` host suite: 111 checks. The full host suite is
+  4,784 checks, 0 failures.
+
 ## v0.7.6 hotfix 2 — consecutive benchmark captures shared subsystem state
 
 Isolation fix for the recorder. Nothing is tagged, published or merged; no device

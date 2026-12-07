@@ -1189,7 +1189,9 @@ void test_benchmarkPresets() {
         CHECK(!label.empty());
         CHECK(!conditions.empty());
     }
-    CHECK(std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)) == "APEX V0.7.6");
+    // The default preset names the build it was taken from. It is updated with
+    // the version (v0.7.7), never left advertising the previous release.
+    CHECK(std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)) == "APEX V0.7.7");
 
     // An out-of-range stored index is clamped, never trusted.
     Preferences corrupt;

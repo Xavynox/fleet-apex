@@ -291,7 +291,9 @@ ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardMode
         (ui::current().particleBudgetEnabled ? "1" : "0") + "/C" +
         std::to_string(ui::current().particleBudgetCap) + "/S" +
         (m_core && m_core->particleBudgetSupported() ? "1" : "0") + "/T" +
-        std::to_string(ui::current().targetFps);
+        std::to_string(ui::current().targetFps) + "/M" +
+        ui::operatingModeId(ui::current().operatingMode) + "/E" +
+        (modePolicyOf(ui::current().operatingMode).experimentalActions ? "1" : "0");
     return ui::dashboardSignatureOf(model, options);
 }
 
@@ -716,6 +718,14 @@ void PerformanceDashboard::addControls() {
              menu_selector(PerformanceDashboard::onCycleAnchor));
     addCycle("REFRESH RATE", ui::refreshName(prefs.refreshHz),
              menu_selector(PerformanceDashboard::onCycleRate));
+
+    // --- Operational mode ------------------------------------------------
+    // The caption is the current mode, so the disclosure is visible without a
+    // separate screen. Cycling it is the only way into a more expensive mode;
+    // nothing in the engine promotes it, and the choice is persisted as the
+    // player's explicit selection.
+    addCycle("OPERATING MODE", ui::modeName(prefs.operatingMode),
+             menu_selector(PerformanceDashboard::onCycleOperatingMode));
 
     // --- Particle allocation budget -------------------------------------
     // Same control pattern as the rest of the dashboard. On a platform with no
@@ -1329,6 +1339,26 @@ void PerformanceDashboard::onCycleRate(cocos2d::CCObject* sender) {
     (void)sender;
     ui::Preferences prefs = ui::current();
     prefs.refreshHz = ui::nextRefreshRate(prefs.refreshHz);
+    applyPreferences(prefs);
+}
+
+void PerformanceDashboard::onCycleOperatingMode(cocos2d::CCObject* sender) {
+    (void)sender;
+    ui::Preferences prefs = ui::current();
+    prefs.operatingMode = ui::nextMode(prefs.operatingMode);
+
+    // Leaving Experimental forbids execution of the experimental actions, so
+    // the saved consent is cleared instead of remaining visibly on for a
+    // capability the mode will refuse. The engine rolls the action back as
+    // part of the same transition.
+    if (!modePolicyOf(prefs.operatingMode).experimentalActions) {
+        prefs.particleBudgetEnabled = false;
+    }
+
+    if (m_core) m_core->setOperatingMode(prefs.operatingMode);
+    log::info("{} dashboard: operating mode -> {} ({})", kUiLog,
+              ui::modeName(prefs.operatingMode),
+              ui::modeDescription(prefs.operatingMode));
     applyPreferences(prefs);
 }
 

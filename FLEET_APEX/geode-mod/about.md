@@ -3,6 +3,33 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
+v0.7.7 makes the mod itself lightweight and makes every switch honest. It adds
+three **operational modes**, and the mode is a real runtime gate, not a label:
+
+- **LIGHTWEIGHT (default, and what a fresh install gets).** Frame interval
+  measurement, gameplay-callback timing and bounded runtime state. No structural
+  level scan, no object-position sweep, no automatic optimisation, no
+  experimental action, no per-frame graph work.
+- **DIAGNOSTIC (explicit opt-in).** Adds the bounded structural scan, the
+  position sweep, diagnostic counters and incident capture. It costs overhead,
+  and the dashboard says so. Capture itself still has to be started explicitly.
+- **EXPERIMENTAL (explicit opt-in).** Diagnostic plus permission to execute the
+  experimental actions you individually consent to, and to let an optimisation
+  automation consent take effect. Leaving this mode rolls the applied action
+  back and clears the consent that can no longer execute.
+
+What a mode does **not** do: it never turns an optimisation on by itself, it is
+never selected by a measurement, a thermal state, a profile or a restart, and a
+missing or corrupt saved mode is Lightweight. There is no silent promotion.
+
+This release makes no performance claim. The sprite draw fast-path and the
+particle budget need Experimental mode plus their own consent; the particle
+budget exists only on macOS and iOS (the Android and Windows binding is
+inlined, so those platforms report it unavailable); the batch render filter, GPU
+compute filtering, draw-call counts, visible-object counts, particle counts and
+continuous movement tracking are **not implemented**, and the GPU timer reports
+unavailable until a real backend exists. No v0.7.7 device run has been performed.
+
 v0.7.5-beta.1 is the first official beta over v0.7.4: it stops the dashboard heading from advertising an older release than the one installed (the heading now comes from the same build version the HUD footer uses), rejects a non-finite spike threshold that would have silently classified no frame as a spike for the rest of a session, and adds one `[APEX-UI]` lifecycle diagnostic line per load, pause, resume, exit and gameplay-frame session-generation change so an unexpected level restart can be traced. v0.7.4 never built on any platform: its deferred-open revision called `unscheduleAllCallbacks()`, which the Geometry Dash 2.2081 bindings do not declare, so every platform build failed in `src/main.cpp`. That call is now `unscheduleAllSelectors()`, and all five platform builds are verified in CI. No measurement, consent or capability rule is relaxed, and no interaction fix has been verified on a device. This is a prerelease.
 
 v0.7.4 is a runtime verification and release-hardening update over v0.7.3: it fixes the dashboard being created inside the APEX entry's own touch callback (the new popup registers its own touch and keypad delegates, so the dispatcher's delegate list was mutated while it was dispatching that touch), adds the missing `beginSession()` / `endSession()` rollback regression test, carries the v0.7.3 analysis-pipeline fixes onto this branch, and adds the v0.7.4 device validation procedure. No measurement, consent or capability rule is relaxed, and no interaction fix has been verified on a device.

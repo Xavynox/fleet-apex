@@ -59,6 +59,7 @@ run_suite ui_interaction "src/UI/UIInteraction.cpp" tests/ui_interaction_tests.c
 run_suite observability "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp" tests/observability_tests.cpp
 run_suite hotfix "src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/hotfix_performance_tests.cpp
 run_suite benchmark_recorder "src/Engine/BenchmarkRecorder.cpp" tests/benchmark_recorder_tests.cpp
+run_suite operating_mode "$CORE src/UI/UIPreferences.cpp" tests/operating_mode_tests.cpp
 
 echo
 echo "================ HOST TEST RESULTS ================"

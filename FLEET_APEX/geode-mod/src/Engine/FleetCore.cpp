@@ -58,6 +58,9 @@ bool FleetCore::initialize() {
     m_adaptiveEngine->setPerformanceMode(m_config.defaultMode);
     m_adaptiveEngine->setTargetFrameRate(60.0);
     m_policyMode = m_config.defaultMode;
+    // Recompute the workload gates from the selected mode before the policy is
+    // applied, so the first frame already sees the Lightweight defaults.
+    m_modePolicy = modePolicyOf(m_config.operatingMode);
     applyOptimizationPolicy();
 
     m_sessionState = SessionState::NONE;
@@ -137,9 +140,12 @@ bool FleetCore::initializeAdaptiveEngine() {
 bool FleetCore::available(OptimizationFeature feature) const {
     switch (feature) {
         case OptimizationFeature::CpuSpriteFastPath:
-            // The CCSprite::draw hook is compiled into the mod and fails open;
-            // the switch itself is always switchable.
-            return true;
+            // The CCSprite::draw hook is compiled into the mod and fails open.
+            // v0.7.7 adds a second gate: the hook is a real per-draw cost with
+            // no demonstrated benefit, so it may only be executed after the
+            // player has explicitly selected the Experimental mode. Selecting
+            // that mode still does not enable it - the flag remains consent.
+            return m_modePolicy.experimentalActions;
         case OptimizationFeature::DiagnosticsWorkload:
             // FLEET APEX's own analysis work: always switchable.
             return true;
@@ -150,9 +156,11 @@ bool FleetCore::available(OptimizationFeature feature) const {
             // Verified on Apple platforms, where CCParticleSystemQuad::
             // initWithTotalParticles has a hookable address. The binding is
             // inlined on Android and Windows, so there is no safe interception
-            // point there, and no guessed address is ever used.
+            // point there, and no guessed address is ever used. Like the sprite
+            // fast-path, it additionally requires the Experimental mode; the
+            // capability alone is not permission to run it.
 #if defined(__APPLE__)
-            return true;
+            return m_modePolicy.experimentalActions;
 #else
             return false;
 #endif
@@ -376,6 +384,11 @@ void FleetCore::setConfig(const Config& config) {
     const AdaptiveEngine::PerformanceMode previousMode = m_config.defaultMode;
 
     m_config = config;
+    // The mode travels with the configuration, so a reloaded preference is the
+    // user's saved selection and never a promotion. The gates are recomputed
+    // here and the explicit feature flags are left exactly as supplied: a mode
+    // is a ceiling on automatic work, not a veto of a saved preference.
+    m_modePolicy = modePolicyOf(m_config.operatingMode);
     // Validate the saved/configured cap on the way in. An invalid value is
     // replaced with the default; it is never applied and never removes effects.
     m_config.particleBudget = sanitiseParticleBudgetCap(config.particleBudget);
@@ -395,6 +408,46 @@ void FleetCore::setConfig(const Config& config) {
     } else {
         m_policyMode = m_config.defaultMode;
     }
+}
+
+bool FleetCore::setOperatingMode(OperatingMode mode) {
+    const OperatingMode selected = sanitiseOperatingMode(static_cast<int>(mode));
+    if (selected == m_config.operatingMode) return false;
+
+    m_config.operatingMode = selected;
+    m_modePolicy = modePolicyOf(selected);
+    ++m_operatingModeChanges;
+
+    // A mode transition is a real configuration transition: the bounded work a
+    // mode owns is switched on or off here, once, rather than by re-deriving the
+    // configuration on every unrelated preference write. An explicit analysis
+    // flag the player set while in Diagnostic is retained if they return to
+    // Lightweight only as a saved preference, never as active work.
+    m_config.enableLevelAnalysis = m_modePolicy.levelAnalysis;
+
+    // A consent granted for an experimental action does not survive leaving the
+    // mode that can execute it. Clearing it is the safe direction: the executor
+    // is rolled back by applyOptimizationPolicy() below, and re-entering the
+    // mode requires the player to grant consent again. Automation consent is
+    // treated the same way for the same reason.
+    if (!m_modePolicy.experimentalActions) {
+        m_config.enableSpriteFastPath = false;
+        m_config.enableParticleBudget = false;
+        m_config.enableGpuBatchFilter = false;
+        m_config.enableGpuParticleRenderAssist = false;
+    }
+    if (!m_modePolicy.automation) {
+        m_config.enableAutoOptimization = false;
+    }
+
+    if (m_status == InitStatus::READY) {
+        applyOptimizationPolicy();
+        // The analyzer's derived work follows the mode immediately: a level
+        // profile collected in Diagnostic is kept (it is measured data), but no
+        // new sweep or scan runs until a mode that owns it is selected again.
+        clearPendingTimings();
+    }
+    return true;
 }
 
 void FleetCore::applyProfileSelection(AdaptiveEngine::PerformanceMode mode) {
@@ -437,7 +490,11 @@ void FleetCore::applyOptimizationPolicy() {
     // every action still passes the capability check in the layer. The profile
     // itself is only changed by setConfig()'s explicit transition path, so an
     // unrelated preference write cannot silently rewrite a profile.
-    policy.automationEnabled = m_config.enableAutoOptimization;
+    // Two independent gates: the player's automation consent, and the mode that
+    // is allowed to honour it. Lightweight and Diagnostic never apply an
+    // optimisation on their own, so a fresh installation cannot.
+    policy.automationEnabled =
+        m_config.enableAutoOptimization && m_modePolicy.automation;
     policy.cpuSpriteFastPath = m_config.enableSpriteFastPath;
     policy.cpuParticleBudget = m_config.enableParticleBudget;
     policy.diagnosticsWorkload = m_config.enableDiagnosticsWorkload;
@@ -941,6 +998,12 @@ bool FleetCore::startBenchmarkCapture(const BenchmarkRecorder::Config& config) {
     BenchmarkRecorder::Config resolved = config;
     if (resolved.gameVersion.empty()) resolved.gameVersion = m_gameVersion;
     if (resolved.os.empty()) resolved.os = getPlatformString();
+    // The mode is part of the capture's conditions, because the same build can
+    // produce very different numbers in Diagnostic and Lightweight. Appending a
+    // descriptive suffix keeps the run self-identifying without adding a field
+    // the recorder's own contract does not have.
+    resolved.conditions += std::string(resolved.conditions.empty() ? "" : "; ") +
+                           "mode=" + operatingModeId(m_config.operatingMode);
     if (!m_benchmarkRecorder->begin(resolved)) return false;
     // A new capture starts with no carry-over measurement from before it.
     clearPendingTimings();

@@ -141,7 +141,13 @@ $on_mod(Loaded) {
         // cannot change the visible frame enabled by default.
         auto config = FleetCore::Config();
         config.enableProfiling = true;
-        config.enableLevelAnalysis = true;
+        // The saved mode decides the workload. A fresh install has no saved
+        // mode, which is Lightweight: frame measurement only. The structural
+        // scan and the position sweep are only switched on by Diagnostic or
+        // Experimental, and only because the player selected them.
+        config.operatingMode = ui::current().operatingMode;
+        const ModePolicy startupMode = modePolicyOf(config.operatingMode);
+        config.enableLevelAnalysis = startupMode.levelAnalysis;
         config.enableAutoOptimization = false;  // opt-in, OFF on a fresh install
 
         config.defaultMode = AdaptiveEngine::PerformanceMode::SAFE;
@@ -195,6 +201,12 @@ $on_mod(Loaded) {
                   kUiLog, ui::current().hudVisible, static_cast<int>(ui::current().hudAnchor),
                   ui::current().showGraph, ui::current().showLevelDetails,
                   ui::current().showEngineStatus, ui::current().refreshHz);
+        log::info("{} mod: operating mode={} ({}); analysis={} rescan={} automation-permitted={}",
+                  kUiLog, operatingModeName(g_core->getOperatingMode()),
+                  operatingModeDescription(g_core->getOperatingMode()),
+                  g_core->levelAnalysisEnabled() ? "on" : "off",
+                  g_core->modePolicy().positionRescan ? "on" : "off",
+                  g_core->automationPermitted() ? "yes" : "no");
         log::info("{} mod: particle budget consent={} cap={} supported={}",
                   kUiLog, ui::current().particleBudgetEnabled,
                   ui::current().particleBudgetCap,
@@ -509,6 +521,12 @@ class $modify(APEXBaseGameLayer, GJBaseGameLayer) {
             s_rescanFrame = 0;
             logLifecycle("session generation changed during gameplay");
         }
+
+        // The position sweep is optional derived analysis, not a frame
+        // measurement. Lightweight never walks the level object list, so the
+        // default installation pays nothing for it. The frame interval keeps
+        // being recorded on every frame by the profiler regardless.
+        if (!g_core->positionRescanEnabled()) return;
 
         if (!this->m_objects) return;
         const unsigned int total = this->m_objects->count();

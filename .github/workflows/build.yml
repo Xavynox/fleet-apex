@@ -552,7 +552,7 @@ jobs:
   # GPU counter and no in-game run is exercised here, and none is claimed.
   # ---------------------------------------------------------------------------
   benchmark-tests:
-    name: Benchmark recorder and hotfix tests
+    name: Benchmark recorder, operating-mode and hotfix tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -573,6 +573,28 @@ jobs:
             tests/benchmark_recorder_tests.cpp \
             -o "${RUNNER_TEMP}/benchmark_recorder_tests"
           "${RUNNER_TEMP}/benchmark_recorder_tests"
+
+      - name: Build and run operating mode tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.7 workload gates: Lightweight is the fresh-install default,
+          # Diagnostic/Experimental require an explicit selection, a mode grants
+          # permission but never consent, and leaving Experimental rolls the
+          # applied action back through the executor.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/UIPreferences.cpp \
+            tests/operating_mode_tests.cpp \
+            -o "${RUNNER_TEMP}/operating_mode_tests"
+          "${RUNNER_TEMP}/operating_mode_tests"
 
       - name: Build and run hotfix performance tests
         working-directory: ${{ env.MOD_PATH }}
