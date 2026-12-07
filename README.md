@@ -7,17 +7,23 @@ The mod lives in `FLEET_APEX/geode-mod/` and targets **Geometry Dash 2.2081**
 with **Geode SDK 5.11.1**. Documentation is in `FLEET_APEX/docs/DESIGN.md`;
 per-release notes are in `FLEET_APEX/geode-mod/changelog.md`.
 
-Current release: **v0.7.5-beta.1** on `feature/v0.7.5-beta`. This is the
-project's first official beta, over the verified v0.7.4 checkpoint. It fixes the
-dashboard heading advertising an older release than the installed package (it now
-comes from the single build version the HUD footer uses), rejects a non-finite
-spike threshold that silently stopped spike classification, and adds one
-`[APEX-UI] lifecycle:` diagnostic line per load, pause, resume, exit and
-gameplay-frame session-generation change so an unexpected level restart can be
-traced. The full host suite is green and all five platform builds are verified in CI
-(run 47481592339 on `ebac96e`); no device run has been performed for this
-beta, and the release notes say so. The v0.7.5 device validation procedure is
-in `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.5.md`.
+Current candidate: **v0.7.7** on `feature/v0.7.7-measured-optimization`.
+It is **not released, tagged or published**. It builds on the verified v0.7.6
+hotfix (dashboard structural-signature fix, benchmark capture isolation) and
+adds three real operational modes: **LIGHTWEIGHT** is the fresh-install default
+and runs essential frame timing only, **DIAGNOSTIC** is an explicit opt-in that
+adds bounded analysis and states its overhead, and **EXPERIMENTAL** additionally
+permits individually-consented experimental actions. A mode grants permission,
+never consent, and nothing auto-promotes it.
+
+The previous released beta remains **v0.7.5-beta.1** on `feature/v0.7.5-beta`
+(CI run 47481592339 on `ebac96e`); Beta 1 is untouched by this work.
+
+**No device measurement exists for v0.7.7.** No FPS gain, ANR fix or budget
+reduction is claimed anywhere; the capability audit in
+`FLEET_APEX/docs/V0.7.7_CAPABILITY_AUDIT.md` states the truth per feature, and
+`FLEET_APEX/docs/V0.7.7_IMPLEMENTATION_REPORT.md` records what was and was not
+done.
 
 ## Platforms
 

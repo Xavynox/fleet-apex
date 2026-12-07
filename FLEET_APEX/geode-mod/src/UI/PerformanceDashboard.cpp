@@ -292,7 +292,7 @@ ui::DashboardSignature PerformanceDashboard::signatureOf(const ui::DashboardMode
         std::to_string(ui::current().particleBudgetCap) + "/S" +
         (m_core && m_core->particleBudgetSupported() ? "1" : "0") + "/T" +
         std::to_string(ui::current().targetFps) + "/M" +
-        ui::operatingModeId(ui::current().operatingMode) + "/E" +
+        operatingModeId(ui::current().operatingMode) + "/E" +
         (modePolicyOf(ui::current().operatingMode).experimentalActions ? "1" : "0");
     return ui::dashboardSignatureOf(model, options);
 }
