@@ -9,7 +9,9 @@ mkdir -p "$OUT"
 cd "$MOD" || exit 1
 
 F="-std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI"
-CORE="src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp"
+CORE="src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp"
+# v0.7.7 campaign/comparison/export components: Geode-free, host-testable.
+CAMPAIGN="src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp"
 
 total_checks=0
 total_failures=0
@@ -19,9 +21,10 @@ run_suite() {
   local name="$1"; shift
   local srcs="$1"; shift
   local testfile="$1"
+  local extra="${2:-}"
   local bin="$OUT/$name"
   local log="$OUT/$name.log"
-  if ! g++ $F $srcs "$testfile" -o "$bin" >"$log" 2>&1; then
+  if ! g++ $F $extra $srcs "$testfile" -o "$bin" >"$log" 2>&1; then
     echo "COMPILE FAILED: $name"
     sed -n '1,25p' "$log"
     summary+=("$name|COMPILE FAILED|0|0")
@@ -60,6 +63,13 @@ run_suite observability "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp 
 run_suite hotfix "src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/hotfix_performance_tests.cpp
 run_suite benchmark_recorder "src/Engine/BenchmarkRecorder.cpp" tests/benchmark_recorder_tests.cpp
 run_suite operating_mode "$CORE src/UI/UIPreferences.cpp" tests/operating_mode_tests.cpp
+run_suite benchmark_metadata "$CORE" tests/benchmark_metadata_tests.cpp
+run_suite benchmark_campaign "$CAMPAIGN" tests/benchmark_campaign_tests.cpp
+run_suite benchmark_comparison "$CAMPAIGN src/Engine/BenchmarkComparison.cpp" tests/benchmark_comparison_tests.cpp
+# Host microbenchmarks are a separate executable, but their DETERMINISTIC
+# assertions (schema, iteration counts, warm-up exclusion) belong in the total.
+# Their wall-clock numbers never fail a build.
+run_suite host_microbenchmark "$CORE src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp src/Engine/BenchmarkComparison.cpp src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp src/UI/UIInteraction.cpp" tests/host_microbenchmarks.cpp -O2
 
 echo
 echo "================ HOST TEST RESULTS ================"

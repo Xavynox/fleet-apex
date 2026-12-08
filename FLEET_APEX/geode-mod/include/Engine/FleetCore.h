@@ -49,7 +49,9 @@
 #include "OperatingMode.h"
 #include "ParticleBudget.h"
 #include "BenchmarkRecorder.h"
+#include "BenchmarkMetadata.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -218,6 +220,15 @@ private:
     /// begins, so it costs nothing while disabled.
     std::unique_ptr<BenchmarkRecorder> m_benchmarkRecorder;
 
+    /// Identity of the current (or last finished) capture. Replaced wholesale
+    /// by every startBenchmarkCapture(), so a new capture can never inherit the
+    /// previous run's device, mode or timestamps. Sealed when it stops.
+    BenchmarkMetadata m_runMetadata;
+    /// Monotonic capture clock. Only read while a capture is starting or
+    /// stopping, never in a frame.
+    std::chrono::steady_clock::time_point m_captureStartedSteady{};
+    bool m_captureClockValid = false;
+
     /// Subsystem measurements waiting for the next recorded frame. Each carries
     /// its own availability flag, so an unavailable measurement is never
     /// published as a zero. `generation` ties a measurement to the session that
@@ -255,6 +266,9 @@ private:
     /// Apply a profile preset and its disclosed consent rule. Only called when
     /// the player selects a mode; it never runs at session start.
     void applyProfileSelection(AdaptiveEngine::PerformanceMode mode);
+    /// Complete the capture's metadata from the recorder's final statistics and
+    /// the current thermal reading, then seal it. Idempotent.
+    void finalizeBenchmarkMetadata();
 
 public:
     FleetCore();
@@ -401,6 +415,10 @@ public:
     bool startBenchmarkCapture(const BenchmarkRecorder::Config& config);
     /// Stop the running capture. A no-op when nothing is recording.
     bool stopBenchmarkCapture();
+
+    /// Metadata of the running capture, or of the last finished one. Immutable
+    /// once `sealed` is true; a new capture replaces the whole record.
+    const BenchmarkMetadata& benchmarkRunMetadata() const { return m_runMetadata; }
 
     /// True while a capture is running. This is the ONE gate the hook layer and
     /// the dashboard consult before paying for a subsystem timer, so a build

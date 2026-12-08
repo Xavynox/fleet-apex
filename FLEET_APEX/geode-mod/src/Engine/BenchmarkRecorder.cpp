@@ -84,6 +84,41 @@ std::string number(double value, int precision = 3) {
 
 } // namespace
 
+const char* incidentTypeId(IncidentType type) {
+    switch (type) {
+        case IncidentType::FrameTimeSpike: return "frame_time_spike";
+        case IncidentType::LongGameplayCallback: return "long_gameplay_callback";
+        case IncidentType::SlowDashboardRefresh: return "slow_dashboard_refresh";
+        case IncidentType::SlowGraphRedraw: return "slow_graph_redraw";
+        case IncidentType::SlowAnalysis: return "slow_analysis";
+        case IncidentType::SlowProfilerPublication: return "slow_profiler_publication";
+        case IncidentType::RecorderOverhead: return "recorder_overhead";
+        case IncidentType::RecorderCapacityOverflow: return "recorder_capacity_overflow";
+        case IncidentType::InvalidMeasurement: return "invalid_measurement";
+        case IncidentType::DroppedIncident: return "dropped_incident";
+        case IncidentType::Count: break;
+    }
+    return "unknown";
+}
+
+const char* incidentSeverityId(IncidentSeverity severity) {
+    switch (severity) {
+        case IncidentSeverity::Info: return "info";
+        case IncidentSeverity::Warning: return "warning";
+        case IncidentSeverity::Severe: return "severe";
+    }
+    return "info";
+}
+
+const char* incidentAttributionId(IncidentAttribution attribution) {
+    switch (attribution) {
+        case IncidentAttribution::Unknown: return "unknown";
+        case IncidentAttribution::Correlated: return "correlated";
+        case IncidentAttribution::Confirmed: return "confirmed";
+    }
+    return "unknown";
+}
+
 const char* subsystemName(Subsystem subsystem) {
     switch (subsystem) {
         case Subsystem::Profiler: return "profiler";
@@ -145,6 +180,13 @@ void BenchmarkRecorder::resetCaptureState() {
     m_incidentsDropped = 0;
     m_overflow = false;
     m_hasResult = false;
+
+    // Incident identity and per-type totals are capture-scoped too: run 2's
+    // incident ids start at 1 again and it inherits no type counts. The array
+    // is small (fixed size), so clearing it is not a per-frame cost.
+    m_incidentSequence = 0;
+    m_incidentTypeCounts.fill(0);
+    m_overflowEventRecorded = false;
 
     // Fixed rings: restoring the valid range (stored = head = 0) and the totals is
     // what makes the percentiles read only this capture's samples. The value array
@@ -233,6 +275,16 @@ bool BenchmarkRecorder::addFrame(double frameMs, const FrameSampleDetails& detai
         // dropped frames were analysed. The overflow is reported in the export.
         m_overflow = true;
         ++m_overflowDropped;
+        if (!m_overflowEventRecorded) {
+            // One capacity event per capture, counted in the taxonomy. It is NOT
+            // pushed into the incident ring (that ring is for frame spikes) and
+            // does not consume an incident id.
+            m_overflowEventRecorded = true;
+            ++m_incidentTypeCounts[static_cast<size_t>(IncidentType::RecorderCapacityOverflow)];
+            recordIncident(IncidentType::RecorderCapacityOverflow, IncidentSeverity::Warning,
+                           m_config.targetFps > 0.0 ? 1000.0 / m_config.targetFps : 0.0,
+                           kFrameCapacity, Subsystem::Count, IncidentAttribution::Confirmed);
+        }
         return false;
     }
 
@@ -277,20 +329,124 @@ bool BenchmarkRecorder::addFrame(double frameMs, const FrameSampleDetails& detai
     }
 
     if (frameMs >= m_config.hitchThresholdMs) {
+        // Attribution is evidence, not a guess. A subsystem's measured duration
+        // that is at least the frame's overshoot past its budget can account
+        // for the excess, so the incident is CONFIRMED against it. Otherwise a
+        // timed subsystem was merely present on that frame, which is
+        // CORRELATION only. Nothing timed means UNKNOWN.
+        const double overshoot = frameMs - budgetMs;
+        Subsystem attributed = Subsystem::Count;
+        double attributedMs = 0.0;
+        bool anyTimed = false;
+        Subsystem best = Subsystem::Count;
+        double bestMs = 0.0;
+
+        auto consider = [&](bool available, double ms, Subsystem subsystem) {
+            if (!available || !std::isfinite(ms) || ms < 0.0) return;
+            anyTimed = true;
+            if (ms > bestMs) {
+                bestMs = ms;
+                best = subsystem;
+            }
+        };
+        consider(details.cpuCallbackAvailable, details.cpuCallbackMs, Subsystem::CpuCallback);
+        consider(details.objectScanAvailable, details.objectScanMs, Subsystem::ObjectScan);
+        consider(details.analysisAvailable, details.analysisMs, Subsystem::AdaptiveAnalysis);
+        consider(details.levelAnalysisAvailable, details.levelAnalysisMs,
+                 Subsystem::LevelAnalysis);
+        consider(details.profilerAvailable, details.profilerMs, Subsystem::Profiler);
+        consider(details.uiRefreshAvailable, details.uiRefreshMs, Subsystem::DashboardRefresh);
+        consider(details.graphRedrawAvailable, details.graphRedrawMs, Subsystem::GraphRedraw);
+
+        IncidentAttribution attribution = IncidentAttribution::Unknown;
+        if (best != Subsystem::Count) {
+            if (anyTimed && bestMs > 0.0 && bestMs >= overshoot) {
+                attribution = IncidentAttribution::Confirmed;
+                attributed = best;
+                attributedMs = bestMs;
+            } else if (anyTimed) {
+                attribution = IncidentAttribution::Correlated;
+                attributed = best;
+                attributedMs = bestMs;
+            }
+        }
+
+        // Severity is proportional to how far past the deadline the frame went.
+        IncidentSeverity severity = IncidentSeverity::Info;
+        if (budgetMs > 0.0) {
+            if (frameMs >= budgetMs * 6.0) severity = IncidentSeverity::Severe;
+            else if (frameMs >= budgetMs * 3.0) severity = IncidentSeverity::Warning;
+        }
+
+        const uint64_t sequence = ++m_incidentSequence;
+        ++m_incidentTypeCounts[static_cast<size_t>(IncidentType::FrameTimeSpike)];
+
         if (m_incidents.size() < kIncidentCapacity) {
             SpikeIncident incident;
+            incident.incidentId = sequence;
             incident.frameIndex = m_frames.size() - 1;
+            // Capture-relative start of this frame: the sum of the intervals
+            // already accepted, before this one was added.
+            incident.elapsedMs = m_sumMs - frameMs;
             incident.frameMs = frameMs;
             incident.frameBudgetMs = budgetMs;
+            incident.type = IncidentType::FrameTimeSpike;
+            incident.severity = severity;
+            incident.subsystem = attributed;
+            incident.attribution = attribution;
+            incident.measuredAvailable = attribution != IncidentAttribution::Unknown;
+            incident.measuredMs = attributedMs;
+            incident.thresholdMs = m_config.hitchThresholdMs;
             incident.details = details;
             m_incidents.push_back(incident);
         } else {
-            // Never silently drop an incident: the count travels with the report.
+            // Never silently drop an incident: the count travels with the report
+            // and the gap in the ids states which observation is missing.
             ++m_incidentsDropped;
+            ++m_incidentTypeCounts[static_cast<size_t>(IncidentType::DroppedIncident)];
         }
     }
 
     return true;
+}
+
+void BenchmarkRecorder::recordIncident(IncidentType type, IncidentSeverity severity,
+                                       double measuredMs, double thresholdMs,
+                                       Subsystem subsystem,
+                                       IncidentAttribution attribution) {
+    if (!m_recording) return;
+    const size_t typeIndex = static_cast<size_t>(type);
+    if (typeIndex >= kIncidentTypeCount) return;
+    if (!std::isfinite(measuredMs) || measuredMs < 0.0 || measuredMs > kMaxFrameMs) return;
+    if (!std::isfinite(thresholdMs) || thresholdMs < 0.0 || thresholdMs > kMaxFrameMs) return;
+
+    // Capacity overflow is already counted where the frame buffer overflows;
+    // counting it here as well would report one event twice.
+    if (type != IncidentType::RecorderCapacityOverflow) ++m_incidentTypeCounts[typeIndex];
+
+    const uint64_t sequence = ++m_incidentSequence;
+    if (m_incidents.size() < kIncidentCapacity) {
+        SpikeIncident incident;
+        incident.incidentId = sequence;
+        // This incident was not tied to a frame: -1 means "no frame", which is
+        // distinct from frame 0.
+        incident.frameIndex = m_frames.empty() ? 0 : m_frames.size() - 1;
+        incident.elapsedMs = m_sumMs;
+        incident.frameMs = 0.0;
+        incident.frameBudgetMs = m_config.targetFps > 0.0 ? 1000.0 / m_config.targetFps : 0.0;
+        incident.type = type;
+        incident.severity = severity;
+        incident.subsystem = subsystem;
+        incident.attribution = attribution;
+        incident.measuredAvailable = subsystem != Subsystem::Count;
+        incident.measuredMs = measuredMs;
+        incident.thresholdMs = thresholdMs;
+        incident.details.sessionGeneration = 0;
+        m_incidents.push_back(incident);
+    } else {
+        ++m_incidentsDropped;
+        ++m_incidentTypeCounts[static_cast<size_t>(IncidentType::DroppedIncident)];
+    }
 }
 
 void BenchmarkRecorder::recordOwnOverhead(double ms) {
@@ -309,6 +465,9 @@ void BenchmarkRecorder::computeStats() {
     stats.truncated = m_overflow || m_incidentsDropped > 0;
     stats.incidents = m_incidents.size();
     stats.incidentsDropped = m_incidentsDropped;
+    stats.incidentTypeCounts = m_incidentTypeCounts;
+    stats.capacityOverflowEvents =
+        m_incidentTypeCounts[static_cast<size_t>(IncidentType::RecorderCapacityOverflow)];
     stats.targetFps = m_config.targetFps;
     stats.frameBudgetMs = 1000.0 / m_config.targetFps;
 
@@ -372,6 +531,20 @@ void BenchmarkRecorder::computeStats() {
     stats.p95Ms = percentile(m_scratch, 0.95);
     stats.p99Ms = percentile(m_scratch, 0.99);
     stats.p999Ms = percentile(m_scratch, 0.999);
+    // A nearest-rank P99.9 needs at least one sample in the top 0.1%: below
+    // kP999MinSamples it is the worst frame wearing a percentile's name, so the
+    // value is kept (it is the observed maximum) and flagged unreliable.
+    stats.p999Reliable = count >= kP999MinSamples;
+
+    // Sub-frame thresholds (v0.7.7). Same exact-count method, separate fields,
+    // so the four original counts keep their exported meaning.
+    for (size_t i = 0; i < kFineThresholds.size(); ++i) {
+        const auto it = std::lower_bound(m_scratch.begin(), m_scratch.end(), kFineThresholds[i]);
+        const uint64_t hits = static_cast<uint64_t>(m_scratch.end() - it);
+        stats.thresholds.fine[i] = hits;
+        stats.thresholds.finePer1000Frames[i] = ratePer1000(hits, count);
+        stats.thresholds.finePerMinute[i] = ratePerMinute(hits, stats.durationMs);
+    }
 
     // Absolute thresholds, from the same sorted window. `lower_bound` gives the
     // exact count of samples at or above each threshold without another pass.
@@ -443,6 +616,20 @@ std::string BenchmarkRecorder::toSummaryText() const {
         << " p90 " << number(s.p90Ms) << " p95 " << number(s.p95Ms) << " p99 "
         << number(s.p99Ms) << " p99.9 " << number(s.p999Ms) << " worst " << number(s.maxMs)
         << " sd " << number(s.standardDeviationMs) << "\n";
+    if (!s.p999Reliable) {
+        out << "  p99.9: UNRELIABLE - " << s.frames << " frame(s), needs "
+            << kP999MinSamples << " for a nearest-rank tail (the value above is the worst "
+                                  "frame)\n";
+    }
+    out << "  statistics basis: frame counts/sums/maxima are exact over every recorded frame; "
+           "ordered statistics come from the same full window; subsystem percentiles use "
+           "the newest " << kSubsystemSampleCapacity
+        << " samples of each subsystem while its count/mean/max cover the whole run\n";
+    for (size_t i = 0; i < kFineThresholds.size(); ++i) {
+        out << "  >= " << number(kFineThresholds[i], 2) << " ms: "
+            << s.thresholds.fine[i] << " (" << number(s.thresholds.finePer1000Frames[i], 2)
+            << "/1000 frames, " << number(s.thresholds.finePerMinute[i], 2) << "/min)\n";
+    }
     for (size_t i = 0; i < kAbsoluteThresholds.size(); ++i) {
         out << "  >= " << number(kAbsoluteThresholds[i], 1) << " ms: "
             << s.thresholds.absolute[i] << " ("
@@ -474,6 +661,11 @@ std::string BenchmarkRecorder::toSummaryText() const {
     }
     out << "  incidents captured: " << s.incidents
         << " dropped: " << s.incidentsDropped << "\n";
+    for (size_t i = 0; i < kIncidentTypeCount; ++i) {
+        const uint64_t count = s.incidentTypeCounts[i];
+        if (count == 0) continue;
+        out << "    " << incidentTypeId(static_cast<IncidentType>(i)) << ": " << count << "\n";
+    }
     if (s.hasOwnOverhead) {
         out << "  recorder overhead ms: avg " << number(s.averageOwnOverheadMs, 5) << " max "
             << number(s.maxOwnOverheadMs, 5) << " over " << s.ownOverheadSamples
@@ -493,7 +685,8 @@ std::string BenchmarkRecorder::toJson() const {
     std::ostringstream out;
     out << "{\n";
     out << "  \"tool\": \"fleet-apex-benchmark-recorder\",\n";
-    out << "  \"schema\": 1,\n";
+    out << "  \"schema\": " << kBenchmarkRecorderSchemaVersion << ",\n";
+    out << "  \"provenance\": \"internal_capture\",\n";
     out << "  \"run_id\": \"" << escapeJson(m_runId) << "\",\n";
     out << "  \"label\": \"" << escapeJson(m_config.label) << "\",\n";
     out << "  \"commit\": \"" << escapeJson(m_config.commitSha) << "\",\n";
@@ -521,6 +714,8 @@ std::string BenchmarkRecorder::toJson() const {
     out << "    \"p95\": " << number(s.p95Ms) << ",\n";
     out << "    \"p99\": " << number(s.p99Ms) << ",\n";
     out << "    \"p99_9\": " << number(s.p999Ms) << ",\n";
+    out << "    \"p99_9_reliable\": " << (s.p999Reliable ? "true" : "false") << ",\n";
+    out << "    \"p99_9_min_samples\": " << kP999MinSamples << ",\n";
     out << "    \"worst\": " << number(s.maxMs) << ",\n";
     out << "    \"best\": " << number(s.minMs) << ",\n";
     out << "    \"standard_deviation\": " << number(s.standardDeviationMs) << "\n";
@@ -532,6 +727,15 @@ std::string BenchmarkRecorder::toJson() const {
             << ", \"count\": " << s.thresholds.absolute[i]
             << ", \"per_1000_frames\": " << number(s.thresholds.per1000Frames[i], 4)
             << ", \"per_minute\": " << number(s.thresholds.perMinute[i], 4) << "}";
+    }
+    out << "],\n";
+    out << "  \"thresholds_fine_ms\": [";
+    for (size_t i = 0; i < kFineThresholds.size(); ++i) {
+        if (i) out << ", ";
+        out << "{\"at_ms\": " << number(kFineThresholds[i], 2)
+            << ", \"count\": " << s.thresholds.fine[i]
+            << ", \"per_1000_frames\": " << number(s.thresholds.finePer1000Frames[i], 4)
+            << ", \"per_minute\": " << number(s.thresholds.finePerMinute[i], 4) << "}";
     }
     out << "],\n";
     out << "  \"thresholds_frame_budget\": [";
@@ -579,12 +783,37 @@ std::string BenchmarkRecorder::toJson() const {
     }
     out << "  \"incidents_captured\": " << s.incidents << ",\n";
     out << "  \"incidents_dropped\": " << s.incidentsDropped << ",\n";
+    out << "  \"capacity_overflow_events\": " << s.capacityOverflowEvents << ",\n";
+    out << "  \"incident_type_counts\": {";
+    {
+        bool first = true;
+        for (size_t i = 0; i < kIncidentTypeCount; ++i) {
+            if (s.incidentTypeCounts[i] == 0) continue;
+            if (!first) out << ", ";
+            first = false;
+            out << "\"" << incidentTypeId(static_cast<IncidentType>(i))
+                << "\": " << s.incidentTypeCounts[i];
+        }
+    }
+    out << "},\n";
     out << "  \"incidents\": [";
     for (size_t i = 0; i < m_incidents.size(); ++i) {
         const SpikeIncident& incident = m_incidents[i];
         const FrameSampleDetails& d = incident.details;
         if (i) out << ",";
-        out << "\n    {\"frame_index\": " << incident.frameIndex
+        out << "\n    {\"incident_id\": " << incident.incidentId
+            << ", \"type\": \"" << incidentTypeId(incident.type) << "\""
+            << ", \"severity\": \"" << incidentSeverityId(incident.severity) << "\""
+            << ", \"attribution\": \"" << incidentAttributionId(incident.attribution) << "\""
+            << ", \"subsystem\": \""
+            << (incident.subsystem == Subsystem::Count ? "unknown"
+                                                        : subsystemName(incident.subsystem))
+            << "\""
+            << ", \"threshold_ms\": " << number(incident.thresholdMs, 3)
+            << ", \"elapsed_ms\": " << number(incident.elapsedMs, 3)
+            << ", \"measured_ms\": "
+            << (incident.measuredAvailable ? number(incident.measuredMs) : std::string("null"))
+            << ", \"frame_index\": " << incident.frameIndex
             << ", \"frame_ms\": " << number(incident.frameMs)
             << ", \"frame_budget_ms\": " << number(incident.frameBudgetMs, 4)
             << ", \"session_generation\": " << d.sessionGeneration;
@@ -664,7 +893,9 @@ std::string BenchmarkRecorder::toCsv() const {
            "over_1_5x_budget,over_3x_budget,over_6x_budget,"
            "cpu_callback_available,cpu_callback_avg_ms,cpu_callback_p95_ms,"
            "incidents_captured,incidents_dropped,"
-           "recorder_avg_overhead_ms,recorder_max_overhead_ms\n";
+           "recorder_avg_overhead_ms,recorder_max_overhead_ms,"
+           "p999_reliable,count_16_67,count_25,per1000_16_67,per1000_25,"
+           "provenance\n";
 
     auto csvField = [](const std::string& value) {
         if (value.find_first_of(",\"\n") == std::string::npos) return value;
@@ -726,7 +957,13 @@ std::string BenchmarkRecorder::toCsv() const {
         << s.incidents << ','
         << s.incidentsDropped << ','
         << (s.hasOwnOverhead ? number(s.averageOwnOverheadMs, 6) : std::string("")) << ','
-        << (s.hasOwnOverhead ? number(s.maxOwnOverheadMs, 6) : std::string("")) << '\n';
+        << (s.hasOwnOverhead ? number(s.maxOwnOverheadMs, 6) : std::string("")) << ','
+        << (s.p999Reliable ? "true" : "false") << ','
+        << s.thresholds.fine[0] << ','
+        << s.thresholds.fine[1] << ','
+        << number(s.thresholds.finePer1000Frames[0], 4) << ','
+        << number(s.thresholds.finePer1000Frames[1], 4) << ','
+        << "internal_capture" << '\n';
     return out.str();
 }
 

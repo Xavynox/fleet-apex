@@ -553,7 +553,7 @@ jobs:
   # GPU counter and no in-game run is exercised here, and none is claimed.
   # ---------------------------------------------------------------------------
   benchmark-tests:
-    name: Benchmark recorder, operating-mode and hotfix tests
+    name: Benchmark, campaign and operating-mode tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -574,6 +574,70 @@ jobs:
             tests/benchmark_recorder_tests.cpp \
             -o "${RUNNER_TEMP}/benchmark_recorder_tests"
           "${RUNNER_TEMP}/benchmark_recorder_tests"
+
+      - name: Build and run benchmark metadata tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Truthful per-run metadata: schema version, provenance, effective
+          # workload, capability flags, thermal endpoints, UTC timestamps and the
+          # required-field checks a comparison depends on.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            tests/benchmark_metadata_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_metadata_tests"
+          "${RUNNER_TEMP}/benchmark_metadata_tests"
+
+      - name: Build and run benchmark campaign tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Multi-run campaigns: bounded store, duplicate-run refusal, atomic
+          # save, import validation, CSV/TXT/JSON exports with units in headers.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            tests/benchmark_campaign_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_campaign_tests"
+          "${RUNNER_TEMP}/benchmark_campaign_tests"
+
+      - name: Build and run benchmark comparison tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # A/B comparison: compatibility checks, three-run minimum, aggregate-
+          # only and external evidence, and the no-clear-difference rule.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            src/Engine/BenchmarkComparison.cpp \
+            tests/benchmark_comparison_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_comparison_tests"
+          "${RUNNER_TEMP}/benchmark_comparison_tests"
+
+      - name: Build and run host microbenchmarks
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # A SEPARATE host executable. It asserts its own schema and iteration
+          # bookkeeping; wall-clock numbers never gate the build. These are host
+          # timings of pure C++ components, not Android gameplay performance.
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            src/Engine/BenchmarkComparison.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/Presentation.cpp src/UI/UIPreferences.cpp \
+            src/UI/EngineView.cpp src/UI/UIInteraction.cpp \
+            tests/host_microbenchmarks.cpp \
+            -o "${RUNNER_TEMP}/host_microbenchmarks"
+          "${RUNNER_TEMP}/host_microbenchmarks"
 
       - name: Build and run operating mode tests
         working-directory: ${{ env.MOD_PATH }}
@@ -608,14 +672,19 @@ jobs:
             -o "${RUNNER_TEMP}/hotfix_performance_tests"
           "${RUNNER_TEMP}/hotfix_performance_tests"
           {
-            echo "### Benchmark recorder and hotfix tests"
+            echo "### Benchmark, campaign and host microbenchmark tests"
             echo ""
             echo "PASSED - frame-interval recording, percentiles (P95/P99/P99.9),"
             echo "absolute and frame-budget-relative hitch counts and rates,"
             echo "bounded storage with explicit overflow reporting, spike incident"
             echo "capture, CPU-callback and recorder-overhead statistics, export"
             echo "metadata, disabled-by-default, plus the v0.7.5 hotfix rules"
-            echo "(update lifecycle, sample freshness, graph redraw, rescan budget)."
+            echo "(update lifecycle, sample freshness, graph redraw, rescan budget),"
+            echo "the v0.7.7 metadata schema, bounded campaign store, A/B comparison"
+            echo "engine, export/import validation, and host microbenchmarks."
+            echo ""
+            echo "Host microbenchmarks are host timings of pure C++ components, NOT"
+            echo "Android or Geometry Dash performance."
             echo ""
             echo "Scope: engine logic over synthetic samples. No device capture,"
             echo "thermal/GPU counter or in-game measurement is performed."

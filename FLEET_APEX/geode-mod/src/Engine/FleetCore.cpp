@@ -110,6 +110,8 @@ void FleetCore::shutdown() {
     m_lastCallbackMs = 0.0;
     clearPendingTimings();
     if (m_benchmarkRecorder) m_benchmarkRecorder->reset();
+    m_runMetadata = BenchmarkMetadata();
+    m_captureClockValid = false;
     m_sessionLevelName.clear();
     m_sessionLevelId = 0;
     m_profiler->reset();
@@ -672,7 +674,10 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
     // The v0.7.6 recorder follows the same rule: one capture describes one level
     // session. A restart or a different level ends it rather than appending two
     // sessions' frames to one report.
-    if (m_benchmarkRecorder) m_benchmarkRecorder->stop();
+    if (m_benchmarkRecorder) {
+        m_benchmarkRecorder->stop();
+        finalizeBenchmarkMetadata();
+    }
     clearPendingTimings();
 
     ++m_sessionGeneration;
@@ -988,6 +993,43 @@ void FleetCore::endCallbackMeasurement() {
     m_lastCallbackMs = current.cpuTimeValid ? current.cpuTimeMs : 0.0;
 }
 
+// ---------------------------------------------------------------------------
+// Benchmark capture identity (v0.7.7)
+// ---------------------------------------------------------------------------
+// A run's metadata is assembled here from what the engine really knows. It is
+// never guessed: a value the platform does not expose stays empty, which every
+// export renders as UNKNOWN/UNAVAILABLE.
+
+namespace {
+
+const char* profileName(AdaptiveEngine::PerformanceMode mode) {
+    switch (mode) {
+        case AdaptiveEngine::PerformanceMode::SAFE:
+        case AdaptiveEngine::PerformanceMode::BALANCED: return "BALANCED";
+        case AdaptiveEngine::PerformanceMode::PERFORMANCE:
+        case AdaptiveEngine::PerformanceMode::TURBO: return "PERFORMANCE";
+        case AdaptiveEngine::PerformanceMode::CUSTOM: return "CUSTOM";
+    }
+    return "BALANCED";
+}
+
+const char* featureName(OptimizationFeature feature) {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath: return "cpu_sprite_fast_path";
+        case OptimizationFeature::DiagnosticsWorkload: return "diagnostics_workload";
+        case OptimizationFeature::GpuTimer: return "gpu_timer";
+        case OptimizationFeature::CpuParticleBudget: return "cpu_particle_budget";
+        case OptimizationFeature::GpuBatchFilter: return "gpu_batch_filter";
+        case OptimizationFeature::GpuParticleRenderAssist:
+            return "gpu_particle_render_assist";
+        case OptimizationFeature::GpuCompute: return "gpu_compute";
+        case OptimizationFeature::Count: break;
+    }
+    return "unknown";
+}
+
+} // namespace
+
 bool FleetCore::startBenchmarkCapture(const BenchmarkRecorder::Config& config) {
     if (!m_benchmarkRecorder) return false;
     // Capture is gated by the explicit configuration consent, so nothing in the
@@ -1007,7 +1049,113 @@ bool FleetCore::startBenchmarkCapture(const BenchmarkRecorder::Config& config) {
     if (!m_benchmarkRecorder->begin(resolved)) return false;
     // A new capture starts with no carry-over measurement from before it.
     clearPendingTimings();
+
+    // --- capture identity -------------------------------------------------
+    // Built AFTER begin(), because the recorder owns the run id. The whole
+    // record is replaced, so nothing is inherited from the previous capture.
+    BenchmarkMetadata metadata;
+    metadata.schemaVersion = kBenchmarkSchemaVersion;
+    metadata.provenance = RunProvenance::InternalCapture;
+    metadata.apexVersion = m_version;
+    metadata.packageSha256 = resolved.packageSha256;
+    metadata.commitSha = resolved.commitSha;
+    metadata.gameVersion = resolved.gameVersion;
+    metadata.geodeVersion = resolved.geodeVersion;
+    metadata.osName = getPlatformString();
+    metadata.osVersion = resolved.os;
+    metadata.deviceModel = resolved.device;
+    metadata.architecture = architectureName();
+    // No verified graphics-API detection path exists, so it stays unavailable.
+    metadata.graphicsApi.clear();
+    metadata.targetFpsAvailable = true;
+    metadata.targetFps = resolved.targetFps;
+    metadata.operatingMode = operatingModeId(m_config.operatingMode);
+    metadata.profile = profileName(m_config.defaultMode);
+
+    // The EFFECTIVE gates, not the saved preferences: a mode that switched
+    // analysis off is described honestly here.
+    metadata.workload = std::string("profiling=") +
+                        (m_config.enableProfiling ? "on" : "off") +
+                        " level_analysis=" +
+                        (levelAnalysisEnabled() ? "on" : "off") +
+                        " position_sweep=" +
+                        (positionRescanEnabled() ? "on" : "off") +
+                        " automation=" + (automationPermitted() ? "on" : "off") +
+                        " incident_recording=" +
+                        (m_modePolicy.incidentRecording ? "on" : "off");
+
+    for (int i = 0; i < static_cast<int>(OptimizationFeature::Count); ++i) {
+        const auto feature = static_cast<OptimizationFeature>(i);
+        if (active(feature)) metadata.activeOptimizations.emplace_back(featureName(feature));
+    }
+    metadata.benchmarkRecordingEnabled = true;
+    metadata.capabilities =
+        std::string("gpu_timer=") +
+        ((m_gpuTimer != nullptr && m_gpuTimer->available()) ? "available" : "unavailable") +
+        " particle_budget=" + (particleBudgetSupported() ? "available" : "unavailable") +
+        " recorder=" + "available";
+
+    metadata.runId = m_benchmarkRecorder->runId();
+    metadata.startedAtUtc =
+        formatUtcTimestamp(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    metadata.endedAtUtc.clear();
+    m_captureStartedSteady = std::chrono::steady_clock::now();
+    m_captureClockValid = true;
+    metadata.monotonicDurationAvailable = false;
+    metadata.monotonicDurationMs = 0.0;
+
+    const ThermalSnapshot thermal = thermalSnapshot();
+    metadata.thermalStart =
+        (thermal.supported && thermal.stateKnown && !thermal.stale)
+            ? thermalStateId(thermal.state)
+            : "unavailable";
+    metadata.thermalEnd = "unavailable";
+
+    metadata.scenarioLabel = resolved.label;
+    metadata.description = resolved.conditions;
+    if (m_sessionLevelId > 0) {
+        // The cache id is not personal data; a level name is never recorded
+        // here because the player did not supply it as the scenario label.
+        metadata.levelFingerprint = "level_id:" + std::to_string(m_sessionLevelId);
+    }
+    metadata.startPosition = -1;   // not supplied
+    metadata.backgroundApps.clear();
+    metadata.powerMode.clear();
+    metadata.sealed = false;
+
+    m_runMetadata = std::move(metadata);
     return true;
+}
+
+void FleetCore::finalizeBenchmarkMetadata() {
+    if (!m_benchmarkRecorder) return;
+    if (m_runMetadata.runId.empty() || m_runMetadata.sealed) return;
+    if (!m_benchmarkRecorder->hasResult()) return;
+
+    const BenchmarkRecorder::Stats& stats = m_benchmarkRecorder->stats();
+    m_runMetadata.endedAtUtc =
+        formatUtcTimestamp(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+    if (m_captureClockValid) {
+        m_runMetadata.monotonicDurationAvailable = true;
+        m_runMetadata.monotonicDurationMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                      m_captureStartedSteady)
+                .count();
+    }
+    const ThermalSnapshot thermal = thermalSnapshot();
+    m_runMetadata.thermalEnd =
+        (thermal.supported && thermal.stateKnown && !thermal.stale)
+            ? thermalStateId(thermal.state)
+            : "unavailable";
+
+    m_runMetadata.frames = stats.frames;
+    m_runMetadata.offeredFrames = stats.offeredFrames;
+    m_runMetadata.overflowDroppedFrames = stats.overflowDroppedFrames;
+    m_runMetadata.invalidSamples = stats.rejectedInvalidFrames;
+    m_runMetadata.incidentsDropped = stats.incidentsDropped;
+    m_runMetadata.complete = stats.complete;
+    m_runMetadata.truncated = stats.truncated;
+    m_runMetadata.sealed = true;
 }
 
 bool FleetCore::stopBenchmarkCapture() {
@@ -1015,7 +1163,9 @@ bool FleetCore::stopBenchmarkCapture() {
     // Measurements that arrived after the last recorded frame no longer belong
     // to a capture, so they are dropped with it.
     clearPendingTimings();
-    return m_benchmarkRecorder->stop();
+    const bool stopped = m_benchmarkRecorder->stop();
+    if (stopped) finalizeBenchmarkMetadata();
+    return stopped;
 }
 
 void FleetCore::recordObjectScanTiming(double ms, uint32_t cursor, uint32_t objects) {
@@ -1048,6 +1198,32 @@ void FleetCore::recordDashboardTiming(double refreshMs, bool graphRedrew,
     // the panel is open, and it is never attributed to an unrelated frame.
     if (m_benchmarkRecorder) {
         m_benchmarkRecorder->addUiSample(refreshMs, graphRedrew, graphRedrawMs);
+
+        // Incident capture is a Diagnostic/Experimental feature: Lightweight
+        // records no incident at all, so the default installation stays cheap.
+        // These are measured on the pause dashboard, never in a gameplay frame,
+        // and they are attributed CONFIRMED to the operation that was timed.
+        if (m_modePolicy.incidentRecording) {
+            constexpr double kSlowRefreshMs = 8.0;
+            constexpr double kSlowRedrawMs = 4.0;
+            if (std::isfinite(refreshMs) && refreshMs >= kSlowRefreshMs) {
+                m_benchmarkRecorder->recordIncident(
+                    IncidentType::SlowDashboardRefresh,
+                    refreshMs >= kSlowRefreshMs * 3.0 ? IncidentSeverity::Severe
+                                                      : IncidentSeverity::Warning,
+                    refreshMs, kSlowRefreshMs, Subsystem::DashboardRefresh,
+                    IncidentAttribution::Confirmed);
+            }
+            if (graphRedrew && std::isfinite(graphRedrawMs) &&
+                graphRedrawMs >= kSlowRedrawMs) {
+                m_benchmarkRecorder->recordIncident(
+                    IncidentType::SlowGraphRedraw,
+                    graphRedrawMs >= kSlowRedrawMs * 3.0 ? IncidentSeverity::Severe
+                                                         : IncidentSeverity::Warning,
+                    graphRedrawMs, kSlowRedrawMs, Subsystem::GraphRedraw,
+                    IncidentAttribution::Confirmed);
+            }
+        }
     }
 }
 

@@ -53,6 +53,38 @@
 
 namespace fleetapex {
 
+/// Incident taxonomy (v0.7.7). An incident is a recorded observation, not a
+/// verdict: `IncidentType` says what was observed (a frame above the hitch
+/// threshold, a slow dashboard refresh, recorder capacity overflow) and
+/// `IncidentAttribution` says how strongly the cause is known.
+enum class IncidentType : int {
+    FrameTimeSpike = 0,
+    LongGameplayCallback,
+    SlowDashboardRefresh,
+    SlowGraphRedraw,
+    SlowAnalysis,
+    SlowProfilerPublication,
+    RecorderOverhead,
+    RecorderCapacityOverflow,
+    InvalidMeasurement,
+    DroppedIncident,
+    Count
+};
+constexpr size_t kIncidentTypeCount = static_cast<size_t>(IncidentType::Count);
+const char* incidentTypeId(IncidentType type);
+
+enum class IncidentSeverity : int { Info = 0, Warning, Severe };
+const char* incidentSeverityId(IncidentSeverity severity);
+
+/// How the associated subsystem relates to the incident.
+///   Unknown    nothing was measured that could be named
+///   Correlated a subsystem was timed on that frame but its duration does not
+///              account for the overshoot; it is near the incident, not proven
+///   Confirmed  a measured subsystem duration is at least the frame's overshoot
+///              past its budget, so it can account for the excess
+enum class IncidentAttribution : int { Unknown = 0, Correlated, Confirmed };
+const char* incidentAttributionId(IncidentAttribution attribution);
+
 /// Optional per-frame details for one recorded sample. Every measurement that
 /// was not taken keeps `available == false`; a zero is never substituted for a
 /// missing reading.
@@ -123,6 +155,14 @@ const char* subsystemName(Subsystem subsystem);
 /// offered, so a wrapped ring is never presented as the whole run.
 constexpr size_t kSubsystemSampleCapacity = 512;
 
+/// Schema version of the recorder's own JSON/CSV documents. Independent of the
+/// campaign schema in BenchmarkMetadata.h, so the two can evolve separately.
+constexpr int kBenchmarkRecorderSchemaVersion = 2;
+
+/// Percentiles below this sample count are reported but flagged unreliable:
+/// a nearest-rank P99.9 from 100 frames is the worst frame, not a tail.
+constexpr size_t kP999MinSamples = 1000;
+
 struct SubsystemSummary {
     bool available = false;
     size_t samples = 0;
@@ -134,11 +174,29 @@ struct SubsystemSummary {
 };
 
 /// One captured hitch: the frame interval and everything the caller could state
-/// about that frame. Bounded and copied by value into the ring.
+/// about that frame, plus the v0.7.7 incident identity, taxonomy and
+/// attribution. Bounded and copied by value into the ring, so there is no
+/// allocation on the frame path.
 struct SpikeIncident {
+    /// Unique within the capture, including incidents that were dropped from
+    /// the ring (a gap in the ids states that the report is incomplete).
+    uint64_t incidentId = 0;
     uint64_t frameIndex = 0;
+    /// Capture-relative time at which this frame began.
+    double elapsedMs = 0.0;
     double frameMs = 0.0;
     double frameBudgetMs = 0.0;
+    IncidentType type = IncidentType::FrameTimeSpike;
+    IncidentSeverity severity = IncidentSeverity::Info;
+    /// The subsystem named by the attribution, or Subsystem::Count for none.
+    Subsystem subsystem = Subsystem::Count;
+    IncidentAttribution attribution = IncidentAttribution::Unknown;
+    /// The measured duration of the associated subsystem, when one was timed.
+    bool measuredAvailable = false;
+    double measuredMs = 0.0;
+    /// The threshold that was exceeded (hitch threshold or caller limit), in
+    /// milliseconds.
+    double thresholdMs = 0.0;
     FrameSampleDetails details;
 };
 
@@ -148,10 +206,16 @@ public:
     static constexpr size_t kFrameCapacity = 32768;
     static constexpr size_t kIncidentCapacity = 128;
 
-    /// Absolute hitch thresholds, in milliseconds.
+    /// Absolute hitch thresholds, in milliseconds. These four keep their
+    /// original meaning and order: an export's `count_33_3` is the same number
+    /// it has always been.
     static constexpr std::array<double, 4> kAbsoluteThresholds{33.3, 50.0, 100.0, 250.0};
     /// Frame-budget multiples reported separately from the absolute thresholds.
     static constexpr std::array<double, 3> kBudgetMultipliers{1.5, 3.0, 6.0};
+    /// Sub-frame thresholds (v0.7.7): a missed 60 Hz deadline (16.67 ms) and a
+    /// 40 FPS frame (25 ms). Kept separate from the four above so adding them
+    /// cannot change the meaning of an already-exported count.
+    static constexpr std::array<double, 2> kFineThresholds{16.67, 25.0};
 
     static constexpr double kMinFrameMs = 0.0;
     static constexpr double kMaxFrameMs = 5000.0;
@@ -176,6 +240,11 @@ public:
         std::array<uint64_t, 4> absolute{};
         std::array<double, 4> per1000Frames{};
         std::array<double, 4> perMinute{};
+
+        /// Counts at each entry of kFineThresholds (16.67 ms and 25 ms).
+        std::array<uint64_t, 2> fine{};
+        std::array<double, 2> finePer1000Frames{};
+        std::array<double, 2> finePerMinute{};
 
         /// Counts above each entry of kBudgetMultipliers times the frame budget.
         std::array<uint64_t, 3> budgetRelative{};
@@ -208,6 +277,9 @@ public:
         double p95Ms = 0.0;
         double p99Ms = 0.0;
         double p999Ms = 0.0;
+        /// False when the run has fewer than kP999MinSamples frames, in which
+        /// case p999Ms is the worst sample rather than a meaningful tail.
+        bool p999Reliable = false;
         double standardDeviationMs = 0.0;
         /// 1000 / average interval. Derived from the recorded intervals only.
         double averageFps = 0.0;
@@ -221,6 +293,12 @@ public:
 
         uint64_t incidents = 0;
         uint64_t incidentsDropped = 0;
+        /// Per-type totals, counted for every observation including ones the
+        /// bounded ring had to drop, so a type cannot silently disappear.
+        std::array<uint64_t, kIncidentTypeCount> incidentTypeCounts{};
+        /// Recorder capacity-overflow events (not frames): one per capture that
+        /// hit the frame buffer's limit.
+        uint64_t capacityOverflowEvents = 0;
 
         /// Overhead of the recorder's own commit path, when it was measured.
         bool hasOwnOverhead = false;
@@ -268,6 +346,18 @@ public:
     /// while the panel is open therefore keeps every dashboard measurement it
     /// already took instead of discarding a pending value.
     void addUiSample(double refreshMs, bool graphRedrew, double graphRedrawMs);
+
+    /// Record an incident measured outside the per-frame path (a slow
+    /// dashboard refresh, an exported-report cost, a caller-detected invalid
+    /// measurement). O(1), no allocation, ignored outside a capture. The ring
+    /// is bounded: an incident beyond kIncidentCapacity increments the dropped
+    /// count and the per-type total, never a silent loss.
+    void recordIncident(IncidentType type, IncidentSeverity severity, double measuredMs,
+                        double thresholdMs, Subsystem subsystem = Subsystem::Count,
+                        IncidentAttribution attribution = IncidentAttribution::Confirmed);
+
+    /// Number of incidents the bounded ring could not store. Exported.
+    uint64_t droppedIncidents() const { return m_incidentsDropped; }
 
     size_t frameCount() const { return m_frames.size(); }
     uint64_t offeredFrames() const { return m_offeredFrames; }
@@ -333,6 +423,12 @@ private:
     uint64_t m_overflowDropped = 0;
     uint64_t m_incidentsDropped = 0;
     uint64_t m_runCounter = 0;
+    /// Monotonic incident id within the capture. Advanced for DROPPED
+    /// incidents too, so a gap in the exported ids is itself evidence.
+    uint64_t m_incidentSequence = 0;
+    std::array<uint64_t, kIncidentTypeCount> m_incidentTypeCounts{};
+    /// Set once, when the frame buffer first refuses a sample.
+    bool m_overflowEventRecorded = false;
 
     bool m_recording = false;
     bool m_hasResult = false;

@@ -59,6 +59,10 @@ set(APEX_CORE_SOURCES
     src/Engine/ParticleBudget.cpp
     src/Engine/Benchmark.cpp
     src/Engine/BenchmarkRecorder.cpp
+    src/Engine/BenchmarkMetadata.cpp
+    src/Engine/BenchmarkJson.cpp
+    src/Engine/BenchmarkCampaign.cpp
+    src/Engine/BenchmarkComparison.cpp
     src/Engine/MemoryProbe.cpp
     src/Engine/ProcessMemorySource.cpp
     src/Engine/ThermalSource.cpp
@@ -80,6 +84,10 @@ set(APEX_CORE_HEADERS
     include/Engine/ParticleBudget.h
     include/Engine/Benchmark.h
     include/Engine/BenchmarkRecorder.h
+    include/Engine/BenchmarkMetadata.h
+    include/Engine/BenchmarkJson.h
+    include/Engine/BenchmarkCampaign.h
+    include/Engine/BenchmarkComparison.h
     include/Engine/MemoryProbe.h
     include/Engine/ProcessMemorySource.h
     include/Engine/ThermalSource.h
