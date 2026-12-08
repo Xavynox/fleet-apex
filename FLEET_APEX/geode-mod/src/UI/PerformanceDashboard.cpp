@@ -18,6 +18,7 @@
 #include "UI/UITheme.h"
 #include "UI/UIPreferences.h"
 #include "PerformanceHUD.h"
+#include "GPUAssistEngine.h"
 
 using namespace geode::prelude;
 
@@ -402,6 +403,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
 
     addBenchmarkBlock();
     addCampaignBlock();
+    addGpuComputeBlock();
 
     addHeader(model.planned.title);
     for (const auto& metric : model.planned.metrics) {
@@ -1873,6 +1875,59 @@ void PerformanceDashboard::onCycleAnchor(cocos2d::CCObject* sender) {
     ui::Preferences prefs = ui::current();
     prefs.hudAnchor = ui::nextAnchor(prefs.hudAnchor);
     applyPreferences(prefs);
+}
+
+// ---------------------------------------------------------------------------
+// GPU compute offloading (read-only)
+// ---------------------------------------------------------------------------
+// This block exists so the panel cannot imply a CPU-to-GPU migration that does
+// not exist. Every value comes from the capability report, and every "unprobed"
+// state is printed as such instead of being guessed from frame timings. There
+// is deliberately no button here: a control would imply the backend could be
+// turned on.
+void PerformanceDashboard::addGpuComputeBlock() {
+    addHeader("GPU COMPUTE OFFLOADING");
+
+    const auto backend = fleetapex::GPUAssistEngine::computeBackendStatus();
+
+    auto addTruthRow = [this](const char* label, const char* value) {
+        auto* text = ui::makeLabel(label, 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+        }
+        auto* right = ui::makeRightLabel(value, 0.35f);
+        if (right) {
+            right->setColor(ui::colorDim());
+            right->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(right, 2);
+        }
+        m_cursor += 20.f;
+    };
+
+    // A capability is only claimed when it was actually verified. Neither the
+    // device's advertised extensions nor the presence of this block implies
+    // that the game's own context can run a compute program.
+    addTruthRow("BACKEND", backend.computeAvailable ? "AVAILABLE" : "UNAVAILABLE");
+    addTruthRow("GRAPHICS API", backend.backendProbed ? "PROBED" : "NOT PROBED");
+    addTruthRow("COMPUTE SUPPORT", backend.computeAvailable ? "YES" : "UNVERIFIED");
+    addTruthRow("WORKLOAD", backend.workloadOffloaded ? "OFFLOADED" : "NONE IDENTIFIED");
+    addTruthRow("EXECUTION PATH", "CPU ONLY");
+    addTruthRow("STATE", "BACKEND UNAVAILABLE");
+
+    {
+        auto* note = ui::makeLabel(
+            "No compute-capable backend is reachable from the game's own render "
+            "context; nothing is offloaded and no GPU time is claimed.",
+            0.24f);
+        if (note) {
+            note->setColor(ui::colorDim());
+            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+            m_layout->addChild(note, 2);
+        }
+        m_cursor += 14.f;
+    }
 }
 
 void PerformanceDashboard::onCycleRate(cocos2d::CCObject* sender) {

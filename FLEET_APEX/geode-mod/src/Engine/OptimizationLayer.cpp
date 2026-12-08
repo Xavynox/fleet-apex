@@ -15,31 +15,39 @@ const FeatureSpec kSpecs[kFeatureCount] = {
     {"cpu.spriteFastPath", "CPU sprite draw fast-path", true, false, false,
      "OFF BY DEFAULT: skips only sprites that provably cannot produce a pixel, "
      "but adds a decision to every eligible CCSprite::draw(); batched level "
-     "quads are not affected, and no speed-up is claimed"},
+     "quads are not affected, and no speed-up is claimed",
+     FeatureCategory::GameWorkload},
     /* CpuParticleBudget */
     {"cpu.particleBudget", "Particle allocation budget", true, true, true,
      "clamps the requested particle count in CCParticleSystemQuad::"
      "initWithTotalParticles before allocation; available on macOS and iOS "
      "(the binding is inlined on Android and Windows); requires explicit "
-     "consent because it reduces visual density"},
+     "consent because it reduces visual density",
+     FeatureCategory::GameWorkload},
     /* DiagnosticsWorkload */
     {"diag.workload", "Diagnostics workload reduction", true, false, false,
      "lowers only FLEET APEX's own analysis overhead; it changes neither game "
-     "behaviour nor an authoritative frame measurement"},
+     "behaviour nor an authoritative frame measurement",
+     FeatureCategory::ModOverhead},
     /* GpuBatchFilter */
     {"gpu.batchFilter", "Batch render filter", true, false, false,
      "the culling predicate is verified, but activation needs a verified "
-     "vertex-buffer path and device verification"},
+     "vertex-buffer path and device verification",
+     FeatureCategory::GameWorkload},
     /* GpuTimer */
     {"gpu.timer", "GPU timer queries", true, false, false,
-     "requires GPU timer-query support; reports unavailable without it"},
+     "requires GPU timer-query support; reports unavailable without it; this "
+     "is instrumentation and never a game optimisation",
+     FeatureCategory::Measurement},
     /* GpuParticleRenderAssist */
     {"gpu.particleCull", "Particle render assist", true, true, true,
      "render-only skip of off-screen particle systems; simulation continues and "
-     "device verification is still required"},
+     "device verification is still required",
+     FeatureCategory::GameWorkload},
     /* GpuCompute */
     {"gpu.compute", "GPU compute filtering", false, false, false,
-     "no verified compute-shader path is available on the supported platforms"},
+     "no verified compute-shader path is available on the supported platforms",
+     FeatureCategory::Unsupported},
 };
 
 } // namespace
@@ -48,6 +56,66 @@ const FeatureSpec& OptimizationLayer::spec(OptimizationFeature feature) {
     const size_t index = static_cast<size_t>(feature);
     if (index >= kFeatureCount) return kSpecs[static_cast<size_t>(OptimizationFeature::GpuCompute)];
     return kSpecs[index];
+}
+
+FeatureCategory OptimizationLayer::category(OptimizationFeature feature) {
+    const size_t index = static_cast<size_t>(feature);
+    if (index >= kFeatureCount) return FeatureCategory::Unsupported;
+    return kSpecs[index].category;
+}
+
+const char* OptimizationLayer::categoryId(FeatureCategory category) {
+    switch (category) {
+        case FeatureCategory::GameWorkload: return "game.workload";
+        case FeatureCategory::ModOverhead: return "mod.overhead";
+        case FeatureCategory::Measurement: return "measurement";
+        case FeatureCategory::Unsupported: return "unsupported";
+    }
+    return "unsupported";
+}
+
+const char* OptimizationLayer::categoryName(FeatureCategory category) {
+    switch (category) {
+        case FeatureCategory::GameWorkload: return "GAME WORKLOAD OPTIMISATION";
+        case FeatureCategory::ModOverhead: return "MOD OVERHEAD CONTROL";
+        case FeatureCategory::Measurement: return "MEASUREMENT CAPABILITY";
+        case FeatureCategory::Unsupported: return "UNSUPPORTED";
+    }
+    return "UNSUPPORTED";
+}
+
+bool OptimizationLayer::reducesGameWorkload(OptimizationFeature feature) {
+    return category(feature) == FeatureCategory::GameWorkload;
+}
+
+bool OptimizationLayer::hasLiveRuntimePath(OptimizationFeature feature) {
+    switch (feature) {
+        case OptimizationFeature::CpuSpriteFastPath:
+            // APEXSprite::draw() consults the confirmed state on every call.
+            return true;
+        case OptimizationFeature::CpuParticleBudget:
+            // APEXParticleSystemQuad::initWithTotalParticles exists on Apple
+            // platforms only: the binding is inlined on Android and Windows.
+#if defined(__APPLE__)
+            return true;
+#else
+            return false;
+#endif
+        case OptimizationFeature::DiagnosticsWorkload:
+            // Read by FleetCore's cadence/slice gates every analysis pass.
+            return true;
+        case OptimizationFeature::GpuBatchFilter:
+        case OptimizationFeature::GpuParticleRenderAssist:
+            // Predicate only. Nothing in a production path consumes it.
+            return false;
+        case OptimizationFeature::GpuTimer:
+            // The ring has no platform backend, so no query is ever read.
+            return false;
+        case OptimizationFeature::GpuCompute:
+        case OptimizationFeature::Count:
+            return false;
+    }
+    return false;
 }
 
 namespace {
@@ -66,6 +134,10 @@ bool evidenceSupports(OptimizationFeature feature,
             return evidence.bottleneck == BottleneckEvidence::CpuBound ||
                    evidence.bottleneck == BottleneckEvidence::Hybrid;
         case OptimizationFeature::GpuTimer:
+            // Instrumentation is not an optimisation. Selecting a measurement
+            // backend from a slow frame would let automation call collecting
+            // data a performance action, so it is never an automatic choice.
+            return false;
         case OptimizationFeature::GpuBatchFilter:
         case OptimizationFeature::GpuParticleRenderAssist:
             if (!evidence.hasBottleneckEvidence || !evidence.bottleneckConfident) {
@@ -496,9 +568,10 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
     const OptimizationFeature priority[] = {
         // The sprite fast-path is not an automatic decision: automation may
         // only reduce FLEET APEX's own diagnostics work, never add a per-sprite
-        // rendering hook on the player's behalf.
+        // rendering hook on the player's behalf. The GPU timer is absent on
+        // purpose: it is instrumentation, and collecting data is not a
+        // performance optimisation.
         OptimizationFeature::DiagnosticsWorkload,
-        OptimizationFeature::GpuTimer,
         OptimizationFeature::GpuBatchFilter,
         OptimizationFeature::CpuParticleBudget,
         OptimizationFeature::GpuParticleRenderAssist,
@@ -535,8 +608,11 @@ Decision OptimizationLayer::evaluate(const Evidence& evidence) {
                                 thermalStateName(evidence.thermalState) +
                                 "' thermal pressure; no permitted action remains, so "
                                 "no experiment is run"
-                          : std::string("over target, but no implemented and permitted "
-                                        "action is available");
+                          : std::string("over target, but no implemented and "
+                                        "permitted action is available: NO SAFE, "
+                                        "IMPLEMENTED AND SUPPORTED OPTIMIZATION "
+                                        "AVAILABLE for the measured condition, so "
+                                        "nothing is applied");
     return decision;
 }
 

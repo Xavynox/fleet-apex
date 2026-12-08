@@ -65,6 +65,9 @@ public:
 
     struct Capability {
         OptimizationFeature feature = OptimizationFeature::GpuBatchFilter;
+        /// The fixed-table category. GPU timing is Measurement, compute is
+        /// Unsupported, and neither is ever presented as an optimisation.
+        FeatureCategory category = FeatureCategory::Unsupported;
         bool implemented = false;
         bool permitted = false;
         bool applied = false;
@@ -79,6 +82,31 @@ public:
         /// True when the per-frame budget stopped the pass early.
         bool budgetLimited = false;
     };
+
+    /// What the running game context can actually do, as opposed to what the
+    /// device might advertise in a data sheet. Nothing here is probed at
+    /// runtime yet: an unprobed backend is reported as unavailable, never as
+    /// "probably supported".
+    struct ComputeBackendStatus {
+        /// True only when a compute-capable backend is reachable from the
+        /// game's own render context and a program has been compiled. Always
+        /// false in this build.
+        bool computeAvailable = false;
+        /// True when the game context was actually queried for compute
+        /// support. Also false: no probe exists, so nothing may be claimed.
+        bool backendProbed = false;
+        /// True when a workload has been identified and offloaded. There is no
+        /// verified CPU workload here, so this stays false.
+        bool workloadOffloaded = false;
+        /// One of the v0.7.7 phase-3 conclusions.
+        const char* conclusion = "GPU COMPUTE UNSUPPORTED BY ACTIVE GAME CONTEXT";
+        /// The exact source-level reason, so the dashboard does not paraphrase.
+        const char* reason = nullptr;
+    };
+
+    /// Read-only report of the compute backend. Pure and static, so the
+    /// capability claim is unit-testable on a host compiler.
+    static ComputeBackendStatus computeBackendStatus();
 
 private:
     Profiler& m_profiler;
@@ -106,8 +134,9 @@ public:
     /// True: the batch filter and the GPU timer are implemented.
     bool isImplemented() const { return true; }
     static const char* implementationStatus() {
-        return "BATCH FILTER + GPU TIMER IMPLEMENTED (activation needs device "
-               "verification); GPU COMPUTE NOT IMPLEMENTED";
+        return "BATCH FILTER PREDICATE + GPU TIMER RING IMPLEMENTED (no live "
+               "render path, no timer backend); GPU COMPUTE NOT IMPLEMENTED "
+               "(GPU COMPUTE UNSUPPORTED BY ACTIVE GAME CONTEXT)";
     }
 
     // --- Batch render filter ----------------------------------------------

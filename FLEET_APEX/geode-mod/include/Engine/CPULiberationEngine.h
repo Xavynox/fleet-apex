@@ -22,9 +22,14 @@
  * ---------------------------------------------------------------------------
  * The legacy structural actions (object pooling, static caching, reduced
  * processing, preprocessing, visibility/trigger "optimisation" of the game's own
- * objects) remain proposals. `executeAction()` / `executeActions()` still
- * report failure and change nothing, because applying them would require
- * game-specific proof this stage does not have.
+ * objects) remain NOT IMPLEMENTED. `executeAction()` / `executeActions()` still
+ * report failure and change nothing, and v0.7.7 phase 3 removed them from
+ * `generateOptimizationActions()`: publishing a list of proposals the executor
+ * refuses presented unavailable optimizations as candidates. The only
+ * actionable entries are the capability-table features with a live runtime path.
+ *
+ * `analyze()` reports structural observations only. It measures no visibility,
+ * so no visibility optimization is ever derived from it.
  *
  * The engine never skips a GameObject update, a trigger, input, physics,
  * collision, player movement or a gameplay-critical animation.
@@ -69,6 +74,10 @@ public:
     /// policy and the actuation layer.
     struct Capability {
         OptimizationFeature feature = OptimizationFeature::CpuSpriteFastPath;
+        /// What the capability is: a game-workload optimisation, a FLEET APEX
+        /// overhead control, instrumentation, or unsupported. Never inferred
+        /// from a config flag.
+        FeatureCategory category = FeatureCategory::Unsupported;
         /// True when actuation code exists for the feature.
         bool implemented = false;
         /// True when the policy permits applying it now.
@@ -168,12 +177,25 @@ public:
     }
     float clipMargin() const { return m_clipMargin; }
 
-    // --- Legacy structural analysis (unchanged contract) --------------------
+    // --- Level analysis -----------------------------------------------------
+    /// Bounded observations about the ingested level. Every entry is a
+    /// DERIVED statistic, not a measurement of the running frame: e.g.
+    /// `ui_element_objects` counts objects the analyzer classified as UI, and
+    /// says nothing about what is on screen. `visibility_measured` is always
+    /// false because no visibility measurement exists.
     std::map<std::string, bool> analyze();
+    /// Empty: no structural action has an actuation path, and publishing a
+    /// list of proposals the executor would refuse made the interface look as
+    /// though those optimizations were available.
     std::vector<CPULiberationAction> generateOptimizationActions();
     /// Always false: the legacy structural actions have no actuation path.
     bool executeAction(CPULiberationAction action);
     bool executeActions(const std::vector<CPULiberationAction>& actions);
+
+    /// True only when at least one real game-workload action is implemented AND
+    /// its executor can switch it on now. Used by the dashboard to avoid
+    /// offering a list that contains nothing actionable.
+    bool actionableOptimizationAvailable() const;
 
     std::vector<std::string> getOptimizationHistory() const;
     std::string getStatus() const;

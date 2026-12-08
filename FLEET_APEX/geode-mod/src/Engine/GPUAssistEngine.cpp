@@ -67,6 +67,7 @@ std::vector<GPUAssistEngine::Capability> GPUAssistEngine::capabilities() const {
         const FeatureSpec& spec = OptimizationLayer::spec(feature);
         Capability capability;
         capability.feature = feature;
+        capability.category = spec.category;
         capability.implemented = spec.implemented;
         capability.applied = m_optimization && m_optimization->isApplied(feature);
         capability.permitted = m_optimization ? m_optimization->canApply(feature) : false;
@@ -96,6 +97,37 @@ bool GPUAssistEngine::rollbackFeature(OptimizationFeature feature,
     return true;
 }
 
+GPUAssistEngine::ComputeBackendStatus GPUAssistEngine::computeBackendStatus() {
+    ComputeBackendStatus status;
+
+    // Why no compute backend exists, stated as source-level fact rather than as
+    // a hardware capability claim:
+    //
+    //  1. Geometry Dash 2.2081 renders through cocos2d-x's GLES2-class path. A
+    //     GLES2 context has no compute shaders at all, so "the GPU supports
+    //     compute" would say nothing about the context the game actually owns.
+    //  2. Reaching a compute-capable API would mean either changing the game's
+    //     renderer or creating a second GL/Vulkan context. Both are forbidden
+    //     here: no verified interop, ownership and synchronisation path exists
+    //     in the Geode 5.11.1 binding, and a second context on a 2021 mobile GPU
+    //     can cost more than the work it offloads.
+    //  3. Even with a backend, no CPU workload in this tree has been proven
+    //     parallel, GPU-shaped and safe to move off the gameplay thread.
+    //
+    // Therefore: no probe, no program, no dispatch, and no performance claim.
+    // The v0.7.7 report uses the matching conclusion string verbatim.
+    status.computeAvailable = false;
+    status.backendProbed = false;
+    status.workloadOffloaded = false;
+    status.conclusion = "GPU COMPUTE UNSUPPORTED BY ACTIVE GAME CONTEXT";
+    status.reason =
+        "the game renders through a GLES2-class cocos2d-x context, which has no "
+        "compute shaders; switching backends or adding a second context would "
+        "need verified interop that this binding does not provide, and no CPU "
+        "workload here has been proven safe to offload";
+    return status;
+}
+
 std::vector<GPUAssistEngine::GPUOffloadCandidate> GPUAssistEngine::analyze() {
     // No candidate: an offload needs a verified GPU-side path, which this
     // build does not have. The empty result means "no verifiable candidate",
@@ -120,9 +152,11 @@ std::string GPUAssistEngine::getStatus() const {
         m_optimization && m_optimization->isApplied(OptimizationFeature::GpuTimer);
 
     status += "; batch filter ";
-    status += batchApplied ? "APPLIED" : "not active";
+    status += batchApplied ? "APPLIED" : "not active (no live render path)";
     status += "; GPU timer ";
     status += timerApplied && gpuTimeAvailable() ? "ACTIVE" : "unavailable";
+    status += "; GPU compute ";
+    status += computeBackendStatus().conclusion;
     return status;
 }
 

@@ -3,9 +3,13 @@
  *
  * Runtime instrumentation, passive analysis and the user-facing interface.
  *
- * CPU Liberation, GPU Assist and Active Auto Optimization remain UNIMPLEMENTED
- * and disabled; this stage only adds presentation. Nothing in the UI path can
- * apply an optimisation.
+ * One real game-workload action has a live path in this file: the CCSprite::draw
+ * fast-path, which skips only sprites that provably cannot produce a pixel. It
+ * is OFF by default, requires Experimental mode plus its own consent, and is
+ * gated by the executor-confirmed state. The particle budget hook exists on
+ * Apple platforms only (the binding is inlined elsewhere). Every other
+ * capability in the table is either measurement, FLEET APEX overhead, or
+ * unavailable; nothing here presents those as game optimizations.
  *
  * UI composition:
  *   - The compact HUD is a child of the PlayLayer, created once per level.
@@ -332,7 +336,15 @@ class $modify(APEXDirector, CCDirector) {
 //     was never confirmed applied leaves the stock path in charge.
 class $modify(APEXSprite, cocos2d::CCSprite) {
     void draw() {
-        if (!g_core || !g_core->isReady()) {
+        // Disabled-state cost, v0.7.7 phase 3: two cheap predicates run before
+        // anything else, both of which the compiler can keep in registers.
+        //  1. `spriteFastPathActive()` is a confirmed executor flag read, so a
+        //     player who never enabled the feature pays one predictable branch
+        //     and never reaches the layer query or the budget.
+        //  2. The actuation layer's applied state is still the authoritative
+        //     gate: a pre-gate that could diverge would run the action when the
+        //     layer says it is off.
+        if (!g_core || !g_core->isReady() || !g_core->spriteFastPathActive()) {
             cocos2d::CCSprite::draw();
             return;
         }
@@ -355,8 +367,12 @@ class $modify(APEXSprite, cocos2d::CCSprite) {
         state.height = size.height;
         state.scaleX = getScaleX();
         state.scaleY = getScaleY();
-        const GLubyte opacity = getOpacity();
-        state.opacity = static_cast<float>(opacity) / 255.f;
+        // Displayed (cascaded) opacity, not the node's own opacity: a sprite
+        // whose parent has faded to zero renders nothing, and CCNodeRGBA keeps
+        // this value current during visit(). Using the own-opacity value left
+        // those sprites on the stock draw path.
+        const GLubyte displayedOpacity = getDisplayedOpacity();
+        state.opacity = static_cast<float>(displayedOpacity) / 255.f;
 
         if (fleetapex::spriteDrawCanSkip(state)) {
             ++g_renderStats.spritesSkipped;

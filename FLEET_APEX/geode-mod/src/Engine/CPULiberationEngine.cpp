@@ -37,6 +37,7 @@ std::vector<CPULiberationEngine::Capability> CPULiberationEngine::capabilities()
         const FeatureSpec& spec = OptimizationLayer::spec(feature);
         Capability capability;
         capability.feature = feature;
+        capability.category = spec.category;
         capability.implemented = spec.implemented;
         capability.applied = m_optimization && m_optimization->isApplied(feature);
         capability.permitted = m_optimization ? m_optimization->canApply(feature) : false;
@@ -98,11 +99,21 @@ std::map<std::string, bool> CPULiberationEngine::analyze() {
         if (obj.isGameplayCritical) gameplay_critical++;
     }
 
-    size_t visible_objects = 0;
+    // Objects the analyzer CLASSIFIED as UI elements. This is a structural
+    // classification count, NOT the number of objects visible in the viewport:
+    // nothing in this engine measures what is on screen. The old name
+    // (`visible_objects`) claimed a measurement that does not exist, and it fed
+    // a "visibility optimization available" recommendation.
+    size_t ui_element_objects = 0;
     for (const auto& obj : objects) {
         if (obj.effectCat == LevelAnalyzer::EffectCategory::UI_ELEMENT) {
-            visible_objects++;
+            ui_element_objects++;
         }
+    }
+
+    size_t trigger_objects = 0;
+    for (const auto& obj : objects) {
+        if (obj.type == LevelAnalyzer::ObjectType::TRIGGER) trigger_objects++;
     }
 
     auto high_cost_regions = m_analyzer.getHighCostRegions(15.0);
@@ -110,19 +121,27 @@ std::map<std::string, bool> CPULiberationEngine::analyze() {
 
     report = {
         {"redundant_processing", (static_objects.size() > 0 && dynamic_objects.size() > 0)},
-        {"visibility_checks", visible_objects > 1000},
+        {"ui_element_objects", ui_element_objects > 1000},
+        {"trigger_objects", trigger_objects > 0},
         {"static_objects", static_objects.size() > 0},
         {"dynamic_objects", dynamic_objects.size() > 0},
         {"gameplay_critical", gameplay_critical > 0},
         {"memory_pressure", memory_pressure},
         {"high_cost_regions", high_cost_regions.size() > 0},
+        // Structural derivations. These are observations about the ingested
+        // level, not proof that a safe game-engine change exists.
         {"can_pool_objects", static_objects.size() > 50},
         {"can_cache_static", static_objects.size() > 0},
         {"needs_processing_reduction", dynamic_objects.size() > 10000},
         {"can_preprocess", high_cost_regions.size() > 0},
-        {"can_optimize_visibility", visible_objects > 500},
-        {"can_optimize_triggers", std::count_if(objects.begin(), objects.end(),
-                         [](const auto& obj) { return obj.type == LevelAnalyzer::ObjectType::TRIGGER; }) > 0}
+        // No visibility measurement exists in this build, so a classification
+        // count can never justify a visibility optimization. Both stay false
+        // until a real measurement source is verified -- inventing one from an
+        // object classification is exactly the mistake this revision removes.
+        {"visibility_measured", false},
+        {"can_optimize_visibility", false},
+        {"can_optimize_triggers", false},
+        {"actionable_optimization", actionableOptimizationAvailable()}
     };
 
     return report;
@@ -130,33 +149,32 @@ std::map<std::string, bool> CPULiberationEngine::analyze() {
 
 std::vector<CPULiberationEngine::CPULiberationAction>
 CPULiberationEngine::generateOptimizationActions() {
-    std::vector<CPULiberationAction> actions;
+    // EMPTY BY CONSTRUCTION. The historical structural suggestions (pooling,
+    // static caching, reduced processing, preprocessing, visibility and trigger
+    // "optimisation") are heuristics over level structure. None of them has a
+    // game-side executor, and several would change gameplay state. Returning
+    // them made the interface list optimizations that executeAction() refuses,
+    // which is a false representation of what the mod can do.
+    //
+    // The real actions are the capability-table entries with a GameWorkload
+    // category and a live runtime path (see OptimizationLayer::spec /
+    // hasLiveRuntimePath). They are applied through the executor, never through
+    // this legacy list.
+    return {};
+}
 
-    if (!m_isActive) return actions;
+bool CPULiberationEngine::actionableOptimizationAvailable() const {
+    if (!m_optimization) return false;
 
-    auto analysis = analyze();
-
-    if (analysis["can_pool_objects"]) {
-        actions.push_back(CPULiberationAction::INCREASE_OBJECT_POOLING);
+    const OptimizationFeature features[] = {
+        OptimizationFeature::CpuSpriteFastPath,
+        OptimizationFeature::CpuParticleBudget,
+    };
+    for (OptimizationFeature feature : features) {
+        if (!OptimizationLayer::reducesGameWorkload(feature)) continue;
+        if (m_optimization->canExecute(feature)) return true;
     }
-    if (analysis["can_cache_static"]) {
-        actions.push_back(CPULiberationAction::STATIC_CACHING);
-    }
-    if (analysis["needs_processing_reduction"]) {
-        actions.push_back(CPULiberationAction::REDUCE_REDUNDANT_PROCESSING);
-    }
-    if (analysis["can_preprocess"]) {
-        actions.push_back(CPULiberationAction::SAFE_PREPROCESSING);
-    }
-    if (analysis["can_optimize_visibility"]) {
-        actions.push_back(CPULiberationAction::OPTIMIZE_VISIBILITY_CHECKS);
-        actions.push_back(CPULiberationAction::OPTIMIZE_VISIBILITY_SCANS);
-    }
-    if (analysis["can_optimize_triggers"]) {
-        actions.push_back(CPULiberationAction::OPTIMIZE_TRIGGER_PROCESSING);
-    }
-
-    return actions;
+    return false;
 }
 
 bool CPULiberationEngine::executeAction(CPULiberationAction action) {
@@ -205,7 +223,8 @@ std::string CPULiberationEngine::getStatus() const {
         status += "; diagnostics workload full";
     }
 
-    status += "; legacy structural actions NOT IMPLEMENTED";
+    status += "; legacy structural actions NOT IMPLEMENTED (removed from the "
+              "actionable list: no game-side executor exists)";
     return status;
 }
 

@@ -84,6 +84,25 @@ enum class ActionRisk {
     Medium
 };
 
+/**
+ * What a capability IS. v0.7.7 phase 3 added this because the previous enum
+ * mixed four different things behind one "optimisation" label:
+ *
+ *   GameWorkload  reduces work Geometry Dash actually performs in a frame.
+ *   ModOverhead   reduces FLEET APEX's own work (analysis, diagnostics).
+ *   Measurement   produces data. It never makes the game faster.
+ *   Unsupported   no implementation exists on the supported platforms.
+ *
+ * A measurement or a mod-overhead control must never be presented, selected or
+ * counted as a game-workload optimisation.
+ */
+enum class FeatureCategory {
+    GameWorkload = 0,
+    ModOverhead,
+    Measurement,
+    Unsupported
+};
+
 struct FeatureSpec {
     const char* id;
     const char* name;
@@ -91,6 +110,7 @@ struct FeatureSpec {
     bool changesVisuals;
     bool requiresConsent;
     const char* limitation;
+    FeatureCategory category;
 };
 
 /// One applied or rolled-back optimisation. Everything a report needs.
@@ -277,6 +297,17 @@ public:
 
     /// The fixed capability table. Never derived from a config flag.
     static const FeatureSpec& spec(OptimizationFeature feature);
+
+    /// The capability's category from the fixed table. An unknown feature is
+    /// Unsupported rather than being optimistically labelled an optimisation.
+    static FeatureCategory category(OptimizationFeature feature);
+    static const char* categoryId(FeatureCategory category);
+    static const char* categoryName(FeatureCategory category);
+    /// True only for GameWorkload: the categories are not interchangeable.
+    static bool reducesGameWorkload(OptimizationFeature feature);
+    /// True only when a real production path exists for the action. A predicate,
+    /// an interface or an installed hook without a live call site is not one.
+    static bool hasLiveRuntimePath(OptimizationFeature feature);
 
     // --- Session ----------------------------------------------------------
     /// A new level session. Drops any applied state and per-session counters;

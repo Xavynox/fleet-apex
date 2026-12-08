@@ -243,6 +243,10 @@ private:
     /// import an external baseline and delete. Every control performs a real
     /// file or store action; none is decorative.
     void addCampaignBlock();
+    /// Read-only truth block for CPU/GPU offloading. It contains no control
+    /// because there is nothing to switch on: no compute backend is reachable
+    /// from the game's render context.
+    void addGpuComputeBlock();
     void refreshCampaignBlock();
     void ensureCampaignStore();
     Campaign* selectedCampaign();
