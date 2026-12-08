@@ -189,6 +189,7 @@ void PerformanceDashboard::update(float dt) {
         m_sinceRefresh = 0.f;
         refresh();
         refreshBenchmarkBlock();
+        refreshCampaignBlock();
         return;
     }
 
@@ -203,6 +204,7 @@ void PerformanceDashboard::update(float dt) {
     // only needs to be current when the panel is, and rewriting it on all 60
     // ticks per second was pure main-thread work while recording.
     refreshBenchmarkBlock();
+    refreshCampaignBlock();
 }
 
 float PerformanceDashboard::contentWidth() const {
@@ -328,6 +330,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     m_controls.clear();
     m_graph = GraphNodes();
     m_benchmark = BenchmarkNodes();
+    m_campaignNodes = CampaignNodes();
     m_contextNode = nullptr;
     m_footerNode = nullptr;
     m_versionNode = nullptr;
@@ -398,6 +401,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     }
 
     addBenchmarkBlock();
+    addCampaignBlock();
 
     addHeader(model.planned.title);
     for (const auto& metric : model.planned.metrics) {
@@ -1235,6 +1239,542 @@ void PerformanceDashboard::onExportBenchmark(cocos2d::CCObject* sender) {
                   wroteJson, wroteText, ec ? ec.message() : std::string("write failed"));
     }
     refreshBenchmarkBlock();
+}
+
+// ---------------------------------------------------------------------------
+// Campaigns, comparison, import and export (v0.7.7)
+// ---------------------------------------------------------------------------
+//
+// Everything below is a pause-menu action. No campaign work runs on a frame
+// path: the store is read once when the block is built, and written only on an
+// explicit button press. Storage is bounded by the store itself (24 campaigns,
+// 64 runs each, 4 MiB) and a save goes through a temporary file + rename.
+//
+// Nothing here uploads anything. There is no network path in this file.
+
+namespace {
+
+/// Long notes are clipped: a status label is one line and must not push the
+/// layout. The full text goes to the log.
+std::string campaignClip(const std::string& text, size_t limit = 74) {
+    if (text.size() <= limit) return text;
+    if (limit <= 3) return text.substr(0, limit);
+    return text.substr(0, limit - 3) + "...";
+}
+
+} // namespace
+
+void PerformanceDashboard::ensureCampaignStore() {
+    if (m_campaignStore) return;
+
+    const std::filesystem::path directory =
+        geode::Mod::get()->getSaveDir() / "benchmarks";
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    m_campaignPath = (directory / "campaigns.json").string();
+    m_importPath = (directory / "import.json").string();
+
+    m_campaignStore = std::make_unique<CampaignStore>();
+    if (std::filesystem::exists(m_campaignPath, ec)) {
+        std::string error;
+        if (!m_campaignStore->load(m_campaignPath, error)) {
+            // A store that cannot be read is NOT replaced by an empty one: the
+            // user's runs are more valuable than a working button.
+            m_campaignWritable = false;
+            m_campaignNote = "store unreadable - writes disabled: " + campaignClip(error, 40);
+            log::warn("{} dashboard: campaign store load failed at {} ({})", kUiLog,
+                      m_campaignPath, error);
+        }
+    }
+}
+
+bool PerformanceDashboard::saveCampaignStore() {
+    if (!m_campaignStore) return false;
+    if (!m_campaignWritable) {
+        m_campaignNote = "not saved: the existing store could not be read";
+        return false;
+    }
+    std::string error;
+    if (!m_campaignStore->save(m_campaignPath, error)) {
+        m_campaignNote = "not saved: " + campaignClip(error, 50);
+        log::warn("{} dashboard: campaign save failed ({})", kUiLog, error);
+        return false;
+    }
+    return true;
+}
+
+Campaign* PerformanceDashboard::selectedCampaign() {
+    if (!m_campaignStore || m_campaignStore->empty()) return nullptr;
+    if (m_campaignIndex >= m_campaignStore->count()) m_campaignIndex = 0;
+    return m_campaignStore->at(m_campaignIndex);
+}
+
+void PerformanceDashboard::addCampaignBlock() {
+    addHeader("BENCHMARK CAMPAIGN (DIAGNOSTIC)");
+    ensureCampaignStore();
+
+    m_campaignNodes = CampaignNodes();
+
+    // Campaign selector. Its caption is structural: selecting another campaign
+    // rebuilds once on the next update tick, so the block itself is never
+    // restructured inside a touch callback.
+    {
+        float labelWidth = 0.f;
+        auto* text = ui::makeLabel("CAMPAIGN", 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+            labelWidth = text->getContentSize().width * text->getScale();
+        }
+
+        const size_t count = m_campaignStore ? m_campaignStore->count() : 0;
+        const Campaign* selected = selectedCampaign();
+        const std::string value =
+            count == 0 ? std::string("CREATE") : (selected ? selected->label : std::string("?"));
+
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto* sprite = ButtonSprite::create(value.c_str(), "bigFont.fnt", "GJ_button_05.png", 1.f);
+            if (sprite) {
+                const float rawWidth = sprite->getContentSize().width;
+                const auto layout = ui::layoutCycleControl(contentWidth(), kRowLineInset,
+                                                           labelWidth, rawWidth, kCycleScale,
+                                                           kControlGap, kMinCycleScale);
+                sprite->setScale(layout.scale);
+                auto* button = CCMenuItemSpriteExtra::create(
+                    sprite, this, menu_selector(PerformanceDashboard::onCycleCampaign));
+                if (button) {
+                    menu->setPosition({layout.centreX, -(m_cursor + 9.f)});
+                    menu->addChild(button);
+                }
+            }
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 20.f;
+    }
+
+    auto addStatusRow = [this](const char* label, cocos2d::CCLabelBMFont*& valueNode) {
+        auto* text = ui::makeLabel(label, 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+        }
+        valueNode = ui::makeRightLabel("-", 0.35f);
+        if (valueNode) {
+            valueNode->setColor(ui::colorDim());
+            valueNode->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(valueNode, 2);
+        }
+        m_cursor += 20.f;
+    };
+
+    addStatusRow("RUNS IN CAMPAIGN", m_campaignNodes.runs);
+    addStatusRow("COMPARISON", m_campaignNodes.comparison);
+
+    // Two rows of real actions. EXPORT writes files, IMPORT reads one, COMPARE
+    // runs the engine, DELETE removes the selected campaign from the store.
+    {
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto makeButton = [this](const char* label, cocos2d::SEL_MenuHandler callback) {
+                auto* sprite = ButtonSprite::create(label, "bigFont.fnt", "GJ_button_01.png", 1.f);
+                if (!sprite) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
+                sprite->setScale(0.42f);
+                return CCMenuItemSpriteExtra::create(sprite, this, callback);
+            };
+            m_campaignNodes.addButton =
+                makeButton("ADD RUN", menu_selector(PerformanceDashboard::onAddRunToCampaign));
+            m_campaignNodes.compareButton = makeButton(
+                "COMPARE", menu_selector(PerformanceDashboard::onCompareCampaigns));
+            if (m_campaignNodes.addButton) menu->addChild(m_campaignNodes.addButton);
+            if (m_campaignNodes.compareButton) menu->addChild(m_campaignNodes.compareButton);
+            menu->alignItemsHorizontallyWithPadding(4.f);
+            menu->setPosition({contentWidth() * 0.5f, -(m_cursor + 10.f)});
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 22.f;
+    }
+    {
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto makeButton = [this](const char* label, cocos2d::SEL_MenuHandler callback) {
+                auto* sprite = ButtonSprite::create(label, "bigFont.fnt", "GJ_button_01.png", 1.f);
+                if (!sprite) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
+                sprite->setScale(0.42f);
+                return CCMenuItemSpriteExtra::create(sprite, this, callback);
+            };
+            m_campaignNodes.exportButton =
+                makeButton("EXPORT", menu_selector(PerformanceDashboard::onExportCampaign));
+            m_campaignNodes.importButton =
+                makeButton("IMPORT", menu_selector(PerformanceDashboard::onImportBaseline));
+            m_campaignNodes.deleteButton =
+                makeButton("DELETE", menu_selector(PerformanceDashboard::onDeleteCampaign));
+            if (m_campaignNodes.exportButton) menu->addChild(m_campaignNodes.exportButton);
+            if (m_campaignNodes.importButton) menu->addChild(m_campaignNodes.importButton);
+            if (m_campaignNodes.deleteButton) menu->addChild(m_campaignNodes.deleteButton);
+            menu->alignItemsHorizontallyWithPadding(4.f);
+            menu->setPosition({contentWidth() * 0.5f, -(m_cursor + 10.f)});
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 22.f;
+    }
+
+    // IMPORT and COMPARE both need a file/label explanation; one note slot, one
+    // line, updated in place.
+    m_campaignNodes.note = ui::makeLabel(
+        "COMPARE needs 2 campaigns or imported external runs; IMPORT reads "
+        "benchmarks/import.json", 0.25f);
+    if (m_campaignNodes.note) {
+        m_campaignNodes.note->setColor(ui::colorDim());
+        m_campaignNodes.note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+        m_layout->addChild(m_campaignNodes.note, 2);
+    }
+    m_cursor += 14.f;
+
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::refreshCampaignBlock() {
+    auto setText = [](cocos2d::CCLabelBMFont* node, const std::string& text) {
+        if (!node) return;
+        if (node->getString() == nullptr || text != std::string(node->getString())) {
+            node->setString(text.c_str());
+        }
+    };
+
+    ensureCampaignStore();
+    Campaign* selected = selectedCampaign();
+    const size_t count = m_campaignStore ? m_campaignStore->count() : 0;
+
+    if (!selected) {
+        setText(m_campaignNodes.runs, "none");
+    } else {
+        size_t internal = 0;
+        size_t external = 0;
+        for (const auto& run : selected->runs) {
+            if (provenanceIsExternal(run.metadata.provenance)) {
+                ++external;
+            } else {
+                ++internal;
+            }
+        }
+        std::string runs = std::to_string(selected->runs.size()) + "/" +
+                           std::to_string(kMaxRunsPerCampaign);
+        if (external > 0) {
+            runs += " (" + std::to_string(internal) + " int, " + std::to_string(external) + " ext)";
+        }
+        setText(m_campaignNodes.runs, runs);
+    }
+
+    if (m_hasComparison) {
+        setText(m_campaignNodes.comparison, campaignClip(m_campaignComparison.summaryLine(), 52));
+    } else {
+        setText(m_campaignNodes.comparison, count == 0 ? "no campaign yet" : "press COMPARE");
+    }
+
+    if (!m_campaignNote.empty()) {
+        setText(m_campaignNodes.note, campaignClip(m_campaignNote, 74));
+    }
+
+    bool hasRun = false;
+    if (m_core) {
+        const auto& recorder = m_core->benchmarkRecorder();
+        hasRun = recorder.hasResult() && !recorder.isRecording();
+    }
+    if (m_campaignNodes.addButton) m_campaignNodes.addButton->setEnabled(hasRun);
+    if (m_campaignNodes.compareButton) m_campaignNodes.compareButton->setEnabled(count > 0);
+    if (m_campaignNodes.exportButton) m_campaignNodes.exportButton->setEnabled(count > 0);
+    if (m_campaignNodes.deleteButton) m_campaignNodes.deleteButton->setEnabled(count > 0);
+    if (m_campaignNodes.importButton) m_campaignNodes.importButton->setEnabled(true);
+}
+
+void PerformanceDashboard::onCycleCampaign(cocos2d::CCObject* sender) {
+    (void)sender;
+    ensureCampaignStore();
+    if (m_campaignStore->empty()) {
+        std::string error;
+        Campaign* created = m_campaignStore->createCampaign("campaign 1", std::string(), error);
+        if (!created) {
+            m_campaignNote = "could not create: " + campaignClip(error, 40);
+        } else {
+            m_campaignIndex = m_campaignStore->count() - 1;
+            m_campaignNote = "created '" + created->label + "'";
+            saveCampaignStore();
+        }
+    } else {
+        m_campaignIndex = (m_campaignIndex + 1) % m_campaignStore->count();
+        m_campaignNote = "selected '" + m_campaignStore->at(m_campaignIndex)->label + "'";
+    }
+    // The selector caption and the button enabled states are structural.
+    m_rebuildPending = true;
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::onAddRunToCampaign(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    ensureCampaignStore();
+
+    const auto& recorder = m_core->benchmarkRecorder();
+    if (!recorder.hasResult() || recorder.isRecording()) {
+        m_campaignNote = "stop a capture before adding it";
+        refreshCampaignBlock();
+        return;
+    }
+
+    Campaign* selected = selectedCampaign();
+    if (!selected) {
+        std::string error;
+        selected = m_campaignStore->createCampaign("campaign 1", std::string(), error);
+        if (!selected) {
+            m_campaignNote = "could not create: " + campaignClip(error, 40);
+            refreshCampaignBlock();
+            return;
+        }
+        m_campaignIndex = m_campaignStore->count() - 1;
+        m_rebuildPending = true;
+    }
+
+    RunRecord record = RunRecord::fromRecorder(recorder, m_core->benchmarkRunMetadata());
+    const std::string recordId = record.metadata.runId;
+    std::string error;
+    if (!m_campaignStore->addRun(selected->id, std::move(record), error)) {
+        m_campaignNote = "not added: " + campaignClip(error, 46);
+        log::info("{} dashboard: campaign add refused ({})", kUiLog, error);
+        refreshCampaignBlock();
+        return;
+    }
+    m_campaignNote = "added " + recordId + " to '" + selected->label + "'";
+    log::info("{} dashboard: campaign '{}' now has {} run(s)", kUiLog, selected->label,
+              selected->runs.size());
+    saveCampaignStore();
+    // Adding a run invalidates the previous comparison; nothing is recomputed
+    // with a stale label.
+    m_hasComparison = false;
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::onCompareCampaigns(cocos2d::CCObject* sender) {
+    (void)sender;
+    ensureCampaignStore();
+    Campaign* selected = selectedCampaign();
+    if (!selected) {
+        m_campaignNote = "create a campaign first";
+        refreshCampaignBlock();
+        return;
+    }
+
+    ComparisonRequest request;
+    std::vector<RunRecord> internal;
+    std::vector<RunRecord> external;
+    for (const auto& run : selected->runs) {
+        if (provenanceIsExternal(run.metadata.provenance)) {
+            external.push_back(run);
+        } else {
+            internal.push_back(run);
+        }
+    }
+
+    if (m_campaignStore->count() >= 2) {
+        // Baseline A is the previous campaign in the store, B is the selected
+        // one. The order is shown in the note; nothing is silently swapped.
+        const size_t previousIndex =
+            (m_campaignIndex + m_campaignStore->count() - 1) % m_campaignStore->count();
+        const Campaign* previous = m_campaignStore->at(previousIndex);
+        request.a = previous->runs;
+        request.b = selected->runs;
+        request.aLabel = previous->label;
+        request.bLabel = selected->label;
+    } else if (!external.empty() && !internal.empty()) {
+        request.a = external;
+        request.b = internal;
+        request.aLabel = "imported external baseline";
+        request.bLabel = selected->label;
+    } else {
+        m_hasComparison = false;
+        m_campaignNote = external.empty()
+                             ? "COMPARE needs a 2nd campaign or imported external runs"
+                             : "COMPARE needs internal runs too";
+        refreshCampaignBlock();
+        return;
+    }
+
+    m_campaignComparison = compareConfigurations(request);
+    m_hasComparison = true;
+    m_campaignNote = "A=" + request.aLabel + " B=" + request.bLabel + " (" +
+                     std::to_string(request.a.size()) + "/" +
+                     std::to_string(request.b.size()) + " runs)";
+    log::info("{} dashboard: campaign comparison A='{}' B='{}' -> {} ({})", kUiLog,
+              request.aLabel, request.bLabel,
+              compareOutcomeId(m_campaignComparison.outcome),
+              compareCompatibilityId(m_campaignComparison.compatibility));
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::onExportCampaign(cocos2d::CCObject* sender) {
+    (void)sender;
+    ensureCampaignStore();
+    const Campaign* selected = selectedCampaign();
+    if (!selected) {
+        m_campaignNote = "nothing to export";
+        refreshCampaignBlock();
+        return;
+    }
+
+    const std::filesystem::path directory =
+        geode::Mod::get()->getSaveDir() / "benchmarks";
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    const std::string base = "campaign-" + selected->id;
+
+    struct Output {
+        std::string suffix;
+        std::string content;
+    };
+    std::vector<Output> outputs;
+    outputs.push_back({".json", campaignToJson(*selected)});
+    outputs.push_back({".csv", campaignToCsv(*selected)});
+    outputs.push_back({".txt", campaignToText(*selected)});
+    if (m_hasComparison) {
+        outputs.push_back({"-comparison.json", comparisonToJson(m_campaignComparison)});
+        outputs.push_back({"-comparison.txt", comparisonToText(m_campaignComparison)});
+    }
+
+    size_t written = 0;
+    for (const auto& output : outputs) {
+        const std::filesystem::path path = directory / (base + output.suffix);
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        if (file) {
+            file << output.content;
+            if (file) ++written;
+        }
+    }
+    if (written == outputs.size()) {
+        m_campaignNote = "saved " + std::to_string(written) + " file(s) as " + base + ".*";
+        log::info("{} dashboard: campaign '{}' exported ({} files) into {}", kUiLog,
+                  selected->label, written, directory.string());
+    } else {
+        m_campaignNote = "export incomplete: " + std::to_string(written) + "/" +
+                         std::to_string(outputs.size()) + " files written";
+        log::warn("{} dashboard: campaign export wrote {}/{} files", kUiLog, written,
+                  outputs.size());
+    }
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::onImportBaseline(cocos2d::CCObject* sender) {
+    (void)sender;
+    ensureCampaignStore();
+    std::error_code ec;
+    if (!std::filesystem::exists(m_importPath, ec)) {
+        m_campaignNote = "no file at benchmarks/import.json";
+        refreshCampaignBlock();
+        return;
+    }
+
+    std::string text;
+    {
+        std::ifstream file(m_importPath, std::ios::binary);
+        if (!file) {
+            m_campaignNote = "import failed: could not open benchmarks/import.json";
+            refreshCampaignBlock();
+            return;
+        }
+        std::string chunk(4096, '\0');
+        while (file.read(&chunk[0], static_cast<std::streamsize>(chunk.size())) ||
+               file.gcount() > 0) {
+            text.append(chunk.data(), static_cast<size_t>(file.gcount()));
+            if (text.size() > kMaxStoreBytes) {
+                m_campaignNote = "import rejected: file is larger than 4 MiB";
+                refreshCampaignBlock();
+                return;
+            }
+        }
+    }
+
+    RunRecord record;
+    std::string error;
+    if (!runRecordFromJson(text, record, error)) {
+        Campaign imported;
+        std::string campaignError;
+        if (campaignFromJson(text, imported, campaignError) && !imported.runs.empty()) {
+            record = imported.runs.front();
+            error.clear();
+        } else {
+            m_campaignNote = "import rejected: " +
+                             campaignClip(error.empty() ? campaignError : error, 44);
+            log::warn("{} dashboard: import at {} rejected ({})", kUiLog, m_importPath,
+                      error.empty() ? campaignError : error);
+            refreshCampaignBlock();
+            return;
+        }
+    }
+
+    // An imported run is EXTERNAL evidence, whatever the file claimed: it was
+    // not captured by this installation. Aggregate-only imports stay labelled
+    // as such and cannot supply percentiles.
+    if (!provenanceIsExternal(record.metadata.provenance)) {
+        record.metadata.provenance = record.hasOrderedStatistics
+                                         ? RunProvenance::ExternalRawSamples
+                                         : RunProvenance::ExternalAggregate;
+    }
+    record.metadata.description += " (imported from benchmarks/import.json)";
+
+    Campaign* selected = selectedCampaign();
+    if (!selected) {
+        std::string createError;
+        selected = m_campaignStore->createCampaign("campaign 1", std::string(), createError);
+        if (!selected) {
+            m_campaignNote = "import failed: " + campaignClip(createError, 44);
+            refreshCampaignBlock();
+            return;
+        }
+        m_campaignIndex = m_campaignStore->count() - 1;
+        m_rebuildPending = true;
+    }
+
+    const std::string runId = record.metadata.runId;
+    const bool aggregateOnly = record.metadata.provenance == RunProvenance::ExternalAggregate;
+    std::string addError;
+    if (!m_campaignStore->addRun(selected->id, std::move(record), addError)) {
+        m_campaignNote = "import not added: " + campaignClip(addError, 44);
+        refreshCampaignBlock();
+        return;
+    }
+    m_hasComparison = false;
+    m_campaignNote = "imported " + runId +
+                     (aggregateOnly ? " (aggregate only)" : " (raw samples)");
+    log::info("{} dashboard: imported external run '{}' into campaign '{}'", kUiLog, runId,
+              selected->label);
+    saveCampaignStore();
+    refreshCampaignBlock();
+}
+
+void PerformanceDashboard::onDeleteCampaign(cocos2d::CCObject* sender) {
+    (void)sender;
+    ensureCampaignStore();
+    Campaign* selected = selectedCampaign();
+    if (!selected) {
+        m_campaignNote = "no campaign to delete";
+        refreshCampaignBlock();
+        return;
+    }
+    const std::string id = selected->id;
+    const std::string label = selected->label;
+    if (!m_campaignStore->deleteCampaign(id)) {
+        m_campaignNote = "delete failed: campaign not found";
+        refreshCampaignBlock();
+        return;
+    }
+    m_hasComparison = false;
+    m_campaignIndex = 0;
+    m_campaignNote = "deleted '" + label + "'";
+    log::info("{} dashboard: deleted campaign '{}'", kUiLog, label);
+    saveCampaignStore();
+    m_rebuildPending = true;
+    refreshCampaignBlock();
 }
 
 // ---------------------------------------------------------------------------

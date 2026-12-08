@@ -39,10 +39,13 @@
 
 #include <Geode/Geode.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "FleetCore.h"
+#include "Engine/BenchmarkCampaign.h"
+#include "Engine/BenchmarkComparison.h"
 #include "UI/GraphRedraw.h"
 #include "UI/Presentation.h"
 #include "UI/UIInteraction.h"
@@ -111,6 +114,20 @@ private:
         CCMenuItemSpriteExtra* exportButton = nullptr;
     };
 
+    /// Nodes of the v0.7.7 campaign block. Built once per structural rebuild and
+    /// updated in place, so adding a run or comparing never rebuilds the panel.
+    struct CampaignNodes {
+        cocos2d::CCLabelBMFont* campaign = nullptr;
+        cocos2d::CCLabelBMFont* runs = nullptr;
+        cocos2d::CCLabelBMFont* comparison = nullptr;
+        cocos2d::CCLabelBMFont* note = nullptr;
+        CCMenuItemSpriteExtra* addButton = nullptr;
+        CCMenuItemSpriteExtra* compareButton = nullptr;
+        CCMenuItemSpriteExtra* exportButton = nullptr;
+        CCMenuItemSpriteExtra* importButton = nullptr;
+        CCMenuItemSpriteExtra* deleteButton = nullptr;
+    };
+
     struct GraphNodes {
         cocos2d::CCDrawNode* grid = nullptr;
         cocos2d::CCDrawNode* data = nullptr;
@@ -169,6 +186,21 @@ private:
     ui::GraphFrameSignature m_graphSignature;
 
     BenchmarkNodes m_benchmark;
+
+    // --- v0.7.7 campaigns ------------------------------------------------
+    std::unique_ptr<CampaignStore> m_campaignStore;
+    std::string m_campaignPath;
+    size_t m_campaignIndex = 0;
+    CampaignNodes m_campaignNodes;
+    ComparisonResult m_campaignComparison;
+    bool m_hasComparison = false;
+    std::string m_campaignNote;
+    /// Import path: a file the user drops into benchmarks/import.json. There is
+    /// no file picker on every platform, and this is documented in the UI note.
+    std::string m_importPath;
+    /// False when an existing store could not be read. Writes are refused then,
+    /// so a corrupt file is never overwritten by an empty store.
+    bool m_campaignWritable = true;
     /// Result of the last export attempt, shown under the benchmark block.
     std::string m_benchmarkExportNote;
     /// Duration of the last graph redraw, when a capture measured it. Reported
@@ -207,6 +239,22 @@ private:
     /// implicitly.
     void addBenchmarkBlock();
     void refreshBenchmarkBlock();
+    /// Campaign block: create/select, add the last run, compare, export,
+    /// import an external baseline and delete. Every control performs a real
+    /// file or store action; none is decorative.
+    void addCampaignBlock();
+    void refreshCampaignBlock();
+    void ensureCampaignStore();
+    Campaign* selectedCampaign();
+    void onCycleCampaign(cocos2d::CCObject* sender);
+    void onAddRunToCampaign(cocos2d::CCObject* sender);
+    void onCompareCampaigns(cocos2d::CCObject* sender);
+    void onExportCampaign(cocos2d::CCObject* sender);
+    void onImportBaseline(cocos2d::CCObject* sender);
+    void onDeleteCampaign(cocos2d::CCObject* sender);
+    /// Persist the store after a mutation. Returns false and fills the note on
+    /// failure; the in-memory store is unchanged by a failed write.
+    bool saveCampaignStore();
     void onCycleBenchmarkPreset(cocos2d::CCObject* sender);
     /// Explicit frame-rate target for a capture, used when the engine does not
     /// report its own configured target.
