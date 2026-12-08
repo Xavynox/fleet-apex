@@ -66,6 +66,8 @@ run_suite operating_mode "$CORE src/UI/UIPreferences.cpp" tests/operating_mode_t
 run_suite benchmark_metadata "$CORE" tests/benchmark_metadata_tests.cpp
 run_suite benchmark_campaign "$CAMPAIGN" tests/benchmark_campaign_tests.cpp
 run_suite benchmark_comparison "$CAMPAIGN src/Engine/BenchmarkComparison.cpp" tests/benchmark_comparison_tests.cpp
+# v0.7.7 phase 3: capability taxonomy, truthful analysis, GPU backend report.
+run_suite real_optimization "$CORE" tests/real_optimization_tests.cpp
 # Host microbenchmarks are a separate executable, but their DETERMINISTIC
 # assertions (schema, iteration counts, warm-up exclusion) belong in the total.
 # Their wall-clock numbers never fail a build.

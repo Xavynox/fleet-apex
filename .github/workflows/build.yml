@@ -647,6 +647,27 @@ jobs:
             -o "${RUNNER_TEMP}/host_microbenchmarks"
           "${RUNNER_TEMP}/host_microbenchmarks"
 
+      - name: Build and run real optimisation audit tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.7 phase-3 capability taxonomy: a measurement is not an
+          # optimisation, a predicate is not a live runtime path, the structural
+          # proposals are retired rather than offered, and the GPU backend report
+          # states its limitation instead of claiming acceleration.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/real_optimization_tests.cpp \
+            -o "${RUNNER_TEMP}/real_optimization_tests"
+          "${RUNNER_TEMP}/real_optimization_tests"
+
       - name: Build and run operating mode tests
         working-directory: ${{ env.MOD_PATH }}
         run: |
@@ -689,7 +710,9 @@ jobs:
             echo "metadata, disabled-by-default, plus the v0.7.5 hotfix rules"
             echo "(update lifecycle, sample freshness, graph redraw, rescan budget),"
             echo "the v0.7.7 metadata schema, bounded campaign store, A/B comparison"
-            echo "engine, export/import validation, and host microbenchmarks."
+            echo "engine, export/import validation, host microbenchmarks, and the"
+            echo "phase-3 capability taxonomy (game workload vs mod overhead vs"
+            echo "measurement vs unsupported) with the GPU backend report."
             echo ""
             echo "Host microbenchmarks are host timings of pure C++ components, NOT"
             echo "Android or Geometry Dash performance."
