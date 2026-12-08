@@ -1,3 +1,33 @@
+## v0.7.7 (candidate) — operational modes, honest capability taxonomy
+
+**Phase 3 of v0.7.7 (real optimisation audit).** No new optimisation was invented.
+The audit that made the old claims honest is in
+`docs/V0.7.7_REAL_OPTIMIZATION_AUDIT.md`; the report is
+`docs/V0.7.7_RUNTIME_OPTIMIZATION_REPORT.md`.
+
+- **Capabilities are categorised.** Every entry is `game.workload`,
+  `mod.overhead`, `measurement` or `unsupported`. A measurement and a mod-overhead
+  control can no longer be shown, counted or selected as a game optimisation.
+- **Live-path reporting.** `OptimizationLayer::hasLiveRuntimePath()` says which
+  entries a production path really consumes — the sprite fast-path, the
+  diagnostics gate, and the particle budget on Apple platforms only.
+- **The GPU timer left the automatic decision path.** Starting instrumentation is
+  not an optimisation.
+- **The structural proposal list is gone.** It offered seven actions the executor
+  refuses. `analyze()` keeps its observations and reports
+  `visibility_measured: false`: the old `visible_objects` count was a UI-element
+  classification, not a visibility measurement.
+- **GPU compute is reported as unsupported by the active game context**, with the
+  reason, instead of appearing as a disabled GPU acceleration checkbox. A new
+  read-only dashboard block states the backend, workload and execution path.
+- **Sprite fast-path:** now uses cascaded opacity (a sprite hidden by a faded
+  parent is skipped) and its disabled path is one confirmed-flag read plus one
+  branch. Still Experimental, still consented, still unbenchmarked.
+- **Tests:** new `real_optimization` suite. Host total: 18 suites, 5,441 checks,
+  0 failures. No device ran this build; nothing is tagged or published.
+
+---
+
 ## v0.7.7 (candidate) — operational modes, lightweight default
 
 Not tagged, published or merged. No device was available, so every statement

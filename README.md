@@ -25,6 +25,32 @@ reduction is claimed anywhere; the capability audit in
 `FLEET_APEX/docs/V0.7.7_IMPLEMENTATION_REPORT.md` records what was and was not
 done.
 
+## Real optimisation audit (v0.7.7 phase 3)
+
+Every capability is now sorted into one fixed category — **game workload** (it
+removes work Geometry Dash really does), **mod overhead** (it removes FLEET
+APEX's own work), **measurement** (it produces data) or **unsupported**. Only the
+first is ever called an optimisation, and only two entries in it have a live
+path: `cpu.spriteFastPath` on every platform and `cpu.particleBudget` on macOS
+iOS. A measurement can no longer be selected as an optimisation, the GPU timer
+left the automatic decision path, the structural proposal list that the executor
+refused is retired, and `analyze()` no longer derives a visibility optimisation
+from a UI-element count.
+
+GPU compute offloading is **not implemented**, and the reason is stated instead
+of hidden: the game renders through a GLES2-class cocos2d-x context, which has no
+compute shaders; reaching one would need a second context or renderer replacement
+with interop this binding does not provide. The dashboard reports
+`BACKEND UNAVAILABLE` and shows no GPU utilisation figure.
+
+The release status is **RELEASE CANDIDATE READY — DEVICE VALIDATION PENDING**:
+one experimental game-workload action exists and is executor-confirmed, consented
+and reversible, but no phone has run it and no A/B campaign exists.
+
+- `FLEET_APEX/docs/V0.7.7_REAL_OPTIMIZATION_AUDIT.md` — per-feature truth
+- `FLEET_APEX/docs/V0.7.7_REAL_OPTIMIZATION_DESIGN.md` — feasibility matrix and rejections
+- `FLEET_APEX/docs/V0.7.7_RUNTIME_OPTIMIZATION_REPORT.md` — report, GPU report, status
+
 ## Benchmarking (v0.7.7)
 
 v0.7.7 adds a measurement system whose job is to be trustworthy, not flattering:
@@ -38,7 +64,7 @@ section with add/compare/export/import/delete.
 A separate host executable measures the pure C++ components:
 
 ```bash
-bash FLEET_APEX/run_host_tests.sh "$PWD/FLEET_APEX/geode-mod"   # 17 suites, 5,320 checks
+bash FLEET_APEX/run_host_tests.sh "$PWD/FLEET_APEX/geode-mod"   # 18 suites, 5,441 checks
 bash FLEET_APEX/run_host_benchmarks.sh                          # host microbenchmarks
 ```
 

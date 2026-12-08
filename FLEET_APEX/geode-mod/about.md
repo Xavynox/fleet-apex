@@ -226,7 +226,24 @@ Still unavailable in this build:
 - Continuous per-object movement: GD 2.2081 exposes no hookable movement callback, so positions are re-read in bounded slices.
 - Objects without a stable unique id are not tracked individually.
 
-## Compatibility
+## What is and is not an optimisation
+
+Every capability this build reports is sorted into one of four categories:
+**game workload** (it removes work Geometry Dash really does), **mod overhead**
+(it removes FLEET APEX's own work), **measurement** (it produces data) or
+**unsupported** (it has no implementation). Only the first category is ever
+called an optimisation, and only two entries in it have a live path: the sprite
+draw fast-path on every platform, and the particle allocation budget on macOS and
+iOS.
+
+The GPU timer is instrumentation, not acceleration. GPU compute offloading is not
+implemented, because the game's own render context exposes no compute path this
+binding can reach; the dashboard says so instead of offering a switch.
+
+Not implemented: batch render culling without a verified vertex source, off-screen
+culling without a verified world-to-screen mapping, GPU compute, draw-call and
+visible-object counts, and every structural "optimisation" of the game's own
+objects. Those are not disabled features — they do not exist in this build.
 
 - Geometry Dash 2.2081 (no 2.209 support)
 - Geode SDK target 5.11.1
