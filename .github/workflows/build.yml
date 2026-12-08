@@ -583,7 +583,15 @@ jobs:
           # workload, capability flags, thermal endpoints, UTC timestamps and the
           # required-field checks a comparison depends on.
           g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp \
+            src/Engine/ThermalProbe.cpp \
             tests/benchmark_metadata_tests.cpp \
             -o "${RUNNER_TEMP}/benchmark_metadata_tests"
           "${RUNNER_TEMP}/benchmark_metadata_tests"
