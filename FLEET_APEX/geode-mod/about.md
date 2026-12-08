@@ -22,6 +22,17 @@ What a mode does **not** do: it never turns an optimisation on by itself, it is
 never selected by a measurement, a thermal state, a profile or a restart, and a
 missing or corrupt saved mode is Lightweight. There is no silent promotion.
 
+Benchmark work in v0.7.7 is about making a measurement trustworthy rather than
+making one look good. Every run records who produced it, on what build, in which
+mode, with which capabilities and thermal endpoints, and it exports `UNAVAILABLE`
+for anything it could not read. Runs collect into bounded campaigns that refuse
+overflow instead of deleting evidence, and an A/B comparison needs at least three
+runs per side, matching conditions, and a difference larger than the spread before
+it will call anything clear. Imported data is labelled EXTERNAL, and an
+aggregate-only import cannot supply percentiles. A separate host benchmark
+executable measures the pure C++ components; those are host timings, not phone
+performance.
+
 This release makes no performance claim. The sprite draw fast-path and the
 particle budget need Experimental mode plus their own consent; the particle
 budget exists only on macOS and iOS (the Android and Windows binding is

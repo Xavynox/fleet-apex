@@ -4,6 +4,36 @@ Not tagged, published or merged. No device was available, so every statement
 below is a host-test or CI result. Report: `docs/V0.7.7_IMPLEMENTATION_REPORT.md`;
 per-feature truth: `docs/V0.7.7_CAPABILITY_AUDIT.md`.
 
+- **Per-run metadata (schema 2).** Every capture records its provenance (internal
+  or imported external), build and environment, effective mode, profile and
+  workload, confirmed-active optimisations, capability flags, thermal endpoints,
+  UTC timestamps, monotonic duration and completeness counters. A value that
+  could not be obtained exports as `null`/`UNAVAILABLE`, never as `0`.
+- **Incident attribution.** Spikes carry a type, a severity (3x/6x the frame
+  budget) and an attribution: `Confirmed` when a measured subsystem's duration
+  explains the overshoot, `Correlated` when something was timed, `Unknown` when
+  nothing was. In LIGHTWEIGHT it is normally `Unknown`, and it says so.
+- **Bounded campaigns.** A campaign holds up to 64 runs (24 campaigns, 4 MiB).
+  At a limit the store refuses with a reason rather than evicting a run. Saves are
+  atomic (temporary file + rename), duplicate run ids are rejected, and an
+  unreadable store disables writes instead of being overwritten.
+- **A/B comparison engine.** Needs 3 usable runs per side. A required metadata
+  mismatch is `INCOMPATIBLE` with no metrics; a device/OS/graphics/thermal
+  difference is `CONDITIONALLY COMPATIBLE`; "clear" needs a delta beyond the
+  spread and at least 1%; conflicting primary metrics are `NO CLEAR DIFFERENCE`.
+- **External baselines.** A record dropped at `benchmarks/import.json` is parsed
+  by a bounded strict JSON reader and labelled EXTERNAL. Aggregate-only imports
+  cannot supply percentiles or incident rates.
+- **Dashboard campaign section.** Select/create, ADD RUN, COMPARE, EXPORT,
+  IMPORT and DELETE, with in-place labels at the panel's refresh rate.
+- **Host microbenchmarks.** A separate host executable (`run_host_benchmarks.sh`)
+  times the pure C++ components with warm-up excluded and median/P95/min/max
+  reported. It is not part of the mod and its numbers are never presented as
+  Android performance.
+- **Tests.** Host suite is now 17 suites and 5,320 checks (was 4,784): metadata
+  172, campaign 174, comparison 88, host microbenchmarks 102. No existing check
+  was removed or weakened.
+
 - **Three real operational modes.** LIGHTWEIGHT (default), DIAGNOSTIC and
   EXPERIMENTAL are runtime workload gates in `Engine/OperatingMode.h`, read by
   `FleetCore`. Lightweight keeps essential frame timing and bounded adaptive

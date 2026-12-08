@@ -25,6 +25,28 @@ reduction is claimed anywhere; the capability audit in
 `FLEET_APEX/docs/V0.7.7_IMPLEMENTATION_REPORT.md` records what was and was not
 done.
 
+## Benchmarking (v0.7.7)
+
+v0.7.7 adds a measurement system whose job is to be trustworthy, not flattering:
+per-run metadata (schema 2) with provenance, effective mode, capabilities and
+thermal endpoints; incident severity and attribution; bounded multi-run campaigns
+that refuse overflow instead of deleting runs; an A/B comparison that needs three
+runs per side and a delta beyond the spread before calling anything clear; strict
+import validation that labels imported data EXTERNAL; and a dashboard campaign
+section with add/compare/export/import/delete.
+
+A separate host executable measures the pure C++ components:
+
+```bash
+bash FLEET_APEX/run_host_tests.sh "$PWD/FLEET_APEX/geode-mod"   # 17 suites, 5,320 checks
+bash FLEET_APEX/run_host_benchmarks.sh                          # host microbenchmarks
+```
+
+Host numbers are host numbers: they are not Android performance and never
+replace a device run. The device procedure is
+`FLEET_APEX/docs/V0.7.7_DEVICE_VALIDATION.md`; the system reference is
+`FLEET_APEX/docs/V0.7.7_BENCHMARK_SYSTEM.md`.
+
 ## Platforms
 
 | Platform | Package binary | Status |
