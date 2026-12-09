@@ -247,6 +247,10 @@ private:
     /// because there is nothing to switch on: no compute backend is reachable
     /// from the game's render context.
     void addGpuComputeBlock();
+    /// v0.7.8: read-only FLEET GPU RENDERER section. It reports the actual
+    /// owner and the exact blocker; it never shows GPU ACTIVE while the CPU
+    /// still draws the objects.
+    void addGpuRendererBlock();
     void refreshCampaignBlock();
     void ensureCampaignStore();
     Campaign* selectedCampaign();

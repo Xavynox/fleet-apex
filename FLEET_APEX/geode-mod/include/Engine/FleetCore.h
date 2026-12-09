@@ -50,6 +50,7 @@
 #include "ParticleBudget.h"
 #include "BenchmarkRecorder.h"
 #include "BenchmarkMetadata.h"
+#include "Renderer/RendererCoordinator.h"
 
 #include <chrono>
 #include <cstdint>
@@ -62,7 +63,7 @@
 // so the internal string and mod.json cannot drift apart. The fallback keeps a
 // host-only test build (no CMake) compiling with the same value.
 #ifndef FLEET_APEX_VERSION
-#define FLEET_APEX_VERSION "0.7.7"
+#define FLEET_APEX_VERSION "0.7.8"
 #endif
 
 namespace fleetapex {
@@ -154,6 +155,15 @@ public:
         bool enableBenchmarkRecorder = false;
         bool enableGpuBatchFilter = false;
         bool enableGpuParticleRenderAssist = false;
+
+        // --- v0.7.8 renderer consent (all opt-in, all OFF) ---------------
+        // A flag permits the renderer to be PREPARED; it never grants render
+        // ownership. Ownership also needs a probed compute context, a ready
+        // pipeline, bound textures and a passing parity gate.
+        bool enableGpuObjectRenderer = false;
+        bool enableCpuObjectRenderer = false;
+        /// Shows the FLEET GPU RENDERER section in the pause-menu dashboard.
+        bool enableRendererDiagnostics = false;
         /// Cap used by the particle budget when it is enabled. Validated on
         /// every setConfig(); an invalid value falls back to the default.
         size_t particleBudget = kDefaultParticleBudget;
@@ -219,6 +229,9 @@ private:
     /// Explicit-start benchmark capture. Allocated once, empty until a capture
     /// begins, so it costs nothing while disabled.
     std::unique_ptr<BenchmarkRecorder> m_benchmarkRecorder;
+    /// The v0.7.8 render core. Owned here so its lifecycle follows the engine;
+    /// the GL backend is NOT owned (the host owns it).
+    std::unique_ptr<renderer::RendererCoordinator> m_renderer;
 
     /// Identity of the current (or last finished) capture. Replaced wholesale
     /// by every startBenchmarkCapture(), so a new capture can never inherit the
@@ -266,6 +279,9 @@ private:
     /// Apply a profile preset and its disclosed consent rule. Only called when
     /// the player selects a mode; it never runs at session start.
     void applyProfileSelection(AdaptiveEngine::PerformanceMode mode);
+    /// Push the saved consent and the mode gates into the render core. The
+    /// renderer never activates itself from this call.
+    void applyRendererConfig();
     /// Complete the capture's metadata from the recorder's final statistics and
     /// the current thermal reading, then seal it. Idempotent.
     void finalizeBenchmarkMetadata();
@@ -321,6 +337,12 @@ public:
     bool active(OptimizationFeature feature) const override;
 
     /// True while the CPU sprite draw fast-path switch is really on.
+    /// The v0.7.8 renderer core. It never draws by itself: the host must bind
+    /// textures and submit frames, and ownership is refused until every gate
+    /// passes. Read-only consumers use the coordinator's own accessors.
+    renderer::RendererCoordinator& renderer() { return *m_renderer; }
+    const renderer::RendererCoordinator& renderer() const { return *m_renderer; }
+
     bool spriteFastPathActive() const { return m_spriteFastPathActive; }
     /// True while the diagnostics workload reduction is really on.
     bool diagnosticsWorkloadActive() const { return m_diagnosticsWorkloadActive; }

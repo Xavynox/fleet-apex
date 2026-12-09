@@ -16,7 +16,8 @@ FleetCore::FleetCore()
     : m_profiler(std::make_unique<Profiler>())
     , m_analyzer(std::make_unique<LevelAnalyzer>())
     , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer))
-    , m_benchmarkRecorder(std::make_unique<BenchmarkRecorder>()) {
+    , m_benchmarkRecorder(std::make_unique<BenchmarkRecorder>())
+    , m_renderer(std::make_unique<renderer::RendererCoordinator>()) {
 }
 
 // The destructor deliberately touches no externally owned object: the timer
@@ -62,6 +63,7 @@ bool FleetCore::initialize() {
     // applied, so the first frame already sees the Lightweight defaults.
     m_modePolicy = modePolicyOf(m_config.operatingMode);
     applyOptimizationPolicy();
+    applyRendererConfig();
 
     m_sessionState = SessionState::NONE;
     m_paused = false;
@@ -395,6 +397,8 @@ void FleetCore::setConfig(const Config& config) {
     // replaced with the default; it is never applied and never removes effects.
     m_config.particleBudget = sanitiseParticleBudgetCap(config.particleBudget);
 
+    applyRendererConfig();
+
     if (m_status == InitStatus::READY) {
         m_profiler->setProfilingEnabled(m_config.enableProfiling);
         m_profiler->setHistorySize(m_config.frameHistorySize);
@@ -481,6 +485,19 @@ void FleetCore::applyProfileSelection(AdaptiveEngine::PerformanceMode mode) {
     if (profile == PerformanceProfile::Balanced) {
         m_config.enableParticleBudget = false;
     }
+}
+
+void FleetCore::applyRendererConfig() {
+    if (!m_renderer) return;
+    renderer::RendererConfig config;
+    // Consent is a player action AND the mode must permit an experimental
+    // action. Neither one alone enables the renderer.
+    const bool experimental = m_modePolicy.experimentalActions;
+    config.gpuRendererEnabled = experimental && m_config.enableGpuObjectRenderer;
+    config.cpuRendererEnabled = experimental && m_config.enableCpuObjectRenderer;
+    config.validationMode = m_config.operatingMode != OperatingMode::Lightweight;
+    config.diagnosticsVisible = m_config.enableRendererDiagnostics;
+    m_renderer->setConfig(config);
 }
 
 void FleetCore::applyOptimizationPolicy() {
@@ -681,6 +698,7 @@ void FleetCore::onLevelLoadStarted(const std::string& levelName, int32_t levelId
     clearPendingTimings();
 
     ++m_sessionGeneration;
+    if (m_renderer) m_renderer->beginSession(m_sessionGeneration);
     m_sessionState = SessionState::LOADING;
     m_sessionLevelId = levelId;
     m_sessionLevelName = levelName;
@@ -800,6 +818,9 @@ void FleetCore::endSessionInternal() {
     }
 
     m_adaptiveEngine->endSession();
+    // The render core keeps no descriptor, layout or dynamic state across a
+    // level boundary; its own generation check makes a stale event harmless.
+    if (m_renderer) m_renderer->endSession();
 
     // A benchmark cannot describe a level that has ended.
     if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();

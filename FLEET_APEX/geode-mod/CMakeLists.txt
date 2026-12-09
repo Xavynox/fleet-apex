@@ -4,7 +4,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.7.7 LANGUAGES CXX)
+project(fleet-apex VERSION 0.7.8 LANGUAGES CXX)
 
 # iOS is an arm64 device target. Xcode's default for an Apple build is a
 # universal arm64;x86_64 binary, which cannot be loaded on a device, so the
@@ -69,6 +69,24 @@ set(APEX_CORE_SOURCES
     src/Engine/ThermalProbe.cpp
 )
 
+# v0.7.8 FLEET Render Core. Geode-free, Cocos2d-free and GL-header-free: the
+# backend receives its GLES entry points from the platform layer, so this code
+# is host-tested and compiles on every target. Shader sources are embedded in
+# GlesComputeBackend.cpp, so the package cannot miss a shader resource file.
+set(APEX_RENDERER_SOURCES
+    src/Engine/Renderer/RenderTypes.cpp
+    src/Engine/Renderer/RenderDescriptorDatabase.cpp
+    src/Engine/Renderer/BatchLayout.cpp
+    src/Engine/Renderer/DynamicStateBridge.cpp
+    src/Engine/Renderer/CpuReferenceRenderer.cpp
+    src/Engine/Renderer/RenderParity.cpp
+    src/Engine/Renderer/GpuCapabilityProbe.cpp
+    src/Engine/Renderer/GlesApi.cpp
+    src/Engine/Renderer/GlesComputeBackend.cpp
+    src/Engine/Renderer/ComputeScheduler.cpp
+    src/Engine/Renderer/RendererCoordinator.cpp
+)
+
 # Header files
 set(APEX_CORE_HEADERS
     include/Engine/Profiler.h
@@ -93,6 +111,21 @@ set(APEX_CORE_HEADERS
     include/Engine/ThermalSource.h
     include/Engine/ThermalProbe.h
     include/APEXMod.h
+)
+
+set(APEX_RENDERER_HEADERS
+    include/Engine/Renderer/RenderTypes.h
+    include/Engine/Renderer/SceneObjectRegistry.h
+    include/Engine/Renderer/RenderDescriptorDatabase.h
+    include/Engine/Renderer/BatchLayout.h
+    include/Engine/Renderer/DynamicStateBridge.h
+    include/Engine/Renderer/CpuReferenceRenderer.h
+    include/Engine/Renderer/RenderParity.h
+    include/Engine/Renderer/GpuCapabilityProbe.h
+    include/Engine/Renderer/GlesApi.h
+    include/Engine/Renderer/GlesComputeBackend.h
+    include/Engine/Renderer/ComputeScheduler.h
+    include/Engine/Renderer/RendererCoordinator.h
 )
 
 # The iOS thermal bridge is Objective-C++ (NSProcessInfo), so the language and
@@ -140,6 +173,7 @@ set(MOD_HEADERS
 
 # Add the engine library
 add_library(fleet-apex-core STATIC ${APEX_CORE_SOURCES} ${APEX_CORE_HEADERS}
+                                   ${APEX_RENDERER_SOURCES} ${APEX_RENDERER_HEADERS}
     ${APEX_IOS_SOURCES} ${APEX_IOS_HEADERS})
 
 target_include_directories(fleet-apex-core PUBLIC

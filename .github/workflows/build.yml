@@ -40,6 +40,20 @@ env:
   # Kept for the selection script, but empty: no target is unverified.
   UNVERIFIED_TARGETS: ''
   MOD_PATH: './FLEET_APEX/geode-mod'
+  # v0.7.8 FLEET Render Core. Any suite that links FleetCore needs these,
+  # because the core owns the renderer coordinator.
+  RENDERER_SOURCES: >-
+    src/Engine/Renderer/RenderTypes.cpp
+    src/Engine/Renderer/RenderDescriptorDatabase.cpp
+    src/Engine/Renderer/BatchLayout.cpp
+    src/Engine/Renderer/DynamicStateBridge.cpp
+    src/Engine/Renderer/CpuReferenceRenderer.cpp
+    src/Engine/Renderer/RenderParity.cpp
+    src/Engine/Renderer/GpuCapabilityProbe.cpp
+    src/Engine/Renderer/GlesApi.cpp
+    src/Engine/Renderer/GlesComputeBackend.cpp
+    src/Engine/Renderer/ComputeScheduler.cpp
+    src/Engine/Renderer/RendererCoordinator.cpp
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -154,9 +168,20 @@ jobs:
             src/Engine/ProcessMemorySource.cpp
             src/Engine/ThermalSource.cpp
             src/Engine/ThermalProbe.cpp
+            src/Engine/Renderer/RenderTypes.cpp
+            src/Engine/Renderer/RenderDescriptorDatabase.cpp
+            src/Engine/Renderer/BatchLayout.cpp
+            src/Engine/Renderer/DynamicStateBridge.cpp
+            src/Engine/Renderer/CpuReferenceRenderer.cpp
+            src/Engine/Renderer/RenderParity.cpp
+            src/Engine/Renderer/GpuCapabilityProbe.cpp
+            src/Engine/Renderer/GlesApi.cpp
+            src/Engine/Renderer/GlesComputeBackend.cpp
+            src/Engine/Renderer/ComputeScheduler.cpp
+            src/Engine/Renderer/RendererCoordinator.cpp
           )
 
-          EXPECTED=17
+          EXPECTED=28
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1
@@ -393,6 +418,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp \
@@ -445,6 +471,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp \
@@ -523,6 +550,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp \
@@ -587,6 +615,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
@@ -635,6 +664,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
@@ -660,6 +690,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \
@@ -667,6 +698,22 @@ jobs:
             tests/real_optimization_tests.cpp \
             -o "${RUNNER_TEMP}/real_optimization_tests"
           "${RUNNER_TEMP}/real_optimization_tests"
+
+      - name: Build and run FLEET render core tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.8 renderer's deterministic half: stable handles, descriptor
+          # validation, frozen batch order, dirty-state journals and resync,
+          # CPU reference transforms/colour/culling, CPU-vs-GPU parity,
+          # capability rules (GLES 2/3.0/3.1), hybrid scheduling, the GLES
+          # backend against a MOCK driver, and the ownership transition table.
+          # No real GPU, driver or device is involved.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            ${RENDERER_SOURCES} \
+            tests/renderer_core_tests.cpp \
+            -o "${RUNNER_TEMP}/renderer_core_tests"
+          "${RUNNER_TEMP}/renderer_core_tests"
 
       - name: Build and run operating mode tests
         working-directory: ${{ env.MOD_PATH }}
@@ -681,6 +728,7 @@ jobs:
             src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
             src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
             src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
             src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
             src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
             src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \

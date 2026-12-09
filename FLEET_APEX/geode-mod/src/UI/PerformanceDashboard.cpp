@@ -404,6 +404,7 @@ void PerformanceDashboard::rebuild(const ui::DashboardModel& model, RebuildReaso
     addBenchmarkBlock();
     addCampaignBlock();
     addGpuComputeBlock();
+    addGpuRendererBlock();
 
     addHeader(model.planned.title);
     for (const auto& metric : model.planned.metrics) {
@@ -1920,6 +1921,64 @@ void PerformanceDashboard::addGpuComputeBlock() {
         auto* note = ui::makeLabel(
             "No compute-capable backend is reachable from the game's own render "
             "context; nothing is offloaded and no GPU time is claimed.",
+            0.24f);
+        if (note) {
+            note->setColor(ui::colorDim());
+            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+            m_layout->addChild(note, 2);
+        }
+        m_cursor += 14.f;
+    }
+}
+
+void PerformanceDashboard::addGpuRendererBlock() {
+    addHeader("FLEET GPU RENDERER");
+
+    if (!m_core) {
+        addHeader("RENDERER UNAVAILABLE");
+        return;
+    }
+    const auto& renderer = m_core->renderer();
+    const auto& stats = renderer.stats();
+    const auto& capability = renderer.capability();
+
+    auto addTruthRow = [this](const char* label, const std::string& value) {
+        auto* text = ui::makeLabel(label, 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
+        }
+        auto* right = ui::makeRightLabel(value.c_str(), 0.35f);
+        if (right) {
+            right->setColor(ui::colorDim());
+            right->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(right, 2);
+        }
+        m_cursor += 20.f;
+    };
+
+    addTruthRow("OWNER", fleetapex::renderer::ownershipId(renderer.ownership()));
+    addTruthRow("EXECUTION", renderer.gpuExecutionStatus());
+    addTruthRow("TIER", fleetapex::renderer::tierId(renderer.activeTier()));
+    addTruthRow("CONTEXT", capability.probed ? (capability.strings.version.empty()
+                                                   ? std::string("PROBED")
+                                                   : capability.strings.version)
+                                             : std::string("NOT PROBED"));
+    addTruthRow("COMPUTE", capability.computeUsable() ? "USABLE" : "UNAVAILABLE");
+    addTruthRow("PIPELINE", renderer.backendStatusText());
+    addTruthRow("GPU SPRITES", "NOT MEASURED");
+    addTruthRow("PARITY", stats.hasParityResult
+                              ? (stats.parityFailures > 0 ? "FAILED" : "PASSED")
+                              : "NOT RUN");
+    addTruthRow("BLOCKER", renderer.activationBlocker().empty()
+                               ? std::string("NONE")
+                               : renderer.activationBlocker());
+
+    {
+        auto* note = ui::makeLabel(
+            "Read-only. GPU ownership needs a probed context, a ready pipeline, "
+            "bound textures and a passing parity gate; otherwise vanilla draws.",
             0.24f);
         if (note) {
             note->setColor(ui::colorDim());

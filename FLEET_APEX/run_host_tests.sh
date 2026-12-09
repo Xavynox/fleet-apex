@@ -9,7 +9,10 @@ mkdir -p "$OUT"
 cd "$MOD" || exit 1
 
 F="-std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI"
-CORE="src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp"
+# v0.7.8 FLEET Render Core. FleetCore owns the coordinator, so every suite that
+# links the core needs these translation units.
+RENDERER="src/Engine/Renderer/RenderTypes.cpp src/Engine/Renderer/RenderDescriptorDatabase.cpp src/Engine/Renderer/BatchLayout.cpp src/Engine/Renderer/DynamicStateBridge.cpp src/Engine/Renderer/CpuReferenceRenderer.cpp src/Engine/Renderer/RenderParity.cpp src/Engine/Renderer/GpuCapabilityProbe.cpp src/Engine/Renderer/GlesApi.cpp src/Engine/Renderer/GlesComputeBackend.cpp src/Engine/Renderer/ComputeScheduler.cpp src/Engine/Renderer/RendererCoordinator.cpp"
+CORE="$RENDERER src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp"
 # v0.7.7 campaign/comparison/export components: Geode-free, host-testable.
 CAMPAIGN="src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp"
 
@@ -68,6 +71,9 @@ run_suite benchmark_campaign "$CAMPAIGN" tests/benchmark_campaign_tests.cpp
 run_suite benchmark_comparison "$CAMPAIGN src/Engine/BenchmarkComparison.cpp" tests/benchmark_comparison_tests.cpp
 # v0.7.7 phase 3: capability taxonomy, truthful analysis, GPU backend report.
 run_suite real_optimization "$CORE" tests/real_optimization_tests.cpp
+# v0.7.8 render core: descriptors, layout, dynamic state, reference, parity,
+# capability rules, scheduling, mock-driver backend and ownership.
+run_suite render_core "$RENDERER" tests/renderer_core_tests.cpp
 # Host microbenchmarks are a separate executable, but their DETERMINISTIC
 # assertions (schema, iteration counts, warm-up exclusion) belong in the total.
 # Their wall-clock numbers never fail a build.

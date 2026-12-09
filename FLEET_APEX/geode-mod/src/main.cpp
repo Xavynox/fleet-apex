@@ -215,6 +215,15 @@ $on_mod(Loaded) {
                   kUiLog, ui::current().particleBudgetEnabled,
                   ui::current().particleBudgetCap,
                   g_core->particleBudgetSupported());
+        // v0.7.8: state the renderer's real position once at load. It is a
+        // SUBSYSTEM in this build: no Geometry Dash sprite is collected into a
+        // descriptor and no frame is submitted, so the owner is VANILLA. The
+        // log says exactly that instead of implying a GPU renderer is running.
+        log::info("{} mod: renderer consent gpu={} cpu={}; owner={}; context={}; scene-binding=DISABLED",
+                  kUiLog, g_core->getConfig().enableGpuObjectRenderer ? "on" : "off",
+                  g_core->getConfig().enableCpuObjectRenderer ? "on" : "off",
+                  fleetapex::renderer::ownershipId(g_core->renderer().ownership()),
+                  g_core->renderer().capabilityProbed() ? "PROBED" : "NOT PROBED");
         log::info("{} mod: engine initialized successfully", kUiLog);
         log::info("{} mod: thermal source supported={}", kUiLog,
                   g_thermalSource.supported());
