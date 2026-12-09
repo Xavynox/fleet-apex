@@ -25,6 +25,24 @@ reduction is claimed anywhere; the capability audit in
 `FLEET_APEX/docs/V0.7.7_IMPLEMENTATION_REPORT.md` records what was and was not
 done.
 
+## Render architecture work (v0.7.8)
+
+Branch `feature/v0.7.8-gpu-object-renderer` supersedes the v0.7.7 candidate and
+adds the **FLEET Render Core**: stable object handles, validated sprite
+descriptors, a frozen batch order, bounded incremental state with resynchronization,
+a CPU reference renderer, a CPU/GPU parity gate, a rule-based context capability
+probe, a GLES 3.1 compute backend that takes its entry points from a function
+table, a hybrid scheduler and a checked render-ownership state machine. The
+pause-menu dashboard gains a read-only **FLEET GPU RENDERER** section.
+
+**Nothing claims a GPU renderer is running.** In this build the renderer is not
+bound to the game's live draw path: no sprite descriptor is collected, no vanilla
+draw is suppressed and no frame is submitted. The owner is `VANILLA_OWNED`, so
+Geometry Dash renders exactly as before. No device ran this build, no shader was
+compiled by a driver and no frame-time comparison exists. Status:
+**GPU RENDERER IMPLEMENTED - DEVICE VERIFICATION PENDING**. See
+`FLEET_APEX/docs/V0.7.8_RENDERER_IMPLEMENTATION_REPORT.md` for the exact blockers.
+
 ## Real optimisation audit (v0.7.7 phase 3)
 
 Every capability is now sorted into one fixed category — **game workload** (it

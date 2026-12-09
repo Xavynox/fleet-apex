@@ -3,6 +3,14 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
+v0.7.8 adds the **FLEET Render Core**: an independent object-rendering
+architecture with sprite descriptors, a frozen draw order, bounded incremental
+state, a CPU reference, a CPU/GPU parity gate, a GLES 3.1 compute backend and a
+checked render-ownership state machine. It is **not bound to the game's draw
+path** in this build, so the game still renders exactly as before; the renderer
+is a tested subsystem waiting for device verification, not a running GPU
+renderer. Nothing here claims an FPS gain.
+
 v0.7.7 makes the mod itself lightweight and makes every switch honest. It adds
 three **operational modes**, and the mode is a real runtime gate, not a label:
 

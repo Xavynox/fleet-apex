@@ -1,3 +1,31 @@
+## v0.7.8 (candidate) — FLEET Render Core, GPU compute backend
+
+**Architecture work, not a performance release.** No FPS claim, no device test, no
+shader compiled by a driver.
+
+- **New `fleetapex::renderer` subsystem:** stable handles with generations,
+  validated sprite descriptors, a deterministic batch layout, a bounded dirty-state
+  journal with overflow → resynchronization, a CPU reference renderer, a CPU/GPU
+  parity checker, a capability probe, a GLES 3.1 backend, a hybrid scheduler and a
+  checked ownership state machine.
+- **GLES backend:** two dispatches (transform/visibility/colour, then ordered
+  per-batch compaction) and one instanced draw per batch with GPU-written counts.
+  No readback, no `glFinish`, no CPU wait; a busy frame slot fails over instead of
+  blocking.
+- **Honest capability model:** GLES 2/3.0 contexts, missing entry points, zero SSBO
+  bindings and a missing instanced draw path are all refusals with a reason. A
+  Mali-G52 name is not evidence.
+- **Live binding is NOT implemented.** No Geometry Dash sprite is collected, no
+  vanilla draw is suppressed and no frame is submitted, so ownership stays
+  `VANILLA_OWNED` and the game renders exactly as in v0.7.7.
+- **Dashboard:** read-only `FLEET GPU RENDERER` section reports the owner, tier,
+  context state, pipeline state, parity result and the exact blocker. It never
+  shows GPU ACTIVE while vanilla draws.
+- **Tests:** new `render_core` suite with 2,369 checks, including a mock-driver
+  backend. Host total: 19 suites, 7,810 checks, 0 failures.
+
+---
+
 ## v0.7.7 (candidate) — operational modes, honest capability taxonomy
 
 **Phase 3 of v0.7.7 (real optimisation audit).** No new optimisation was invented.
