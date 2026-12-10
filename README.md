@@ -43,6 +43,22 @@ compiled by a driver and no frame-time comparison exists. Status:
 **GPU RENDERER IMPLEMENTED - DEVICE VERIFICATION PENDING**. See
 `FLEET_APEX/docs/V0.7.8_RENDERER_IMPLEMENTATION_REPORT.md` for the exact blockers.
 
+Phases 2-6 add the geometry side: observation-only Cocos2d batch hooks, an owned
+atlas adapter, a per-batch ownership table, an offscreen shadow pass and one
+opt-in single-batch replacement. Every one of those paths is OFF by default, the
+visible frame stays the game's own, and no device evidence exists for any of them.
+The six phase reports start at `FLEET_APEX/docs/V0.7.8_EVIDENCE_LEDGER.md`.
+
+A runtime **GL device diagnostic** is now part of that section: `RUN GL PROBE`
+runs on the game's render thread, reads the real driver strings, extensions,
+compute/SSBO limits and resolved entry points, compiles the renderer's three
+programs, runs one bounded compute dispatch with a verified readback and writes
+`gl-diagnostics/fleet-gl-diagnostics.txt` in the mod save folder. It changes no
+renderer ownership. An Android ARM64 package is built at
+`FLEET_APEX/release/fleet-apex-v0.7.8-android64.geode`; the probe has **not**
+run on a phone yet, so no device result exists. Install and trigger steps are in
+`FLEET_APEX/docs/V0.7.8_DEVICE_PROBE.md`.
+
 ## Real optimisation audit (v0.7.7 phase 3)
 
 Every capability is now sorted into one fixed category — **game workload** (it
