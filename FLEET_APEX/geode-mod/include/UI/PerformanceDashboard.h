@@ -128,6 +128,22 @@ private:
         CCMenuItemSpriteExtra* deleteButton = nullptr;
     };
 
+    /// v0.7.8 runtime GL diagnostic block. Nodes are created once per rebuild
+    /// and only their strings are rewritten, so a probe result cannot rebuild
+    /// the panel.
+    struct GlProbeNodes {
+        cocos2d::CCLabelBMFont* state = nullptr;
+        cocos2d::CCLabelBMFont* version = nullptr;
+        cocos2d::CCLabelBMFont* renderer = nullptr;
+        cocos2d::CCLabelBMFont* glsl = nullptr;
+        cocos2d::CCLabelBMFont* dispatch = nullptr;
+        cocos2d::CCLabelBMFont* failure = nullptr;
+        cocos2d::CCLabelBMFont* logPath = nullptr;
+        cocos2d::CCLabelBMFont* note = nullptr;
+        CCMenuItemSpriteExtra* runButton = nullptr;
+        CCMenuItemSpriteExtra* exportButton = nullptr;
+    };
+
     struct GraphNodes {
         cocos2d::CCDrawNode* grid = nullptr;
         cocos2d::CCDrawNode* data = nullptr;
@@ -186,6 +202,11 @@ private:
     ui::GraphFrameSignature m_graphSignature;
 
     BenchmarkNodes m_benchmark;
+
+    // --- v0.7.8 GL diagnostic -------------------------------------------
+    GlProbeNodes m_gl;
+    /// Short, player-facing result of the last probe or export action.
+    std::string m_glNote;
 
     // --- v0.7.7 campaigns ------------------------------------------------
     std::unique_ptr<CampaignStore> m_campaignStore;
@@ -251,6 +272,10 @@ private:
     /// owner and the exact blocker; it never shows GPU ACTIVE while the CPU
     /// still draws the objects.
     void addGpuRendererBlock();
+    /// Rewrites the GL diagnostic rows in place. Never rebuilds.
+    void refreshGlProbeBlock();
+    void onRunGlProbe(cocos2d::CCObject* sender);
+    void onExportGlDiagnostic(cocos2d::CCObject* sender);
     void refreshCampaignBlock();
     void ensureCampaignStore();
     Campaign* selectedCampaign();

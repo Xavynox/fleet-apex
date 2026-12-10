@@ -21,11 +21,18 @@
  */
 
 #include "Engine/Renderer/BatchLayout.h"
+#include "Engine/Renderer/BatchObservation.hpp"
+#include "Engine/Renderer/BatchOwnership.hpp"
+#include "Engine/Renderer/CocosBatchAdapter.hpp"
+#include "Engine/Renderer/RendererBackendSelection.hpp"
+#include "Engine/Renderer/RendererBenchmark.hpp"
+#include "Engine/Renderer/ShadowRenderer.hpp"
 #include "Engine/Renderer/ComputeScheduler.h"
 #include "Engine/Renderer/CpuReferenceRenderer.h"
 #include "Engine/Renderer/DynamicStateBridge.h"
 #include "Engine/Renderer/GlesApi.h"
 #include "Engine/Renderer/GlesComputeBackend.h"
+#include "Engine/Renderer/GlesDiagnostics.h"
 #include "Engine/Renderer/GpuCapabilityProbe.h"
 #include "Engine/Renderer/RenderDescriptorDatabase.h"
 #include "Engine/Renderer/RenderParity.h"
@@ -35,6 +42,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -1139,6 +1149,538 @@ void testCoordinatorGpuGate() {
     backend.shutdown();
 }
 
+// ---------------------------------------------------------------------------
+// Runtime GL diagnostic: a second mock driver that answers like a complete
+// GLES 3.2 device. Nothing here proves a real driver accepts the shaders.
+// ---------------------------------------------------------------------------
+struct DiagMock {
+    std::string version = "OpenGL ES 3.2 v1.r32p1-01eac0";
+    std::string vendor = "ARM";
+    std::string renderer = "Mali-G52";
+    std::string shadingLanguage = "OpenGL ES GLSL ES 3.20";
+    bool compileFails = false;
+    bool linkFails = false;
+    bool fenceSignalled = true;
+    bool outputMismatch = false;
+    bool queryError = false;
+    int dispatches = 0;
+    int programsDeleted = 0;
+    int shadersDeleted = 0;
+    int buffersDeleted = 0;
+    uint32_t buffer[kGlDispatchTestElements] = {0, 0, 0, 0, 0, 0, 0, 0};
+    GlSizeiptr bufferBytes = 0;
+    GlUint boundBuffer = 0;
+    unsigned nextBuffer = 400;
+    unsigned nextShader = 10;
+    unsigned nextProgram = 700;
+};
+
+DiagMock g_diag;
+
+const char* const kDiagExtensions[] = {"GL_EXT_multi_draw_indirect",
+                                       "GL_EXT_disjoint_timer_query", "GL_OES_rgb8_rgba8"};
+
+const GlChar* diagGetString(GlEnum name) {
+    switch (name) {
+        case kGlVendor: return g_diag.vendor.c_str();
+        case kGlRenderer: return g_diag.renderer.c_str();
+        case kGlVersion: return g_diag.version.c_str();
+        case kGlShadingLanguageVersion: return g_diag.shadingLanguage.c_str();
+        case kGlExtensions:
+            return "GL_EXT_multi_draw_indirect GL_EXT_disjoint_timer_query GL_OES_rgb8_rgba8";
+        default: return "";
+    }
+}
+
+const GlChar* diagGetStringi(GlEnum name, GlUint index) {
+    if (name != kGlExtensions) return "";
+    if (index >= 3) return "";
+    return kDiagExtensions[index];
+}
+
+void diagGetIntegerv(GlEnum pname, GlInt* out) {
+    if (out == nullptr) return;
+    switch (pname) {
+        case kGlNumExtensions: *out = 3; return;
+        case kGlMaxComputeWorkGroupCount:
+            out[0] = 65535;
+            out[1] = 65535;
+            out[2] = 65535;
+            return;
+        case kGlMaxComputeWorkGroupSize:
+            out[0] = 128;
+            out[1] = 128;
+            out[2] = 64;
+            return;
+        case kGlMaxComputeWorkGroupInvocations: *out = 128; return;
+        case kGlMaxShaderStorageBufferBindings: *out = 8; return;
+        case kGlMaxShaderStorageBlockSize: *out = 65536; return;
+        case kGlMaxComputeShaderStorageBlocks: *out = 8; return;
+        case kGlMaxCombinedShaderStorageBlocks: *out = 16; return;
+        case kGlMaxTextureSize: *out = 8192; return;
+        case kGlMaxVertexAttribs: *out = 16; return;
+        case kGlMaxVertexTextureImageUnits: *out = 16; return;
+        case kGlMaxSamples: *out = 4; return;
+        case kGlMajorVersion: *out = 3; return;
+        case kGlMinorVersion: *out = 2; return;
+        case kGlCurrentProgram: *out = 0; return;
+        case kGlShaderStorageBufferBinding: *out = static_cast<GlInt>(g_diag.boundBuffer); return;
+        case kGlVertexArrayBinding: *out = 0; return;
+        default: *out = 0; return;
+    }
+}
+
+GlEnum diagGetError() { return g_diag.queryError ? 0x0500u : kGlNoError; }
+
+GlUint diagCreateShader(GlEnum) { return g_diag.nextShader++; }
+void diagShaderSource(GlUint, GlSizei, const GlChar* const*, const GlInt*) {}
+void diagCompileShader(GlUint) {}
+void diagGetShaderiv(GlUint, GlEnum pname, GlInt* out) {
+    if (out == nullptr) return;
+    *out = (pname == kGlCompileStatus && g_diag.compileFails) ? 0 : 1;
+}
+void diagGetShaderInfoLog(GlUint, GlSizei, GlSizei* written, GlChar* log) {
+    if (written != nullptr) *written = 0;
+    if (log != nullptr) log[0] = '\0';
+}
+void diagDeleteShader(GlUint) { ++g_diag.shadersDeleted; }
+GlUint diagCreateProgram() { return g_diag.nextProgram++; }
+void diagAttachShader(GlUint, GlUint) {}
+void diagLinkProgram(GlUint) {}
+void diagGetProgramiv(GlUint, GlEnum pname, GlInt* out) {
+    if (out == nullptr) return;
+    *out = (pname == kGlLinkStatus && g_diag.linkFails) ? 0 : 1;
+}
+void diagGetProgramInfoLog(GlUint, GlSizei, GlSizei* written, GlChar* log) {
+    if (written != nullptr) *written = 0;
+    if (log != nullptr) log[0] = '\0';
+}
+void diagUseProgram(GlUint) {}
+void diagDeleteProgram(GlUint) { ++g_diag.programsDeleted; }
+void diagGenBuffers(GlSizei n, GlUint* out) {
+    if (out == nullptr) return;
+    for (GlSizei i = 0; i < n; ++i) out[i] = g_diag.nextBuffer + static_cast<GlUint>(i);
+    g_diag.nextBuffer += static_cast<unsigned>(n);
+}
+void diagBindBuffer(GlEnum, GlUint buffer) { g_diag.boundBuffer = buffer; }
+void diagBufferData(GlEnum, GlSizeiptr size, const void* data, GlEnum) {
+    g_diag.bufferBytes = size;
+    if (data != nullptr && size <= static_cast<GlSizeiptr>(sizeof(g_diag.buffer))) {
+        std::memcpy(g_diag.buffer, data, static_cast<size_t>(size));
+    }
+}
+void diagBufferSubData(GlEnum, GlIntptr, GlSizeiptr, const void*) {}
+void diagDeleteBuffers(GlSizei n, const GlUint*) { g_diag.buffersDeleted += n; }
+void diagBindBufferBase(GlEnum, GlUint, GlUint) {}
+void diagDispatchCompute(GlUint, GlUint, GlUint) {
+    ++g_diag.dispatches;
+    if (g_diag.outputMismatch) return;
+    for (uint32_t i = 0; i < kGlDispatchTestElements; ++i) {
+        g_diag.buffer[i] = g_diag.buffer[i] * 3u + 1u;
+    }
+}
+void diagMemoryBarrier(GlBitfield) {}
+GlSyncPtr diagFenceSync(GlEnum, GlBitfield) {
+    return reinterpret_cast<GlSyncPtr>(static_cast<std::uintptr_t>(0x2));
+}
+GlEnum diagClientWaitSync(GlSyncPtr, GlBitfield, GlUint64) {
+    return g_diag.fenceSignalled ? kGlConditionSatisfied : 0u;
+}
+void diagDeleteSync(GlSyncPtr) {}
+void diagGenVertexArrays(GlSizei n, GlUint* out) {
+    if (out == nullptr) return;
+    for (GlSizei i = 0; i < n; ++i) out[i] = 900u;
+}
+void diagBindVertexArray(GlUint) {}
+void diagDeleteVertexArrays(GlSizei, const GlUint*) {}
+void diagDrawArraysInstanced(GlEnum, GlInt, GlSizei, GlSizei) {}
+void diagGetBufferSubData(GlEnum, GlIntptr, GlSizeiptr size, void* out) {
+    if (out == nullptr) return;
+    const size_t bytes = static_cast<size_t>(size) < sizeof(g_diag.buffer)
+                             ? static_cast<size_t>(size)
+                             : sizeof(g_diag.buffer);
+    std::memcpy(out, g_diag.buffer, bytes);
+}
+
+GlesApi makeDiagnosticApi() {
+    GlesApi api;
+    api.GetString = diagGetString;
+    api.GetStringi = diagGetStringi;
+    api.GetIntegerv = diagGetIntegerv;
+    api.GetError = diagGetError;
+    api.GetBufferSubData = diagGetBufferSubData;
+    api.CreateShader = diagCreateShader;
+    api.ShaderSource = diagShaderSource;
+    api.CompileShader = diagCompileShader;
+    api.GetShaderiv = diagGetShaderiv;
+    api.GetShaderInfoLog = diagGetShaderInfoLog;
+    api.DeleteShader = diagDeleteShader;
+    api.CreateProgram = diagCreateProgram;
+    api.AttachShader = diagAttachShader;
+    api.LinkProgram = diagLinkProgram;
+    api.GetProgramiv = diagGetProgramiv;
+    api.GetProgramInfoLog = diagGetProgramInfoLog;
+    api.UseProgram = diagUseProgram;
+    api.DeleteProgram = diagDeleteProgram;
+    api.GenBuffers = diagGenBuffers;
+    api.BindBuffer = diagBindBuffer;
+    api.BufferData = diagBufferData;
+    api.BufferSubData = diagBufferSubData;
+    api.DeleteBuffers = diagDeleteBuffers;
+    api.BindBufferBase = diagBindBufferBase;
+    api.DispatchCompute = diagDispatchCompute;
+    api.MemoryBarrier = diagMemoryBarrier;
+    api.FenceSync = diagFenceSync;
+    api.ClientWaitSync = diagClientWaitSync;
+    api.DeleteSync = diagDeleteSync;
+    api.GenVertexArrays = diagGenVertexArrays;
+    api.BindVertexArray = diagBindVertexArray;
+    api.DeleteVertexArrays = diagDeleteVertexArrays;
+    api.DrawArraysInstanced = diagDrawArraysInstanced;
+    return api;
+}
+
+GlProbeConfig diagConfig() {
+    GlProbeConfig config;
+    config.fenceWaitNs = 50000000ull;
+    return config;
+}
+
+class FakeGlRuntime : public IGlesRuntime {
+public:
+    FakeGlRuntime() { entryPoints = makeDiagnosticApi(); }
+
+    bool loaded() const override { return isLoaded; }
+    const std::string& loadStatus() const override { return status; }
+    GlContextIdentity currentContext() const override { return context; }
+    const GlesApi& api() const override { return entryPoints; }
+    std::string platformLine() const override { return "fake test runtime"; }
+
+    bool isLoaded = true;
+    std::string status = "LOADED";
+    GlContextIdentity context;
+    GlesApi entryPoints;
+};
+
+void resetDiagMock() {
+    g_diag = DiagMock();
+}
+
+void testGlDiagnosticsPass() {
+    g_currentTest = "gl-diagnostics-pass";
+    resetDiagMock();
+
+    GlDiagnosticReport report;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), report);
+
+    CHECK(report.contextValid);
+    CHECK(report.passed());
+    CHECK(report.failureReason.empty());
+    CHECK(report.strings.version == g_diag.version);
+    CHECK(report.strings.vendor == "ARM");
+    CHECK(report.strings.renderer == "Mali-G52");
+    CHECK(report.strings.shadingLanguage.find("GLSL") != std::string::npos);
+    CHECK(report.extensionCount == 3);
+    CHECK(report.extensions.size() == 7);
+    CHECK(report.extensions[0].name == "GL_EXT_multi_draw_indirect");
+    CHECK(report.extensions[0].present);
+    CHECK(!report.extensions[3].present);   // GL_OES_texture_float absent
+    CHECK(report.computeLimits.maxWorkGroupSize[0] == 128);
+    CHECK(report.computeLimits.maxShaderStorageBufferBindings == 8);
+    CHECK(report.limits.maxTextureSize == 8192);
+    CHECK(report.functionChecks.size() == 28);
+    CHECK(report.capability.computeUsable());
+    CHECK(report.capability.drawStrategy == GpuCapability::DrawStrategy::InstancedCollapse);
+    CHECK(report.shaders.size() == 3);
+    for (const GlShaderCheck& check : report.shaders) {
+        CHECK(check.compiled);
+        CHECK(check.linked);
+    }
+    CHECK(report.dispatch.attempted);
+    CHECK(report.dispatch.completed);
+    CHECK(report.dispatch.passed);
+    CHECK(report.dispatch.elements == kGlDispatchTestElements);
+    CHECK(report.dispatch.localSize == kGlDispatchTestElements);
+    CHECK(report.dispatch.groups == 1);
+    CHECK(report.dispatch.observed[0] == 4);
+    CHECK(report.dispatch.observed[1] == 7);
+    CHECK(report.dispatch.observed[7] == 52);
+    CHECK(g_diag.dispatches == 1);
+    CHECK(report.glErrors == 0);
+    CHECK(report.shaderVersionTag == GlesComputeBackend::shaderVersionTag());
+
+    const std::string text = buildGlDiagnosticLog(report, GlContextIdentity(), "TEST-TIME");
+    CHECK(text.find("FLEET APEX - OPENGL ES RUNTIME DIAGNOSTIC") == 0);
+    CHECK(text.find("RESULT: PASSED") != std::string::npos);
+    CHECK(text.find("GL_VERSION: " + g_diag.version) != std::string::npos);
+    CHECK(text.find("GL_RENDERER: Mali-G52") != std::string::npos);
+    CHECK(text.find("GL_MAX_COMPUTE_WORK_GROUP_SIZE: 128 128 64") != std::string::npos);
+    CHECK(text.find("glDispatchCompute: PRESENT" ) != std::string::npos);
+    CHECK(text.find("observed: 4 7 10 16 22 34 40 52") != std::string::npos);
+    CHECK(text.find("VANILLA_OWNED") != std::string::npos);
+}
+
+void testGlDiagnosticsFailures() {
+    g_currentTest = "gl-diagnostics-failures";
+
+    // A compute shader that does not compile names the program.
+    resetDiagMock();
+    g_diag.compileFails = true;
+    GlDiagnosticReport compileReport;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), compileReport);
+    CHECK(!compileReport.passed());
+    CHECK(compileReport.failureReason.find("transform (compute)") != std::string::npos);
+    CHECK(compileReport.failureReason.find("DID NOT COMPILE") != std::string::npos);
+    CHECK(!compileReport.dispatch.passed);
+
+    // A link failure is reported as a link failure, not as a compile failure.
+    resetDiagMock();
+    g_diag.linkFails = true;
+    GlDiagnosticReport linkReport;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), linkReport);
+    CHECK(!linkReport.passed());
+    CHECK(linkReport.failureReason.find("DID NOT LINK") != std::string::npos);
+
+    // A fence that never signals is a bounded timeout, never a block.
+    resetDiagMock();
+    g_diag.fenceSignalled = false;
+    GlDiagnosticReport fenceReport;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), fenceReport);
+    CHECK(!fenceReport.passed());
+    CHECK(fenceReport.dispatch.attempted);
+    CHECK(!fenceReport.dispatch.completed);
+    CHECK(fenceReport.dispatch.failure.find("DID NOT SIGNAL") != std::string::npos);
+
+    // Wrong bytes are caught by the value comparison.
+    resetDiagMock();
+    g_diag.outputMismatch = true;
+    GlDiagnosticReport mismatchReport;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), mismatchReport);
+    CHECK(!mismatchReport.passed());
+    CHECK(mismatchReport.dispatch.attempted);
+    CHECK(!mismatchReport.dispatch.passed);
+    CHECK(mismatchReport.dispatch.failure.find("DID NOT MATCH") != std::string::npos);
+
+    // A GL error raised by the probe's own calls is reported.
+    resetDiagMock();
+    g_diag.queryError = true;
+    GlDiagnosticReport errorReport;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), errorReport);
+    CHECK(!errorReport.passed());
+    CHECK(errorReport.failureReason.find("GL ERROR") != std::string::npos);
+}
+
+void testGlDiagnosticsContextRules() {
+    g_currentTest = "gl-diagnostics-context-rules";
+
+    // An ES 3.0 context cannot run compute, and the report says which version.
+    resetDiagMock();
+    g_diag.version = "OpenGL ES 3.0 v1.r16p0";
+    GlDiagnosticReport es30;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), es30);
+    CHECK(!es30.passed());
+    CHECK(!es30.capability.computeUsable());
+    CHECK(es30.failureReason.find("OPENGL ES 3.0") != std::string::npos);
+    CHECK(!es30.dispatch.attempted);
+    CHECK(es30.dispatch.failure.find("SKIPPED") != std::string::npos);
+    CHECK(es30.shaders.size() == 3);
+    CHECK(es30.shaders[0].infoLog.find("SKIPPED") != std::string::npos);
+
+    // A missing readback entry point skips only the dispatch test.
+    resetDiagMock();
+    GlesApi noReadback = makeDiagnosticApi();
+    noReadback.GetBufferSubData = nullptr;
+    GlDiagnosticReport noReadbackReport;
+    runGlesContextDiagnostics(noReadback, diagConfig(), noReadbackReport);
+    CHECK(noReadbackReport.capability.computeUsable());
+    CHECK(!noReadbackReport.dispatch.attempted);
+    CHECK(noReadbackReport.dispatch.failure.find("glGetBufferSubData") != std::string::npos);
+    CHECK(noReadbackReport.passed());
+
+    // No query entry points at all is an explicit failure, not an empty pass.
+    GlesApi empty;
+    GlDiagnosticReport emptyReport;
+    runGlesContextDiagnostics(empty, diagConfig(), emptyReport);
+    CHECK(!emptyReport.passed());
+    CHECK(!emptyReport.contextValid);
+    CHECK(emptyReport.failureReason.find("glGetString") != std::string::npos);
+}
+
+void testGlDiagnosticRunnerAndCache() {
+    g_currentTest = "gl-diagnostic-runner";
+    resetDiagMock();
+
+    FakeGlRuntime runtime;
+    GlDiagnosticRunner runner;
+    runner.setRuntime(&runtime);
+
+    // A request alone runs nothing: the render thread must service it.
+    runner.request();
+    CHECK(runner.pending());
+    CHECK(runner.outcome().state == GlProbeState::Pending);
+
+    // Without a current context the probe refuses rather than guessing.
+    std::string error;
+    CHECK(runner.service(&error));
+    CHECK(runner.outcome().state == GlProbeState::Failed);
+    CHECK(runner.outcome().failureReason.find("NO CURRENT GL CONTEXT") != std::string::npos);
+    CHECK(!runner.outcome().contextValid);
+    CHECK(runner.outcome().runs == 0);
+
+    // With a context the probe runs once.
+    runtime.context.valid = true;
+    runtime.context.eglDisplay = reinterpret_cast<void*>(0x10);
+    runtime.context.eglContext = reinterpret_cast<void*>(0x20);
+    runtime.context.eglSurface = reinterpret_cast<void*>(0x30);
+    runner.request();
+    CHECK(runner.service(&error));
+    CHECK(runner.outcome().state == GlProbeState::Complete);
+    CHECK(runner.outcome().contextValid);
+    CHECK(runner.outcome().contextKey == runtime.context.key());
+    CHECK(!runtime.context.key().empty());
+    CHECK(runner.outcome().runs == 1);
+    CHECK(!runner.outcome().fromCache);
+    CHECK(runner.cache().validFor(runtime.context));
+
+    // The same context is answered from the cache: no second run.
+    runner.request();
+    CHECK(runner.service(&error));
+    CHECK(runner.outcome().fromCache);
+    CHECK(runner.outcome().cacheHits == 1);
+    CHECK(runner.outcome().runs == 1);
+
+    // A different context invalidates the entry and runs again.
+    runtime.context.eglContext = reinterpret_cast<void*>(0x21);
+    runner.request();
+    CHECK(runner.service(&error));
+    CHECK(!runner.outcome().fromCache);
+    CHECK(runner.outcome().runs == 2);
+    CHECK(runner.cache().contextChanges() == 1);
+    CHECK(runner.cache().validFor(runtime.context));
+
+    // An unloaded platform layer refuses with its own reason.
+    FakeGlRuntime unloaded;
+    unloaded.isLoaded = false;
+    unloaded.status = "TEST LOADER UNAVAILABLE";
+    GlDiagnosticRunner other;
+    other.setRuntime(&unloaded);
+    other.request();
+    CHECK(other.service(&error));
+    CHECK(other.outcome().state == GlProbeState::Failed);
+    CHECK(other.outcome().failureReason == "TEST LOADER UNAVAILABLE");
+
+    // No runtime at all is still an honest failure.
+    GlDiagnosticRunner none;
+    none.request();
+    CHECK(none.service(&error));
+    CHECK(none.outcome().failureReason.find("PLATFORM GL LAYER NOT INSTALLED") !=
+          std::string::npos);
+}
+
+void testGlDiagnosticExport() {
+    g_currentTest = "gl-diagnostic-export";
+    resetDiagMock();
+
+    FakeGlRuntime runtime;
+    runtime.context.valid = true;
+    runtime.context.eglDisplay = reinterpret_cast<void*>(0x40);
+    runtime.context.eglContext = reinterpret_cast<void*>(0x41);
+    runtime.context.eglSurface = reinterpret_cast<void*>(0x42);
+
+    GlDiagnosticRunner runner;
+    runner.setRuntime(&runtime);
+    const auto directory = std::filesystem::temp_directory_path() /
+                           "apex-gl-diagnostics-test";
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+    runner.setExportDirectory(directory.string());
+
+    runner.request();
+    CHECK(runner.service(nullptr));
+    CHECK(!runner.outcome().savedPath.empty());
+    CHECK(!runner.logText().empty());
+
+    std::ifstream file(runner.outcome().savedPath, std::ios::binary);
+    CHECK(file.good());
+    std::string content;
+    if (file) {
+        std::string line;
+        while (std::getline(file, line)) {
+            content += line;
+            content += '\n';
+        }
+    }
+    CHECK(content.find("FLEET APEX - OPENGL ES RUNTIME DIAGNOSTIC") != std::string::npos);
+    CHECK(content.find("GL_VERSION: " + g_diag.version) != std::string::npos);
+
+    std::string path;
+    std::string error;
+    CHECK(runner.exportLog(&path, &error));
+    CHECK(path == runner.outcome().savedPath);
+    std::filesystem::remove_all(directory, ec);
+
+    // Export with no report is refused, never an empty file.
+    GlDiagnosticRunner fresh;
+    CHECK(!fresh.exportLog(&path, &error));
+    CHECK(error.find("NO DIAGNOSTIC REPORT") != std::string::npos);
+}
+
+void testGlDiagnosticOwnershipUntouched() {
+    g_currentTest = "gl-diagnostic-ownership";
+    resetDiagMock();
+
+    GlDiagnosticReport report;
+    runGlesContextDiagnostics(makeDiagnosticApi(), diagConfig(), report);
+    CHECK(report.passed());
+
+    // Recording a measured capability is not an activation: ownership stays
+    // vanilla and the frame plan still chooses the vanilla path.
+    RendererCoordinator coordinator;
+    coordinator.beginSession(1);
+    coordinator.setCapability(report.capability);
+    CHECK(coordinator.ownership() == RenderOwnership::VanillaOwned);
+    CHECK(coordinator.capabilityProbed());
+    const RendererCoordinator::FramePlan plan = coordinator.planFrame(false);
+    CHECK(plan.path == ExecutionPath::Vanilla);
+    CHECK(coordinator.ownership() == RenderOwnership::VanillaOwned);
+}
+
+void testGlDiagnosticCacheUnit() {
+    g_currentTest = "gl-diagnostic-cache";
+
+    GlContextIdentity first;
+    first.valid = true;
+    first.eglContext = reinterpret_cast<void*>(0x100);
+    first.eglSurface = reinterpret_cast<void*>(0x200);
+    GlContextIdentity second = first;
+    second.eglContext = reinterpret_cast<void*>(0x101);
+
+    CHECK(!first.key().empty());
+    CHECK(first.sameAs(first));
+    CHECK(!first.sameAs(second));
+    CHECK(GlContextIdentity().key().empty());
+
+    GlDiagnosticCache cache;
+    CHECK(!cache.validFor(first));
+    CHECK(cache.report() == nullptr);
+
+    GlDiagnosticReport report;
+    report.contextValid = true;
+    cache.store(first, report);
+    CHECK(cache.validFor(first));
+    CHECK(!cache.validFor(second));
+    CHECK(cache.report() != nullptr);
+
+    cache.store(second, report);
+    CHECK(cache.contextChanges() == 1);
+    CHECK(cache.validFor(second));
+    CHECK(!cache.validFor(first));
+
+    cache.invalidate();
+    CHECK(!cache.validFor(second));
+    CHECK(cache.invalidations() == 1);
+}
+
 void testStatusStrings() {
     g_currentTest = "status-strings";
     CHECK(std::string(tierId(RendererTier::Gles31Compute)) == "TIER_2_GLES31_COMPUTE");
@@ -1161,6 +1703,706 @@ void testStatusStrings() {
     CHECK(kComputeWorkGroup == 64);
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: Cocos2d atlas adapter
+// ---------------------------------------------------------------------------
+
+CocosBatchHeader makeCocosHeader(uint32_t quads, uint32_t capacity, uint32_t texture = 7u) {
+    CocosBatchHeader header;
+    header.batchId = 42;
+    header.batchGeneration = 3;
+    header.category = BatchCategory::PlayLayerObjects;
+    header.atlasCapacity = capacity;
+    header.activeQuads = quads;
+    header.material.textureName = texture;
+    header.material.textureWidth = 512;
+    header.material.textureHeight = 512;
+    header.material.blend = CocosBlendState{0x0302u, 0x0303u, 0x8006u};
+    header.material.blendClass = classifyBlend(header.material.blend, false);
+    header.material.programName = 11;
+    header.material.contextGeneration = 1;
+    return header;
+}
+
+CocosVertex makeVertex(float x, float y, float u, float v) {
+    CocosVertex vertex;
+    vertex.x = x;
+    vertex.y = y;
+    vertex.z = 0.f;
+    vertex.r = 10;
+    vertex.g = 20;
+    vertex.b = 30;
+    vertex.a = 200;
+    vertex.u = u;
+    vertex.v = v;
+    return vertex;
+}
+
+CocosQuad makeCocosQuad(float x, float y) {
+    CocosQuad quad;
+    quad.tl = makeVertex(x, y + 10.f, 0.1f, 0.2f);
+    quad.bl = makeVertex(x, y, 0.1f, 0.8f);
+    quad.tr = makeVertex(x + 10.f, y + 10.f, 0.9f, 0.2f);
+    quad.br = makeVertex(x + 10.f, y, 0.9f, 0.8f);
+    return quad;
+}
+
+void testCocosAdapterCapture() {
+    g_currentTest = "cocos-adapter-capture";
+    CocosBatchAdapter adapter;
+    std::string reason;
+
+    CocosBatchHeader header = makeCocosHeader(2, 100);
+    REQUIRE(adapter.begin(header, &reason));
+    REQUIRE(adapter.writableQuads() != nullptr);
+    CHECK(adapter.writableCount() == 2);
+    adapter.writableQuads()[0] = makeCocosQuad(0.f, 0.f);
+    adapter.writableQuads()[1] = makeCocosQuad(20.f, 0.f);
+    REQUIRE(adapter.commit(&reason));
+
+    const CocosBatchSnapshot& snapshot = adapter.snapshot();
+    CHECK(snapshot.valid);
+    CHECK(snapshot.usable());
+    CHECK(snapshot.quadCount() == 2);
+    CHECK(adapter.hasValidSnapshot());
+    CHECK(adapter.lastSnapshotId() != 0);
+    CHECK(adapter.isCurrent(snapshot.snapshotId));
+    CHECK(!adapter.isCurrent(0));
+    CHECK(adapter.acceptedBatches() == 1);
+    CHECK(adapter.rejectedBatches() == 0);
+
+    // Bounds cover both quads: x 0..30, y 0..10 (local space).
+    CHECK(near(snapshot.localBounds.minX, 0.f));
+    CHECK(near(snapshot.localBounds.maxX, 30.f));
+    CHECK(near(snapshot.localBounds.maxY, 10.f));
+    CHECK(snapshot.boundsFinite);
+
+    // Colour bytes, UVs and XYZ survive the copy untouched.
+    CHECK(snapshot.quads[0].tl.r == 10);
+    CHECK(snapshot.quads[0].tl.g == 20);
+    CHECK(snapshot.quads[0].tl.b == 30);
+    CHECK(snapshot.quads[0].tl.a == 200);
+    CHECK(near(snapshot.quads[0].tl.u, 0.1f));
+    CHECK(near(snapshot.quads[0].tl.v, 0.2f));
+    CHECK(near(snapshot.quads[0].tl.y, 10.f));
+    CHECK(near(snapshot.quads[0].br.x, 10.f));
+
+    // Native corner order tl, bl, tr, br is preserved, not re-sorted.
+    CHECK(snapshot.quads[0].tl.y > snapshot.quads[0].bl.y);
+    CHECK(near(snapshot.quads[0].tl.x, snapshot.quads[0].bl.x));
+    CHECK(snapshot.quads[0].tr.x > snapshot.quads[0].tl.x);
+
+    // Atlas order is preserved: quad 1 is the one written second.
+    CHECK(snapshot.quads[1].tl.x > snapshot.quads[0].tl.x);
+
+    // The vertex layout mirrors ccV3F_C4B_T2F.
+    CHECK(sizeof(CocosVertex) == 24);
+    CHECK(sizeof(CocosQuad) == 96);
+}
+
+void testCocosAdapterRejections() {
+    g_currentTest = "cocos-adapter-rejections";
+    CocosBatchAdapter adapter(4);
+    std::string reason;
+
+    // More active quads than the atlas claims to hold.
+    CocosBatchHeader overCapacity = makeCocosHeader(9, 2);
+    CHECK(!adapter.begin(overCapacity, &reason));
+    CHECK(reason.find("CAPACITY") != std::string::npos);
+    CHECK(adapter.overflowBatches() == 1);
+
+    // More than the adapter's own bound.
+    CocosBatchHeader tooLarge = makeCocosHeader(5, 100);
+    CHECK(!adapter.begin(tooLarge, &reason));
+    CHECK(adapter.overflowBatches() == 2);
+
+    // An atlas with no reported capacity cannot be validated.
+    CocosBatchHeader noCapacity = makeCocosHeader(0, 0);
+    CHECK(!adapter.begin(noCapacity, &reason));
+    CHECK(reason.find("CAPACITY") != std::string::npos);
+
+    // No texture means no material, so no draw.
+    CocosBatchHeader noTexture = makeCocosHeader(1, 10, 0u);
+    CHECK(!adapter.begin(noTexture, &reason));
+    CHECK(reason.find("TEXTURE") != std::string::npos);
+
+    // A world-space capture is not what the atlas produces.
+    CocosBatchHeader worldSpace = makeCocosHeader(1, 10);
+    worldSpace.space = GeometrySpace::World;
+    CHECK(!adapter.begin(worldSpace, &reason));
+
+    // Non-finite matrices are rejected before any quad is read.
+    CocosBatchHeader badMatrix = makeCocosHeader(1, 10);
+    badMatrix.projection[3] = std::nanf("");
+    CHECK(!adapter.begin(badMatrix, &reason));
+
+    // One non-finite vertex rejects the WHOLE batch; no subset is published.
+    CocosBatchHeader good = makeCocosHeader(2, 10);
+    REQUIRE(adapter.begin(good, &reason));
+    adapter.writableQuads()[0] = makeCocosQuad(0.f, 0.f);
+    adapter.writableQuads()[1] = makeCocosQuad(1.f, 1.f);
+    adapter.writableQuads()[1].br.x = std::nanf("");
+    CHECK(!adapter.commit(&reason));
+    CHECK(!adapter.snapshot().valid);
+    CHECK(!adapter.snapshot().usable());
+    CHECK(adapter.snapshot().quads.empty());
+    CHECK(adapter.invalidGeometryBatches() >= 1);
+
+    // Zero quads is a legal, empty copy.
+    CocosBatchHeader empty = makeCocosHeader(0, 10);
+    REQUIRE(adapter.begin(empty, &reason));
+    CHECK(adapter.commit(&reason));
+    CHECK(adapter.snapshot().valid);
+    CHECK(adapter.snapshot().quadCount() == 0);
+    CHECK(!adapter.snapshot().usable());   // an empty batch is never drawn custom
+}
+
+void testCocosAdapterTransformOnce() {
+    g_currentTest = "cocos-adapter-transform-once";
+    // Atlas vertices are batch-node local and the modelview already holds the
+    // node transform, so the pipeline must apply projection*modelView exactly
+    // once. A translation must therefore move a vertex by ONE unit, not two.
+    float modelView[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                           0.f, 0.f, 1.f, 0.f, 5.f, 0.f, 0.f, 1.f};
+    float projection[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                            0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    float mvp[16];
+    CocosBatchAdapter::makeModelViewProjection(modelView, projection, mvp);
+
+    const CocosVertex vertex = makeVertex(0.f, 0.f, 0.f, 0.f);
+    float clip[4];
+    CocosBatchAdapter::transformMvp(mvp, vertex, clip);
+    CHECK(near(clip[0], 5.f));
+    CHECK(near(clip[3], 1.f));
+
+    // Applying the modelview a second time would give 10: the API never does.
+    float doubleMvp[16];
+    CocosBatchAdapter::multiplyMat4(mvp, modelView, doubleMvp);
+    float doubleClip[4];
+    CocosBatchAdapter::transformMvp(doubleMvp, vertex, doubleClip);
+    CHECK(near(doubleClip[0], 10.f));
+    CHECK(!near(clip[0], doubleClip[0]));
+
+    // projection * modelView order: a projection scale must scale the result.
+    float scaledProjection[16] = {2.f, 0.f, 0.f, 0.f, 0.f, 2.f, 0.f, 0.f,
+                                  0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    CocosBatchAdapter::makeModelViewProjection(modelView, scaledProjection, mvp);
+    CocosBatchAdapter::transformMvp(mvp, vertex, clip);
+    CHECK(near(clip[0], 10.f));
+
+    // Matrix parity helper: identical matrices agree, a shifted one does not.
+    CHECK(CocosBatchAdapter::matricesAgree(modelView, modelView, 0.f));
+    float shifted[16];
+    std::memcpy(shifted, modelView, sizeof(shifted));
+    shifted[12] = 5.5f;
+    CHECK(!CocosBatchAdapter::matricesAgree(modelView, shifted, 0.01f));
+    CHECK(CocosBatchAdapter::matricesAgree(modelView, shifted, 1.0f));
+}
+
+void testCocosAdapterTextureLifetime() {
+    g_currentTest = "cocos-adapter-texture-lifetime";
+    CocosBatchAdapter adapter;
+    std::string reason;
+    CocosBatchHeader header = makeCocosHeader(1, 10, 77u);
+    REQUIRE(adapter.begin(header, &reason));
+    adapter.writableQuads()[0] = makeCocosQuad(0.f, 0.f);
+    REQUIRE(adapter.commit(&reason));
+
+    CHECK(adapter.textureStillValid(77u, 1u));
+    CHECK(!adapter.textureStillValid(78u, 1u));
+    CHECK(!adapter.textureStillValid(77u, 2u));
+    CHECK(adapter.trackedTextures() == 1);
+
+    // A context change invalidates every name, and a name from the old context
+    // is refused even if the driver would hand out the same number again.
+    adapter.onContextLost(2u);
+    CHECK(!adapter.textureStillValid(77u, 1u));
+    CHECK(!adapter.textureStillValid(77u, 2u));
+    CHECK(adapter.trackedTextures() == 0);
+    CHECK(!adapter.snapshot().usable());
+    CHECK(adapter.contextGeneration() == 2u);
+
+    // Material compatibility: every pixel-changing field must agree.
+    CocosMaterial a;
+    a.textureName = 3;
+    a.blend.srcFactor = 0x0302;
+    a.blend.dstFactor = 0x0303;
+    a.programName = 9;
+    a.contextGeneration = 1;
+    CocosMaterial b = a;
+    CHECK(a.sameForDraw(b));
+    b.textureName = 4;
+    CHECK(!a.sameForDraw(b));
+    b = a;
+    b.programName = 10;
+    CHECK(!a.sameForDraw(b));
+    b = a;
+    b.contextGeneration = 2;
+    CHECK(!a.sameForDraw(b));
+}
+
+void testBlendClassification() {
+    g_currentTest = "blend-classification";
+    CHECK(classifyBlend(CocosBlendState{0x0302u, 0x0303u, 0x8006u}, false) == BlendClass::Alpha);
+    CHECK(classifyBlend(CocosBlendState{0x0302u, 0x0001u, 0x8006u}, false) ==
+          BlendClass::Additive);
+    CHECK(classifyBlend(CocosBlendState{0x0001u, 0x0001u, 0x8006u}, false) ==
+          BlendClass::Additive);
+    CHECK(classifyBlend(CocosBlendState{0x0001u, 0x0303u, 0x8006u}, true) ==
+          BlendClass::Premultiplied);
+    // An unset equation is FUNC_ADD on the driver, so it is accepted.
+    CHECK(classifyBlend(CocosBlendState{0x0302u, 0x0303u, 0u}, false) == BlendClass::Alpha);
+    // Subtract is not a sprite blend and must never be claimed.
+    CHECK(classifyBlend(CocosBlendState{0x0302u, 0x0303u, 0x800Au}, false) ==
+          BlendClass::Unknown);
+    CHECK(classifyBlend(CocosBlendState{0x0000u, 0x0000u, 0x8006u}, false) ==
+          BlendClass::Unknown);
+}
+
+void testBatchClassification() {
+    g_currentTest = "batch-classification";
+    BatchIdentity identity;
+    CHECK(classifyBatch(identity) == BatchCategory::Unknown);
+
+    identity.underPlayLayer = true;
+    CHECK(classifyBatch(identity) == BatchCategory::PlayLayerObjects);
+
+    // An overlay above a live PlayLayer is not level geometry.
+    identity.underPauseMenu = true;
+    CHECK(classifyBatch(identity) == BatchCategory::PauseMenu);
+
+    identity.underPauseMenu = false;
+    identity.fleetHud = true;
+    CHECK(classifyBatch(identity) == BatchCategory::HUD);
+
+    identity.fleetHud = false;
+    identity.modCreated = true;
+    CHECK(classifyBatch(identity) == BatchCategory::ModCreated);
+
+    identity.modCreated = false;
+    identity.underEditor = true;
+    CHECK(classifyBatch(identity) == BatchCategory::Editor);
+
+    identity.underEditor = false;
+    identity.underPlayLayer = false;
+    identity.underMenu = true;
+    CHECK(classifyBatch(identity) == BatchCategory::Menu);
+
+    CHECK(std::string(batchCategoryId(BatchCategory::PlayLayerObjects)) ==
+          "PLAYLAYER_OBJECTS");
+    CHECK(std::string(batchCategoryName(BatchCategory::Particles)) == "particles");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: observation recorder
+// ---------------------------------------------------------------------------
+
+void testBatchObserver() {
+    g_currentTest = "batch-observer";
+    BatchObserver observer;
+
+    observer.beginFrame();
+    BatchObservationSample sample;
+    sample.category = BatchCategory::PauseMenu;
+    sample.quadCount = 4;
+    CHECK(observer.record(sample));
+    sample.category = BatchCategory::PlayLayerObjects;
+    sample.quadCount = 50;
+    sample.vertexDataCaptured = true;
+    sample.blendClass = BlendClass::Alpha;
+    CHECK(observer.record(sample));
+    sample.category = BatchCategory::HUD;
+    sample.quadCount = 6;
+    CHECK(observer.record(sample));
+    observer.endFrame();
+
+    const FrameBatchReport& report = observer.report();
+    CHECK(report.recorded == 3);
+    CHECK(!report.truncated);
+    CHECK(report.playLayerBatches == 1);
+    CHECK(report.pauseBatches == 1);
+    CHECK(report.hudBatches == 1);
+    CHECK(report.totalQuads == 60);
+    CHECK(report.largestBatchQuads == 50);
+    // The candidate is the first eligible level batch, recorded second.
+    CHECK(report.candidateDrawOrder == 2);
+    CHECK(report.candidateQuads == 50);
+    CHECK(std::string(frameBatchReportLine(report)).find("batches=3") != std::string::npos);
+
+    // Overflow is bounded and truthful, never an allocation.
+    observer.beginFrame();
+    for (size_t i = 0; i < BatchObserver::capacity() + 5; ++i) {
+        BatchObservationSample bulk;
+        bulk.category = BatchCategory::Unknown;
+        bulk.quadCount = 1;
+        observer.record(bulk);
+    }
+    observer.endFrame();
+    CHECK(observer.report().recorded == BatchObserver::capacity());
+    CHECK(observer.report().truncated);
+    CHECK(observer.droppedRecords() == 5);
+    CHECK(observer.truncatedFrames() == 1);
+
+    // A batch too large to copy is never a candidate even when it is a level
+    // batch with a valid blend.
+    observer.beginFrame();
+    BatchObservationSample huge;
+    huge.category = BatchCategory::PlayLayerObjects;
+    huge.quadCount = 99999;
+    huge.tooLarge = true;
+    huge.vertexDataCaptured = true;
+    huge.blendClass = BlendClass::Alpha;
+    observer.record(huge);
+    observer.endFrame();
+    CHECK(observer.report().candidateDrawOrder == 0);
+
+    // A sample built from a header carries the material through unchanged.
+    CocosBatchHeader header = makeCocosHeader(12, 100, 31u);
+    const BatchObservationSample built = makeBatchSample(header, true);
+    CHECK(built.quadCount == 12);
+    CHECK(built.capacity == 100);
+    CHECK(built.textureName == 31u);
+    CHECK(built.vertexDataCaptured);
+    CHECK(!built.tooLarge);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: per-batch ownership
+// ---------------------------------------------------------------------------
+
+BatchEligibility makeEligible() {
+    BatchEligibility eligibility;
+    eligibility.category = BatchCategory::PlayLayerObjects;
+    eligibility.geometryValid = true;
+    eligibility.transformKnown = true;
+    eligibility.textureValid = true;
+    eligibility.programKnown = true;
+    eligibility.blendClass = BlendClass::Alpha;
+    eligibility.quadCount = 64;
+    eligibility.maxQuads = kMaxCocosQuadsPerBatch;
+    return eligibility;
+}
+
+void testBatchOwnershipDecision() {
+    g_currentTest = "batch-ownership-decision";
+    // Default: everything off. The batch stays vanilla.
+    BatchOwnershipDecision decision = decideBatchOwnership(makeEligible());
+    CHECK(decision.owner == BatchOwner::VanillaOwned);
+    CHECK(hasReason(decision.reasons, BatchRejectReason::MissingCapability));
+
+    BatchEligibility eligibility = makeEligible();
+    eligibility.capabilityProbed = true;
+    eligibility.pipelineReady = true;
+    decision = decideBatchOwnership(eligibility);
+    // A verified pipeline without the custom gate earns a SHADOW draw only.
+    CHECK(decision.owner == BatchOwner::ShadowOwned);
+    CHECK(decision.reasons == BatchRejectReason::None);
+
+    eligibility.shadowVerified = true;
+    decision = decideBatchOwnership(eligibility);
+    CHECK(decision.owner == BatchOwner::ShadowOwned);
+    CHECK(hasReason(decision.reasons, BatchRejectReason::ExperimentalGateOff));
+    CHECK(decision.shadowAllowed());
+
+    eligibility.customGateEnabled = true;
+    decision = decideBatchOwnership(eligibility);
+    CHECK(decision.owner == BatchOwner::CustomOwned);
+    CHECK(decision.customAllowed());
+    CHECK(decision.reasons == BatchRejectReason::None);
+
+    // Each fail-safe condition alone returns the batch to vanilla.
+    eligibility.contextLost = true;
+    CHECK(decideBatchOwnership(eligibility).owner == BatchOwner::VanillaOwned);
+    eligibility = makeEligible();
+    eligibility.capabilityProbed = true;
+    eligibility.pipelineReady = true;
+    eligibility.shadowVerified = true;
+    eligibility.customGateEnabled = true;
+    eligibility.category = BatchCategory::HUD;
+    decision = decideBatchOwnership(eligibility);
+    CHECK(decision.owner == BatchOwner::VanillaOwned);
+    CHECK(hasReason(decision.reasons, BatchRejectReason::NotLevelGeometry));
+
+    eligibility.category = BatchCategory::PlayLayerObjects;
+    eligibility.quadCount = kMaxCocosQuadsPerBatch + 1;
+    CHECK(decideBatchOwnership(eligibility).owner == BatchOwner::VanillaOwned);
+
+    eligibility = makeEligible();
+    eligibility.capabilityProbed = true;
+    eligibility.pipelineReady = true;
+    eligibility.shadowVerified = true;
+    eligibility.customGateEnabled = true;
+    eligibility.blendClass = BlendClass::Unknown;
+    decision = decideBatchOwnership(eligibility);
+    CHECK(decision.owner == BatchOwner::VanillaOwned);
+    CHECK(hasReason(decision.reasons, BatchRejectReason::UnsupportedBlend));
+
+    CHECK(describeRejectReasons(decision.reasons).find("UNSUPPORTED BLEND") !=
+          std::string::npos);
+    CHECK(describeRejectReasons(BatchRejectReason::None).empty());
+    CHECK(std::string(batchOwnerId(BatchOwner::CustomOwned)) == "CUSTOM_OWNED");
+}
+
+void testBatchOwnershipTable() {
+    g_currentTest = "batch-ownership-table";
+    BatchOwnershipTable table;
+    BatchRejectReason reason = BatchRejectReason::None;
+
+    CHECK(table.ownerOf(1, 1) == BatchOwner::VanillaOwned);
+    CHECK(!table.exclusivelyOwned(1, 1));
+
+    REQUIRE(table.claim(1, 1, BatchOwner::ShadowOwned, &reason));
+    CHECK(table.ownerOf(1, 1) == BatchOwner::ShadowOwned);
+    CHECK(table.exclusivelyOwned(1, 1));
+    CHECK(table.claims() == 1);
+
+    // A second owner for the same batch is refused, including the same one.
+    CHECK(!table.claim(1, 1, BatchOwner::CustomOwned, &reason));
+    CHECK(reason == BatchRejectReason::AlreadyOwned);
+    CHECK(table.refusals() == 1);
+    CHECK(table.ownerOf(1, 1) == BatchOwner::ShadowOwned);
+
+    // A new generation is a different batch.
+    CHECK(table.claim(1, 2, BatchOwner::CustomOwned, &reason));
+    CHECK(table.customOwnedCount() == 1);
+
+    table.release(1, 2);
+    CHECK(table.customOwnedCount() == 0);
+    CHECK(table.ownerOf(1, 2) == BatchOwner::VanillaOwned);
+
+    // A zero id is not a batch.
+    CHECK(!table.claim(0, 1, BatchOwner::ShadowOwned, &reason));
+
+    table.reset();
+    CHECK(table.ownerOf(1, 1) == BatchOwner::VanillaOwned);
+    CHECK(!table.claim(2, 1, BatchOwner::VanillaOwned, &reason) == false);
+    table.noteDraw(BatchOwner::CustomOwned);
+    table.noteDraw(BatchOwner::ShadowOwned);
+    CHECK(table.customDraws() == 1);
+    CHECK(table.shadowDraws() == 1);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: capability-based backend selection and benchmarks
+// ---------------------------------------------------------------------------
+
+void testBackendSelection() {
+    g_currentTest = "backend-selection";
+    BackendSelectionInput input;
+    BackendSelection selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    CHECK(selection.vanillaVisible);
+    CHECK(std::string(selection.reason) == "CONTEXT NOT PROBED");
+
+    input.capabilityProbed = true;
+    input.gpuConsent = true;
+    input.computeUsable = true;
+    input.pipelineReady = true;
+    input.instancedDraw = true;
+    input.shadowReady = true;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::ShadowOnly);
+    CHECK(std::string(selection.reason) == "PARITY GATE NOT PASSED");
+
+    input.parityPassed = true;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::GpuCompute);
+    CHECK(!selection.vanillaVisible);
+    CHECK(!selection.customRefused);
+    CHECK(std::string(selection.reason).find("INSTANCED COLLAPSE") != std::string::npos);
+
+    input.indirectDraw = true;
+    selection = selectBackend(input);
+    CHECK(std::string(selection.reason).find("INDIRECT") != std::string::npos);
+
+    // Thermal pressure outranks every custom path.
+    input.thermalConstrained = true;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    CHECK(std::string(selection.reason) == "THERMAL CONSTRAINT");
+    input.thermalConstrained = false;
+
+    // No instanced draw means no readback-free submission; the shadow pass may
+    // still run, so the visible frame goes back to vanilla or to shadow-only.
+    input.instancedDraw = false;
+    selection = selectBackend(input);
+    CHECK(std::string(selection.reason) == "NO INSTANCED DRAW ENTRY POINT");
+    CHECK(selection.vanillaVisible);
+    input.shadowReady = false;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    input.shadowReady = true;
+
+    // CPU consent alone is enough only when the CPU pipeline exists.
+    BackendSelectionInput cpu;
+    cpu.capabilityProbed = true;
+    cpu.cpuConsent = true;
+    selection = selectBackend(cpu);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    cpu.cpuPipelineReady = true;
+    selection = selectBackend(cpu);
+    CHECK(selection.backend == RendererBackend::CpuReference);
+
+    // A probed GLES 3.0 context with no shadow pass still loads and runs.
+    GpuCapability capability;
+    capability.probed = true;
+    capability.isOpenGlEs = true;
+    capability.major = 3;
+    capability.minor = 0;
+    capability.blockedReason = "GLES 3.1 REQUIRED FOR COMPUTE";
+    BackendSelectionInput capInput;
+    capInput.gpuConsent = true;
+    selection = selectBackendForCapability(capability, capInput);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    CHECK(selection.detail == "GLES 3.1 REQUIRED FOR COMPUTE");
+    CHECK(std::string(rendererBackendId(selection.backend)) == "BACKEND_VANILLA");
+}
+
+void testRendererBenchmark() {
+    g_currentTest = "renderer-benchmark";
+    FrameTimeRing ring;
+    CHECK(!ring.stats().valid());
+    CHECK(!ring.add(std::nanf("")));
+    CHECK(!ring.add(-1.f));
+    CHECK(ring.rejected() == 2);
+
+    for (int i = 1; i <= 100; ++i) {
+        CHECK(ring.add(static_cast<float>(i)));
+    }
+    const FrameTimeStats stats = ring.stats();
+    CHECK(stats.valid());
+    CHECK(stats.samples == 100);
+    CHECK(near(stats.p50, 51.f, 1.f));
+    CHECK(near(stats.p95, 96.f, 1.f));
+    CHECK(near(stats.p99, 100.f, 1.f));
+    CHECK(near(stats.max, 100.f));
+    CHECK(stats.p50 < stats.p95 && stats.p95 <= stats.p99);
+
+    // A full ring drops the oldest sample and says so.
+    for (size_t i = 0; i < kMaxBenchmarkSamples; ++i) ring.add(10.f);
+    CHECK(ring.evicted() > 0);
+    CHECK(ring.count() == kMaxBenchmarkSamples);
+
+    RendererBenchmarkReport baseline;
+    baseline.scenario = BenchmarkScenario::VanillaBaseline;
+    FrameTimeRing baseRing;
+    for (int i = 0; i < 200; ++i) baseRing.add(16.0f + static_cast<float>(i % 3));
+    baseline.frame = baseRing.stats();
+    baseline.counters.fallbacks = 2;
+    CHECK(baseline.usable());
+
+    // An identical run is not an improvement.
+    RendererBenchmarkReport candidate = baseline;
+    candidate.scenario = BenchmarkScenario::GpuCustomCompute;
+    BenchmarkVerdict verdict = compareScenarios(baseline, candidate);
+    CHECK(verdict.evaluated);
+    CHECK(!verdict.improved);
+    CHECK(!verdict.acceptable);
+    CHECK(verdict.reason == "P50 IMPROVEMENT BELOW THRESHOLD");
+
+    // A clear, stable gain is accepted.
+    FrameTimeRing fastRing;
+    for (int i = 0; i < 200; ++i) fastRing.add(12.0f + static_cast<float>(i % 3));
+    candidate.frame = fastRing.stats();
+    verdict = compareScenarios(baseline, candidate);
+    CHECK(verdict.improved);
+    CHECK(verdict.acceptable);
+    CHECK(verdict.p50GainPercent > 5.f);
+
+    // A p95 regression rejects the same gain.
+    FrameTimeRing tailRing;
+    for (int i = 0; i < 175; ++i) tailRing.add(12.0f);
+    for (int i = 0; i < 25; ++i) tailRing.add(40.0f);
+    candidate = baseline;
+    candidate.scenario = BenchmarkScenario::GpuCustomCompute;
+    candidate.frame = tailRing.stats();
+    verdict = compareScenarios(baseline, candidate);
+    CHECK(!verdict.acceptable);
+    CHECK(verdict.reason == "P95 REGRESSION");
+
+    // Visual parity outranks timing.
+    candidate = baseline;
+    candidate.scenario = BenchmarkScenario::GpuCustomCompute;
+    candidate.frame = fastRing.stats();
+    candidate.parityChecked = true;
+    candidate.parityPassed = false;
+    verdict = compareScenarios(baseline, candidate);
+    CHECK(!verdict.acceptable);
+    CHECK(verdict.reason == "VISUAL PARITY FAILED");
+
+    // More fallbacks means the gain is probably vanilla's.
+    candidate = baseline;
+    candidate.scenario = BenchmarkScenario::GpuCustomCompute;
+    candidate.frame = fastRing.stats();
+    candidate.counters.fallbacks = 50;
+    verdict = compareScenarios(baseline, candidate);
+    CHECK(verdict.reason == "MORE FALLBACKS THAN BASELINE");
+
+    // Reports render both as text and as JSON.
+    const std::string text = rendererBenchmarkText(candidate, &baseline);
+    CHECK(text.find("scenario: GPU_CUSTOM_COMPUTE") != std::string::npos);
+    CHECK(text.find("frame ms p99:") != std::string::npos);
+    CHECK(text.find("verdict:") != std::string::npos);
+    const std::string json = rendererBenchmarkJson(candidate, &baseline);
+    CHECK(json.find("\"scenario\":\"GPU_CUSTOM_COMPUTE\"") != std::string::npos);
+    CHECK(json.find("\"accepted_by_default\":false") != std::string::npos);
+    CHECK(std::string(benchmarkScenarioId(BenchmarkScenario::Hybrid)) == "HYBRID");
+    CHECK(std::string(benchmarkScenarioName(BenchmarkScenario::ObservationHooks)).find(
+              "observation") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: shadow renderer refusals (the draw itself needs a real driver)
+// ---------------------------------------------------------------------------
+
+void testShadowRendererGates() {
+    g_currentTest = "shadow-renderer-gates";
+    GlesApi api;   // no entry points resolved
+    ShadowRenderer renderer;
+    std::string error;
+
+    GpuCapability capability;
+    CHECK(!renderer.initialize(api, capability, &error));
+    CHECK(renderer.status() == ShadowRenderer::Status::CapabilityRejected);
+    CHECK(error.find("NOT PROBED") != std::string::npos);
+
+    capability.probed = true;
+    capability.isOpenGlEs = false;
+    CHECK(!renderer.initialize(api, capability, &error));
+    CHECK(error.find("NOT AN OPENGL ES") != std::string::npos);
+
+    capability.isOpenGlEs = true;
+    capability.major = 2;
+    CHECK(!renderer.initialize(api, capability, &error));
+    CHECK(error.find("GLES 3.0") != std::string::npos);
+
+    capability.major = 3;
+    capability.minor = 0;
+    CHECK(!renderer.initialize(api, capability, &error));
+    CHECK(renderer.status() == ShadowRenderer::Status::ApiIncomplete);
+    CHECK(!renderer.ready());
+    CHECK(std::string(renderer.statusText()) == "ENTRY POINTS INCOMPLETE");
+
+    // An unready renderer refuses to draw or self test instead of crashing.
+    CocosBatchSnapshot snapshot;
+    CHECK(!renderer.renderBatch(snapshot, &error));
+    CHECK(!renderer.runSelfTest(&error));
+
+    // The shaders are GLSL ES 3.00, not desktop GLSL.
+    CHECK(std::string(ShadowRenderer::vertexShaderSource()).rfind("#version 300 es", 0) == 0);
+    CHECK(std::string(ShadowRenderer::fragmentShaderSource()).rfind("#version 300 es", 0) == 0);
+    CHECK(std::string(ShadowRenderer::fragmentShaderSource()).find("precision mediump float") !=
+          std::string::npos);
+    CHECK(std::string(ShadowRenderer::vertexShaderSource()).find("u_mvp") !=
+          std::string::npos);
+
+    // The entry-point gate is explicit, and an empty table fails it.
+    GlesApi empty = makeEmptyGlesApi();
+    CHECK(!empty.completeForShadow());
+    CHECK(!empty.completeForCompute());
+    CHECK(!empty.completeForDiagnostics());
+}
+
 } // namespace
 
 int main() {
@@ -1181,7 +2423,26 @@ int main() {
     testOwnershipTable();
     testCoordinatorSession();
     testCoordinatorGpuGate();
+    testGlDiagnosticsPass();
+    testGlDiagnosticsFailures();
+    testGlDiagnosticsContextRules();
+    testGlDiagnosticRunnerAndCache();
+    testGlDiagnosticExport();
+    testGlDiagnosticOwnershipUntouched();
+    testGlDiagnosticCacheUnit();
     testStatusStrings();
+    testCocosAdapterCapture();
+    testCocosAdapterRejections();
+    testCocosAdapterTransformOnce();
+    testCocosAdapterTextureLifetime();
+    testBlendClassification();
+    testBatchClassification();
+    testBatchObserver();
+    testBatchOwnershipDecision();
+    testBatchOwnershipTable();
+    testBackendSelection();
+    testRendererBenchmark();
+    testShadowRendererGates();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

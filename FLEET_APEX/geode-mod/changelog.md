@@ -3,6 +3,31 @@
 **Architecture work, not a performance release.** No FPS claim, no device test, no
 shader compiled by a driver.
 
+- **Phases 2-6, Cocos2d batch integration (all off by default):**
+  - observation-only hooks on `CCSpriteBatchNode::draw()` and
+    `CCTextureAtlas::drawQuads()` that copy a bounded, owned snapshot of the
+    active quads plus texture, blend, program and matrices, and record one
+    fixed-size line per batch;
+  - a `CocosBatchAdapter` that preserves the native vertex order, UVs, RGBA
+    bytes and atlas ordering, and applies the camera projection exactly once
+    (`projection * modelView`), never a second sprite transform;
+  - a per-batch ownership table (`VANILLA_OWNED`, `SHADOW_OWNED`,
+    `CUSTOM_OWNED`) that refuses a second owner and every unknown configuration
+    with a named reason;
+  - an offscreen shadow pass in GLSL ES 3.00 with full GL state save/restore, a
+    bounded fence and a 4-pixel self test, so verification never touches the
+    visible frame;
+  - a single-batch visible replacement that needs Experimental mode, a passed
+    shadow self test and every eligibility gate, and replaces exactly one batch
+    per session when enabled;
+  - capability-based backend selection and a benchmark model with p50/p95/p99
+    thresholds, which refuses to accept a path that only looks faster;
+  - an automatic one-shot capability probe on the render thread, so a player
+    never has to press a button to get an honest answer about the device.
+  - **No device evidence exists for any of the above.** No batch has been
+    captured, no shadow frame drawn, no replacement made and no benchmark
+    measured.
+
 - **New `fleetapex::renderer` subsystem:** stable handles with generations,
   validated sprite descriptors, a deterministic batch layout, a bounded dirty-state
   journal with overflow → resynchronization, a CPU reference renderer, a CPU/GPU
@@ -21,8 +46,23 @@ shader compiled by a driver.
 - **Dashboard:** read-only `FLEET GPU RENDERER` section reports the owner, tier,
   context state, pipeline state, parity result and the exact blocker. It never
   shows GPU ACTIVE while vanilla draws.
-- **Tests:** new `render_core` suite with 2,369 checks, including a mock-driver
-  backend. Host total: 19 suites, 7,810 checks, 0 failures.
+- **Runtime GL device diagnostic (new):** `RUN GL PROBE` in the dashboard asks
+  the game's own GL context, on the game's render thread after a frame, for its
+  real version, vendor, renderer, GLSL version, extensions, compute and SSBO
+  limits and resolved entry points. It compiles the renderer's three real
+  programs, runs one bounded compute dispatch on an 8-element buffer with a
+  250 ms fence, reads the result back once and verifies every value. Each step
+  keeps the driver's own words; a step that cannot run says why. The report is
+  written to `gl-diagnostics/fleet-gl-diagnostics.txt` in the mod save folder and
+  can be exported from the dashboard. Results are cached per GL context and a
+  different context invalidates them. The probe grants no renderer ownership:
+  the owner stays `VANILLA_OWNED` and nothing is drawn.
+- **Android ARM64 package:** built for Geode 5.11.1 / GD 2.2081. The probe inside
+  it has NOT been executed on a device yet; see `docs/V0.7.8_DEVICE_PROBE.md`.
+- **Tests:** new `render_core` suite with 2,502 checks, including a mock-driver
+  backend and the runtime diagnostic (strings, limits, entry points, program
+  compile, bounded dispatch, readback check, per-context cache, export and the
+  ownership-untouched rule). Host total: 19 suites, 7,943 checks, 0 failures.
 
 ---
 

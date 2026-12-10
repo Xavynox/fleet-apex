@@ -78,12 +78,65 @@ constexpr GlEnum kGlBlendDstAlpha = 0x80CA;
 constexpr GlEnum kGlBlendEquationRgb = 0x8009;
 constexpr GlEnum kGlBlendEquationAlpha = 0x800A;
 
+// Context-query tokens for the runtime diagnostic. Values are from the
+// Khronos registry; they are only read, never used to change state.
+constexpr GlEnum kGlVendor = 0x1F00;
+constexpr GlEnum kGlRenderer = 0x1F01;
+constexpr GlEnum kGlVersion = 0x1F02;
+constexpr GlEnum kGlExtensions = 0x1F03;
+constexpr GlEnum kGlShadingLanguageVersion = 0x8B8C;
+constexpr GlEnum kGlNumExtensions = 0x821D;
+constexpr GlEnum kGlMajorVersion = 0x821B;
+constexpr GlEnum kGlMinorVersion = 0x821C;
+constexpr GlEnum kGlMaxTextureSize = 0x0D33;
+constexpr GlEnum kGlMaxVertexAttribs = 0x8869;
+constexpr GlEnum kGlMaxVertexTextureImageUnits = 0x8B4C;
+constexpr GlEnum kGlMaxSamples = 0x8D57;
+constexpr GlEnum kGlShaderStorageBufferBinding = 0x90D7;
+constexpr GlEnum kGlVertexArrayBinding = 0x85B5;
+/// GL_UNSIGNED_INT for GetBufferSubData on a uvec buffer.
+constexpr GlEnum kGlUnsignedInt = 0x1405;
+
+// --- shadow renderer tokens (Phase 4) --------------------------------------
+// Values are from the Khronos registry. They are used to name the GL calls the
+// offscreen pass makes; none of them describes a device capability.
+constexpr GlEnum kGlFramebuffer = 0x8D40;
+constexpr GlEnum kGlFramebufferBinding = 0x8CA6;
+constexpr GlEnum kGlColorAttachment0 = 0x8CE0;
+constexpr GlEnum kGlFramebufferComplete = 0x8CD5;
+constexpr GlEnum kGlTextureMinFilter = 0x2801;
+constexpr GlEnum kGlTextureMagFilter = 0x2800;
+constexpr GlEnum kGlTextureWrapS = 0x2802;
+constexpr GlEnum kGlTextureWrapT = 0x2803;
+constexpr GlEnum kGlNearest = 0x2600;
+constexpr GlEnum kGlLinear = 0x2601;
+constexpr GlEnum kGlClampToEdge = 0x812F;
+constexpr GlEnum kGlRgba = 0x1908;
+constexpr GlEnum kGlUnsignedByte = 0x1401;
+constexpr GlEnum kGlViewportToken = 0x0BA2;
+constexpr GlEnum kGlScissorBox = 0x0C10;
+constexpr GlEnum kGlActiveTextureToken = 0x84E0;
+constexpr GlEnum kGlArrayBufferBinding = 0x8894;
+constexpr GlEnum kGlModelViewMatrix = 0x0BA6;
+constexpr GlEnum kGlProjectionMatrix = 0x0BA7;
+constexpr GlEnum kGlCullFace = 0x0B44;
+constexpr GlEnum kGlDepthTest = 0x0B71;
+constexpr GlEnum kGlScissorTest = 0x0C11;
+constexpr GlEnum kGlColorBufferBit = 0x00004000;
+constexpr GlEnum kGlUnsignedShort = 0x1403;
+
 struct GlesApi {
     void* user = nullptr;
 
     const GlChar* (*GetString)(GlEnum) = nullptr;
+    /// GLES 3.0 indexed extension query. Optional: the probe falls back to
+    /// glGetString(GL_EXTENSIONS) when the loader cannot resolve it.
+    const GlChar* (*GetStringi)(GlEnum, GlUint) = nullptr;
     void (*GetIntegerv)(GlEnum, GlInt*) = nullptr;
     GlEnum (*GetError)() = nullptr;
+    /// Diagnostic-only readback of the dispatch test's output buffer. The
+    /// renderer's frame path never calls it.
+    void (*GetBufferSubData)(GlEnum, GlIntptr, GlSizeiptr, void*) = nullptr;
 
     GlUint (*CreateShader)(GlEnum) = nullptr;
     void (*ShaderSource)(GlUint, GlSizei, const GlChar* const*, const GlInt*) = nullptr;
@@ -126,6 +179,31 @@ struct GlesApi {
     void (*VertexAttribPointer)(GlUint, GlInt, GlEnum, GlBoolean, GlSizei, const void*) = nullptr;
     void (*DrawArraysInstanced)(GlEnum, GlInt, GlSizei, GlSizei) = nullptr;
 
+    // --- shadow pass + capture helpers (Phase 4) ---------------------------
+    void (*DrawArrays)(GlEnum, GlInt, GlSizei) = nullptr;
+    void (*DrawElements)(GlEnum, GlSizei, GlEnum, const void*) = nullptr;
+    void (*GetFloatv)(GlEnum, float*) = nullptr;
+
+    void (*GenFramebuffers)(GlSizei, GlUint*) = nullptr;
+    void (*BindFramebuffer)(GlEnum, GlUint) = nullptr;
+    void (*FramebufferTexture2D)(GlEnum, GlEnum, GlEnum, GlUint, GlInt) = nullptr;
+    GlEnum (*CheckFramebufferStatus)(GlEnum) = nullptr;
+    void (*DeleteFramebuffers)(GlSizei, const GlUint*) = nullptr;
+
+    void (*GenTextures)(GlSizei, GlUint*) = nullptr;
+    void (*DeleteTextures)(GlSizei, const GlUint*) = nullptr;
+    void (*TexImage2D)(GlEnum, GlInt, GlInt, GlSizei, GlSizei, GlInt, GlEnum, GlEnum,
+                       const void*) = nullptr;
+    void (*TexParameteri)(GlEnum, GlEnum, GlInt) = nullptr;
+
+    void (*Viewport)(GlInt, GlInt, GlSizei, GlSizei) = nullptr;
+    void (*Scissor)(GlInt, GlInt, GlSizei, GlSizei) = nullptr;
+    void (*BlendFuncSeparate)(GlEnum, GlEnum, GlEnum, GlEnum) = nullptr;
+    void (*BlendEquationSeparate)(GlEnum, GlEnum) = nullptr;
+    void (*ReadPixels)(GlInt, GlInt, GlSizei, GlSizei, GlEnum, GlEnum, void*) = nullptr;
+    void (*Clear)(GlBitfield) = nullptr;
+    void (*ClearColor)(float, float, float, float) = nullptr;
+
     void (*ActiveTexture)(GlEnum) = nullptr;
     void (*BindTexture)(GlEnum, GlUint) = nullptr;
     void (*BlendFunc)(GlEnum, GlEnum) = nullptr;
@@ -136,6 +214,14 @@ struct GlesApi {
 
     /// True when every entry point this backend needs is non-null.
     bool completeForCompute() const;
+    /// True when every entry point the runtime DIAGNOSTIC needs is non-null.
+    /// This is a superset of `completeForCompute()`: it also needs the
+    /// diagnostic readback.
+    bool completeForDiagnostics() const;
+
+    /// True when every entry point the SHADOW pass needs is non-null. It is a
+    /// GLES 3.0-level draw path, not a compute path.
+    bool completeForShadow() const;
 };
 
 /// A platform layer fills this from eglGetProcAddress / the GL loader. It is

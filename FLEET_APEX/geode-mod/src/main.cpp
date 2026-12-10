@@ -48,6 +48,9 @@
 
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCSprite.hpp>
+#include <Geode/modify/CCSpriteBatchNode.hpp>
+#include <Geode/modify/CCTextureAtlas.hpp>
+#include <Geode/binding/LevelEditorLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -55,6 +58,8 @@
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/loader/Loader.hpp>
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "FleetCore.h"
@@ -199,6 +204,11 @@ $on_mod(Loaded) {
             return;
         }
 
+        // The GL diagnostic report is written next to the mod's other exports,
+        // so a player can copy one file out of the save folder.
+        g_core->setGlDiagnosticExportDirectory(
+            (geode::Mod::get()->getSaveDir() / "gl-diagnostics").string());
+
         // The HUD starts visible on a fresh install (kHudVisibleOnFreshInstall);
         // a saved value always wins, so player choices are never reset.
         log::info("{} mod: engine ready; initial UI state hud={} anchor={} graph={} level={} engine={} rate={}Hz",
@@ -224,6 +234,17 @@ $on_mod(Loaded) {
                   g_core->getConfig().enableCpuObjectRenderer ? "on" : "off",
                   fleetapex::renderer::ownershipId(g_core->renderer().ownership()),
                   g_core->renderer().capabilityProbed() ? "PROBED" : "NOT PROBED");
+        log::info("{} mod: GL diagnostic log directory={}", kUiLog,
+                  g_core->glDiagnosticExportDirectory());
+        // v0.7.8 phases 2-6: state the backend and the gates ONCE at load. The
+        // capability probe runs automatically on the first render thread frame;
+        // these flags decide what may happen after it answers.
+        log::info("{} renderer: backend={} batch-observation={} shadow={} "
+                  "first-batch-replacement={}",
+                  kUiLog, g_core->rendererBackendLine(),
+                  g_core->cocosBatchCaptureEnabled() ? "on" : "off",
+                  g_core->getConfig().enableShadowRendering ? "on" : "off",
+                  g_core->firstBatchReplacementEnabled() ? "on" : "off");
         log::info("{} mod: engine initialized successfully", kUiLog);
         log::info("{} mod: thermal source supported={}", kUiLog,
                   g_thermalSource.supported());
@@ -274,6 +295,9 @@ class $modify(APEXDirector, CCDirector) {
     void drawScene() {
         // A new frame: the per-frame processing budgets start fresh.
         g_renderBudget.beginFrame();
+        // v0.7.8: one record buffer per frame. A no-op unless batch observation
+        // is enabled, so the default installation pays one branch.
+        if (g_core && g_core->isReady()) g_core->beginBatchFrame();
 
         // Observe the frame before doing any other work, so the interval is not
         // inflated by this hook's own bookkeeping.
@@ -283,6 +307,11 @@ class $modify(APEXDirector, CCDirector) {
                 // the interval to the active level session and drives passive
                 // analysis. Frames outside an active session are ignored there.
                 g_core->onFrameObserved();
+                // Benchmark sample. It is a copy of the frame interval the
+                // profiler just measured, kept only when a renderer benchmark
+                // capture is enabled.
+                g_core->recordRendererFrame(
+                    g_core->getProfiler().getSnapshot().current.frameTimeMs);
             } catch (...) {
                 // A measurement failure must never break the game loop.
                 log::warn("FLEET APEX: frame observation failed; continuing");
@@ -313,6 +342,47 @@ class $modify(APEXDirector, CCDirector) {
 
         if (g_core && g_core->isReady() && g_gpuTimer.available()) {
             g_gpuTimer.endFrame();
+        }
+
+        // Close the frame's batch records. This only counts what the hooks
+        // already recorded; it never draws, allocates or waits.
+        if (g_core && g_core->isReady()) g_core->endBatchFrame();
+
+        // v0.7.8 device diagnostic. This hook runs on the Cocos2d render
+        // thread, immediately after the game finished its own drawing, so the
+        // game's GL context is current HERE and nowhere the UI can reach.
+        // A pending request is executed once and logged; normal play pays one
+        // bool check per frame and never runs the probe.
+        if (g_core && g_core->isReady() && g_core->glDiagnosticPending()) {
+            try {
+                if (g_core->serviceGlDiagnosticProbe()) {
+                    const auto& outcome = g_core->glDiagnostics().outcome();
+                    const auto& report = outcome.report;
+                    log::info("{} gl-probe: {} - version='{}' renderer='{}'", kUiLog,
+                              fleetapex::renderer::glProbeStateId(outcome.state),
+                              report.strings.version, report.strings.renderer);
+                    log::info("{} gl-probe: compute={} tier={} failure='{}'", kUiLog,
+                              report.capability.computeUsable() ? "USABLE" : "UNAVAILABLE",
+                              fleetapex::renderer::tierId(report.capability.tier()),
+                              outcome.failureReason);
+                    log::info("{} renderer: backend={} shadow-selftest={}", kUiLog,
+                              g_core->rendererBackendLine(),
+                              g_core->shadowVerified()
+                                  ? std::string("VERIFIED")
+                                  : (g_core->shadowSelfTestReason().empty()
+                                         ? std::string("NOT RUN")
+                                         : g_core->shadowSelfTestReason()));
+                    log::info("{} gl-probe: dispatch={} programs={} log={}", kUiLog,
+                              report.dispatch.passed ? "PASSED"
+                                                     : (report.dispatch.attempted ? "FAILED"
+                                                                                  : "SKIPPED"),
+                              report.shaders.size(),
+                              outcome.savedPath.empty() ? std::string("not saved")
+                                                        : outcome.savedPath);
+                }
+            } catch (...) {
+                log::warn("FLEET APEX: GL diagnostic failed; continuing on vanilla");
+            }
         }
     }
 };
@@ -654,6 +724,9 @@ class $modify(APEXPlayLayer, PlayLayer) {
 
                 g_core->onLevelLoadComplete();
                 logLifecycle("level load complete");
+                log::info("{} renderer: level start backend={} batch-capture={}", kUiLog,
+                          g_core->rendererBackendLine(),
+                          g_core->cocosBatchCaptureEnabled() ? "on" : "off");
             } else {
                 log::warn("{} gameplay: engine not ready; session analysis skipped for this level", kUiLog);
             }
@@ -731,6 +804,195 @@ class $modify(APEXPlayLayer, PlayLayer) {
             log::warn("FLEET APEX: resume handling failed");
         }
         logLifecycle(wasPaused ? "resumed from pause" : "resume ignored (not paused)");
+    }
+};
+
+// ---------------------------------------------------------------------------
+// v0.7.8 Phases 2, 4 and 5: Cocos2d batch observation, shadow pass, replacement
+// ---------------------------------------------------------------------------
+// HOOKS USED, and the evidence for each (see docs/V0.7.8_EVIDENCE_LEDGER.md):
+//   cocos2d::CCSpriteBatchNode::draw()   `virtual void draw(void);` - a real,
+//       non-inline virtual in the 2.2081 cocos headers.
+//   cocos2d::CCTextureAtlas::drawQuads() `void drawQuads();` - a real,
+//       non-inline member, so a patched body is reached by the batch node's
+//       direct call.
+//   cocos2d::CCSpriteBatchNode::getTextureAtlas() is INLINE, so it is CALLED,
+//       never hooked.
+//
+// WHY THE ATLAS AND NOT THE SPRITE: a level object drawn by a batch node never
+// reaches CCSprite::draw(), so the sprite fast-path cannot see it. The atlas is
+// the one place where the final, already-transformed quads are about to be
+// submitted.
+//
+// COST WHEN DISABLED: one branch per batch draw. When enabled, one bounded copy
+// of the active quads and one record. No allocation per draw beyond the
+// adapter's reused buffer, no logging, no readback, no wait.
+//
+// OWNERSHIP: nothing here grants a custom draw. `finishCocosBatch` decides, and
+// it starts every batch on VANILLA_OWNED. The original draw is called exactly
+// once unless a claim was made and the custom submission succeeded.
+
+namespace {
+
+/// The batch node whose atlas draw is running. Set at draw() entry and restored
+/// on every exit path, so an atlas draw outside a batch is never attributed to
+/// one and a nested batch cannot leak its scope.
+struct BatchScopeState {
+    cocos2d::CCSpriteBatchNode* node = nullptr;
+    uint64_t batchId = 0;
+    uint64_t batchGeneration = 0;
+    renderer::BatchCategory category = renderer::BatchCategory::Unknown;
+    bool active = false;
+};
+
+BatchScopeState g_batchScope;
+
+/// True when `ancestor` is `node` or one of its parents. Bounded to 64 levels so
+/// a damaged parent chain cannot spin.
+bool nodeHasAncestor(cocos2d::CCNode* node, cocos2d::CCNode* ancestor) {
+    if (node == nullptr || ancestor == nullptr) return false;
+    cocos2d::CCNode* current = node;
+    for (int depth = 0; depth < 64 && current != nullptr; ++depth) {
+        if (current == ancestor) return true;
+        current = current->getParent();
+    }
+    return false;
+}
+
+/// What this node tree says the batch is. The classification rule itself is pure
+/// and host-tested (`renderer::classifyBatch`); this only gathers the facts.
+renderer::BatchIdentity identifyBatch(cocos2d::CCNode* node) {
+    renderer::BatchIdentity identity;
+    auto* play = PlayLayer::get();
+    auto* editor = LevelEditorLayer::get();
+    auto* hud = PerformanceHUD::get();
+
+    identity.underPlayLayer = nodeHasAncestor(node, play);
+    identity.underEditor = nodeHasAncestor(node, editor);
+    identity.fleetHud = nodeHasAncestor(node, hud);
+
+    // A pause overlay is not a descendant of the PlayLayer, so the ancestor
+    // type is what identifies it. `typeinfo_cast` is Geode's runtime cast.
+    cocos2d::CCNode* current = node;
+    for (int depth = 0; depth < 64 && current != nullptr; ++depth) {
+        if (typeinfo_cast<PauseLayer*>(current) != nullptr) {
+            identity.underPauseMenu = true;
+            break;
+        }
+        current = current->getParent();
+    }
+
+    identity.underMenu =
+        !identity.underPlayLayer && !identity.underEditor && !identity.underPauseMenu;
+    // CCParticleBatchNode is not a CCSpriteBatchNode, so a particle batch never
+    // reaches these hooks. The flag stays false rather than guessing.
+    identity.particleBatch = false;
+    return identity;
+}
+
+} // namespace
+
+/// Observation-only batch context. It records which node's atlas is about to be
+/// drawn; it changes no state on the node.
+class $modify(APEXBatchNode, cocos2d::CCSpriteBatchNode) {
+    void draw() {
+        auto* core = g_core.get();
+        if (core == nullptr || !core->isReady() || !core->cocosBatchCaptureEnabled() ||
+            g_batchScope.active) {
+            cocos2d::CCSpriteBatchNode::draw();
+            return;
+        }
+
+        const BatchScopeState previous = g_batchScope;
+        g_batchScope.active = true;
+        g_batchScope.node = this;
+        // Node address + session generation is the batch identity: stable while
+        // the node lives, and a recycled address in a new session is a new
+        // batch. Nothing holds a pointer past the draw.
+        g_batchScope.batchId = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this));
+        g_batchScope.batchGeneration = core->getSessionGeneration();
+        g_batchScope.category = renderer::classifyBatch(identifyBatch(this));
+
+        cocos2d::CCSpriteBatchNode::draw();
+
+        g_batchScope = previous;
+    }
+};
+
+/// Captures the final atlas quads immediately before the vanilla submission, and
+/// optionally runs the offscreen shadow pass immediately after it.
+class $modify(APEXTextureAtlas, cocos2d::CCTextureAtlas) {
+    void drawQuads() {
+        auto* core = g_core.get();
+        if (core == nullptr || !core->isReady() || !core->cocosBatchCaptureEnabled() ||
+            !g_batchScope.active) {
+            cocos2d::CCTextureAtlas::drawQuads();
+            return;
+        }
+
+        renderer::CocosBatchHeader header;
+        header.batchId = g_batchScope.batchId;
+        header.batchGeneration = g_batchScope.batchGeneration;
+        header.category = g_batchScope.category;
+        // Count and capacity are read from the atlas itself, never assumed.
+        header.atlasCapacity = this->getCapacity();
+        header.activeQuads = this->getTotalQuads();
+        header.space = renderer::GeometrySpace::BatchNodeLocal;
+
+        if (auto* texture = this->getTexture()) {
+            header.material.textureName = texture->getName();
+            header.material.textureWidth = static_cast<int>(texture->getPixelsWide());
+            header.material.textureHeight = static_cast<int>(texture->getPixelsHigh());
+            header.material.premultiplied = texture->hasPremultipliedAlpha();
+        }
+        if (g_batchScope.node != nullptr) {
+            const cocos2d::ccBlendFunc blend = g_batchScope.node->getBlendFunc();
+            header.material.blend.srcFactor = blend.src;
+            header.material.blend.dstFactor = blend.dst;
+            header.material.blend.equation = 0x8006u;   // GL_FUNC_ADD
+        }
+        header.material.blendClass =
+            renderer::classifyBlend(header.material.blend, header.material.premultiplied);
+        header.material.contextGeneration = core->glContextGeneration();
+
+        // The matrices and the program come from the GL state the draw will use,
+        // not from a node field that might disagree with it.
+        if (const renderer::GlesApi* api = core->currentGlesApi()) {
+            int program = 0;
+            api->GetIntegerv(renderer::kGlCurrentProgram, &program);
+            header.material.programName = static_cast<uint32_t>(program);
+            api->GetFloatv(renderer::kGlModelViewMatrix, header.modelView);
+            api->GetFloatv(renderer::kGlProjectionMatrix, header.projection);
+        }
+        // The 2.2081 COCOS HEADERS EXPOSE NO getNodeToWorldTransform(), so an
+        // independent node-to-world matrix cannot be read. The capture says so
+        // instead of inventing one; the modelview above is the transform the
+        // draw actually uses.
+        header.nodeToWorldValid = false;
+
+        if (renderer::CocosQuad* destination = core->beginCocosBatch(header, nullptr)) {
+            const cocos2d::ccV3F_C4B_T2F_Quad* source = this->getQuads();
+            const uint32_t count = header.activeQuads;
+            if (source != nullptr && count <= header.atlasCapacity &&
+                count <= renderer::kMaxCocosQuadsPerBatch) {
+                // The adapter's vertex struct mirrors ccV3F_C4B_T2F byte for
+                // byte; this copy is the only read of the atlas memory, and it
+                // happens before the game submits the draw.
+                std::memcpy(destination, source,
+                            static_cast<size_t>(count) * sizeof(renderer::CocosQuad));
+            }
+        }
+
+        // Decide the owner BEFORE submitting anything.
+        const bool claimed = core->finishCocosBatch(header);
+        if (claimed && core->submitCustomBatch()) {
+            // FLEET drew this batch. Vanilla is skipped exactly once, and the
+            // offscreen pass is not run for a batch that was already drawn.
+            return;
+        }
+
+        cocos2d::CCTextureAtlas::drawQuads();
+        core->afterVanillaBatch();
     }
 };
 

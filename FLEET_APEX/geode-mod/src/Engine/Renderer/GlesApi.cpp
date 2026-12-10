@@ -16,6 +16,28 @@ bool GlesApi::completeForCompute() const {
            BlendEquation && Enable && Disable && IsEnabled;
 }
 
+bool GlesApi::completeForDiagnostics() const {
+    return completeForCompute() && GetBufferSubData != nullptr;
+}
+
+bool GlesApi::completeForShadow() const {
+    // A vertex draw, a framebuffer, a texture and the state save/restore path.
+    // BlendEquationSeparate and BlendFuncSeparate are optional: the renderer
+    // falls back to BlendEquation/BlendFunc for the restore.
+    return GetIntegerv && GetError && GetFloatv && CreateShader && ShaderSource &&
+           CompileShader && GetShaderiv && GetShaderInfoLog && DeleteShader &&
+           CreateProgram && AttachShader && LinkProgram && GetProgramiv &&
+           GetProgramInfoLog && UseProgram && DeleteProgram && GetUniformLocation &&
+           Uniform1i && UniformMatrix4fv && GenBuffers && BindBuffer && BufferData &&
+           BufferSubData && DeleteBuffers && DrawArrays && EnableVertexAttribArray &&
+           VertexAttribPointer && GenVertexArrays && BindVertexArray && DeleteVertexArrays &&
+           GenFramebuffers && BindFramebuffer && FramebufferTexture2D &&
+           CheckFramebufferStatus && DeleteFramebuffers && GenTextures && DeleteTextures &&
+           TexImage2D && TexParameteri && Viewport && Scissor && ActiveTexture &&
+           BindTexture && BlendFunc && BlendEquation && Enable && Disable && IsEnabled &&
+           Clear && ClearColor && ReadPixels;
+}
+
 GlesApi makeEmptyGlesApi() { return GlesApi(); }
 
 } // namespace renderer

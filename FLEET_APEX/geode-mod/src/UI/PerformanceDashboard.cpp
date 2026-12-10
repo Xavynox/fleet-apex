@@ -191,6 +191,7 @@ void PerformanceDashboard::update(float dt) {
         refresh();
         refreshBenchmarkBlock();
         refreshCampaignBlock();
+        refreshGlProbeBlock();
         return;
     }
 
@@ -206,6 +207,7 @@ void PerformanceDashboard::update(float dt) {
     // ticks per second was pure main-thread work while recording.
     refreshBenchmarkBlock();
     refreshCampaignBlock();
+    refreshGlProbeBlock();
 }
 
 float PerformanceDashboard::contentWidth() const {
@@ -1975,18 +1977,173 @@ void PerformanceDashboard::addGpuRendererBlock() {
                                ? std::string("NONE")
                                : renderer.activationBlocker());
 
-    {
-        auto* note = ui::makeLabel(
-            "Read-only. GPU ownership needs a probed context, a ready pipeline, "
-            "bound textures and a passing parity gate; otherwise vanilla draws.",
-            0.24f);
-        if (note) {
-            note->setColor(ui::colorDim());
-            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
-            m_layout->addChild(note, 2);
+    // -----------------------------------------------------------------------
+    // v0.7.8 device diagnostic: the ONE action in this block.
+    // -----------------------------------------------------------------------
+    // RUN PROBE queues a request. The probe itself runs on the render thread
+    // after the next frame, because only that thread has the game's GL context
+    // current. It reads the driver, compiles the renderer's real programs and
+    // runs one bounded compute dispatch, then writes a text report.
+    //
+    // It grants NOTHING: ownership stays VANILLA_OWNED whether the probe passes
+    // or fails, and no draw call is added to the frame.
+    addTruthRow("DRIVER PROBE", renderer.capability().probed
+                                    ? std::string("PROBED")
+                                    : std::string("NOT PROBED ON THIS DEVICE"));
+
+    auto addStatusRow = [this](const char* label, cocos2d::CCLabelBMFont*& valueNode) {
+        auto* text = ui::makeLabel(label, 0.33f);
+        if (text) {
+            text->setColor(ui::colorText());
+            text->setPosition({kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(text, 2);
         }
-        m_cursor += 14.f;
+        valueNode = ui::makeRightLabel("-", 0.35f);
+        if (valueNode) {
+            valueNode->setColor(ui::colorDim());
+            valueNode->setPosition({contentWidth() - kRowLineInset, -(m_cursor + 9.f)});
+            m_layout->addChild(valueNode, 2);
+        }
+        m_cursor += 20.f;
+    };
+
+    addStatusRow("GL PROBE", m_gl.state);
+    addStatusRow("GL_VERSION", m_gl.version);
+    addStatusRow("GL_RENDERER", m_gl.renderer);
+    addStatusRow("GLSL", m_gl.glsl);
+    addStatusRow("COMPUTE TEST", m_gl.dispatch);
+    addStatusRow("PROBE FAILURE", m_gl.failure);
+    addStatusRow("REPORT FILE", m_gl.logPath);
+
+    {
+        auto* menu = cocos2d::CCMenu::create();
+        if (menu) {
+            auto makeButton = [this](const char* label, cocos2d::SEL_MenuHandler callback) {
+                auto* sprite = ButtonSprite::create(label, "bigFont.fnt", "GJ_button_01.png", 1.f);
+                if (!sprite) return static_cast<CCMenuItemSpriteExtra*>(nullptr);
+                sprite->setScale(0.42f);
+                return CCMenuItemSpriteExtra::create(sprite, this, callback);
+            };
+            m_gl.runButton = makeButton("RUN GL PROBE",
+                                        menu_selector(PerformanceDashboard::onRunGlProbe));
+            m_gl.exportButton =
+                makeButton("EXPORT LOG", menu_selector(PerformanceDashboard::onExportGlDiagnostic));
+            if (m_gl.runButton) menu->addChild(m_gl.runButton);
+            if (m_gl.exportButton) menu->addChild(m_gl.exportButton);
+            menu->alignItemsHorizontallyWithPadding(4.f);
+            menu->setPosition({contentWidth() * 0.5f, -(m_cursor + 10.f)});
+            m_layout->addChild(menu, 4);
+        }
+        m_cursor += 22.f;
     }
+
+    m_gl.note = ui::makeLabel(
+        "The probe runs on the game's render thread after the next frame, reads "
+        "the driver, compiles the renderer programs and runs one small compute "
+        "test. It never grants ownership and never draws.",
+        0.24f);
+    if (m_gl.note) {
+        m_gl.note->setColor(ui::colorDim());
+        m_gl.note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+        m_layout->addChild(m_gl.note, 2);
+    }
+    m_cursor += 14.f;
+
+    refreshGlProbeBlock();
+}
+
+namespace {
+
+/// Trim a driver string for a small dashboard label. This is display only; the
+/// exported report always keeps the full value.
+std::string glClip(const std::string& text, size_t limit) {
+    if (text.size() <= limit) return text;
+    return text.substr(0, limit > 3 ? limit - 3 : 0) + "...";
+}
+
+} // namespace
+
+void PerformanceDashboard::refreshGlProbeBlock() {
+    auto setText = [](cocos2d::CCLabelBMFont* label, const std::string& text) {
+        if (label == nullptr) return;
+        if (label->getString() == nullptr || text != std::string(label->getString())) {
+            label->setString(text.c_str());
+        }
+    };
+
+    if (!m_core) return;
+    const auto& runner = m_core->glDiagnostics();
+    const auto& outcome = runner.outcome();
+    const auto& report = outcome.report;
+
+    setText(m_gl.state, fleetapex::renderer::glProbeStateId(outcome.state));
+
+    const bool measured = report.contextValid;
+    setText(m_gl.version, measured ? glClip(report.strings.version, 42)
+                                   : std::string("NOT MEASURED"));
+    setText(m_gl.renderer, measured ? glClip(report.strings.renderer, 42) : std::string("-"));
+    setText(m_gl.glsl, measured ? glClip(report.strings.shadingLanguage, 42) : std::string("-"));
+
+    std::string dispatch = "NOT RUN";
+    if (report.dispatch.passed) {
+        dispatch = "PASSED " + std::to_string(report.dispatch.elements) + " VALUES";
+    } else if (report.dispatch.attempted) {
+        dispatch = "FAILED";
+    } else if (!report.dispatch.failure.empty()) {
+        dispatch = "SKIPPED";
+    }
+    setText(m_gl.dispatch, dispatch);
+
+    setText(m_gl.failure, outcome.failureReason.empty()
+                              ? std::string("NONE")
+                              : glClip(outcome.failureReason, 48));
+
+    if (!outcome.savedPath.empty()) {
+        setText(m_gl.logPath, "SAVED");
+    } else if (!outcome.exportError.empty()) {
+        setText(m_gl.logPath, glClip(outcome.exportError, 40));
+    } else {
+        setText(m_gl.logPath, "NOT SAVED");
+    }
+
+    if (m_gl.note) {
+        if (!m_glNote.empty()) {
+            setText(m_gl.note, glClip(m_glNote, 100));
+        } else if (!outcome.savedPath.empty()) {
+            setText(m_gl.note, "report written to " + glClip(outcome.savedPath, 80));
+        }
+    }
+
+    if (m_gl.runButton) m_gl.runButton->setEnabled(!m_core->glDiagnosticPending());
+    if (m_gl.exportButton) m_gl.exportButton->setEnabled(!runner.logText().empty());
+}
+
+void PerformanceDashboard::onRunGlProbe(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    std::string reason;
+    const bool queued = m_core->requestGlDiagnosticProbe(&reason);
+    m_glNote = queued ? "probe queued for the next rendered frame"
+                      : ("refused: " + (reason.empty() ? std::string("unknown") : reason));
+    log::info("{} dashboard: GL probe request -> {}", kUiLog,
+              queued ? "pending on the render thread" : m_glNote);
+    refreshGlProbeBlock();
+}
+
+void PerformanceDashboard::onExportGlDiagnostic(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    std::string path;
+    std::string error;
+    if (m_core->exportGlDiagnosticLog(&path, &error)) {
+        m_glNote = "report exported to " + path;
+        log::info("{} dashboard: GL report exported to {}", kUiLog, path);
+    } else {
+        m_glNote = "export failed: " + (error.empty() ? std::string("unknown") : error);
+        log::warn("{} dashboard: GL report export failed - {}", kUiLog,
+                  error.empty() ? std::string("unknown") : error);
+    }
+    refreshGlProbeBlock();
 }
 
 void PerformanceDashboard::onCycleRate(cocos2d::CCObject* sender) {

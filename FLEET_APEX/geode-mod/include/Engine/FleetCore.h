@@ -50,7 +50,14 @@
 #include "ParticleBudget.h"
 #include "BenchmarkRecorder.h"
 #include "BenchmarkMetadata.h"
+#include "Renderer/BatchObservation.hpp"
+#include "Renderer/BatchOwnership.hpp"
+#include "Renderer/CocosBatchAdapter.hpp"
+#include "Renderer/GlesDiagnostics.h"
+#include "Renderer/RendererBackendSelection.hpp"
+#include "Renderer/RendererBenchmark.hpp"
 #include "Renderer/RendererCoordinator.h"
+#include "Renderer/ShadowRenderer.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -164,6 +171,21 @@ public:
         bool enableCpuObjectRenderer = false;
         /// Shows the FLEET GPU RENDERER section in the pause-menu dashboard.
         bool enableRendererDiagnostics = false;
+        // --- v0.7.8 Cocos batch integration (Phases 2-6, all OFF) --------
+        /// Observation hooks on CCTextureAtlas::drawQuads. Copies geometry into
+        /// a bounded buffer and records one line per batch. OFF by default: a
+        /// player who did not ask for it pays one branch per batch.
+        bool enableBatchObservation = false;
+        /// Offscreen shadow pass. Cannot change the visible frame, but it does
+        /// cost a second draw, so it is opt-in.
+        bool enableShadowRendering = false;
+        /// The single-batch visible replacement. EXPERIMENTAL and OFF: it
+        /// requires Experimental mode, a passed shadow self test and a batch that
+        /// passes every eligibility gate.
+        bool enableFirstBatchReplacement = false;
+        /// Records renderer frame times for the benchmark scenarios. OFF: it
+        /// reserves a sample ring and nothing starts it implicitly.
+        bool enableRendererBenchmark = false;
         /// Cap used by the particle budget when it is enabled. Validated on
         /// every setConfig(); an invalid value falls back to the default.
         size_t particleBudget = kDefaultParticleBudget;
@@ -232,6 +254,34 @@ private:
     /// The v0.7.8 render core. Owned here so its lifecycle follows the engine;
     /// the GL backend is NOT owned (the host owns it).
     std::unique_ptr<renderer::RendererCoordinator> m_renderer;
+    /// Platform GL loader for the diagnostic (dlopen on Android). Owned here so
+    /// its lifetime is the engine's.
+    std::unique_ptr<renderer::IGlesRuntime> m_glRuntime;
+    /// The diagnostic runner and its per-context cache.
+    renderer::GlDiagnosticRunner m_glDiagnostics;
+
+    /// v0.7.8 Cocos integration. The adapter owns ONE snapshot at a time, so the
+    /// shadow pass and the optional replacement always see the batch that was
+    /// just captured and never a stale earlier one.
+    renderer::CocosBatchAdapter m_batchAdapter;
+    renderer::BatchObserver m_batchObserver;
+    renderer::BatchOwnershipTable m_batchOwnership;
+    renderer::ShadowRenderer m_shadow;
+    renderer::BackendSelection m_backendSelection;
+    renderer::FrameTimeRing m_rendererFrames;
+    renderer::BenchmarkCounters m_rendererCounters;
+
+    bool m_shadowSelfTestPassed = false;
+    std::string m_shadowSelfTestReason = "NOT RUN";
+    bool m_shadowReady = false;
+    /// Batches this session has claimed for a visible custom draw. The
+    /// expansion strategy stays at one until that batch is verified.
+    uint64_t m_customClaimsTotal = 0;
+    /// True while FLEET must draw the current batch instead of vanilla.
+    bool m_customClaimedThisBatch = false;
+    bool m_shadowDrawnThisFrame = false;
+    uint32_t m_glContextGeneration = 1;
+    uint64_t m_automaticProbeGeneration = 0;
 
     /// Identity of the current (or last finished) capture. Replaced wholesale
     /// by every startBenchmarkCapture(), so a new capture can never inherit the
@@ -342,6 +392,105 @@ public:
     /// passes. Read-only consumers use the coordinator's own accessors.
     renderer::RendererCoordinator& renderer() { return *m_renderer; }
     const renderer::RendererCoordinator& renderer() const { return *m_renderer; }
+
+    // --- v0.7.8 GL runtime diagnostic --------------------------------------
+    // A diagnostic ACTION, not a renderer switch. It asks the game's own GL
+    // context what it supports, compiles the renderer's programs and runs one
+    // bounded compute dispatch. It never grants ownership and never draws.
+
+    /// Directory that receives the exported report. Empty disables the save.
+    void setGlDiagnosticExportDirectory(const std::string& directory);
+    const std::string& glDiagnosticExportDirectory() const;
+
+    /// Request one probe. Safe from a dashboard callback: it only sets a flag,
+    /// because the probe must run on the render thread. Returns false with a
+    /// reason when the engine cannot accept it now.
+    bool requestGlDiagnosticProbe(std::string* reason = nullptr);
+    bool glDiagnosticPending() const { return m_glDiagnostics.pending(); }
+
+    /// Execute the pending probe. MUST be called from the GL render thread with
+    /// the game's context current (the CCDirector::drawScene hook does this).
+    /// Returns true when a probe actually ran in this call.
+    bool serviceGlDiagnosticProbe();
+
+    /// The current state, last report and exported path.
+    const renderer::GlDiagnosticRunner& glDiagnostics() const { return m_glDiagnostics; }
+    renderer::GlDiagnosticRunner& glDiagnostics() { return m_glDiagnostics; }
+
+    /// Re-write the last report to the export directory.
+    bool exportGlDiagnosticLog(std::string* path, std::string* error = nullptr) const;
+
+    // --- v0.7.8 Cocos batch integration (Phases 2-6) ----------------------
+    // Every call below is a RENDER-THREAD call made from the Geode hooks in
+    // main.cpp. None of them grants render ownership of the visible frame by
+    // itself: the ownership table decides, and it starts every batch on vanilla.
+
+    bool cocosBatchCaptureEnabled() const { return m_config.enableBatchObservation; }
+    bool shadowRenderingEnabled() const {
+        return m_config.enableShadowRendering && m_shadowReady;
+    }
+    /// The visible-replacement gate: consent AND the mode's experimental gate.
+    bool firstBatchReplacementEnabled() const {
+        return m_config.enableFirstBatchReplacement && m_modePolicy.experimentalActions;
+    }
+
+    /// Frame brackets for the observer. They reset per-frame records only.
+    void beginBatchFrame();
+    void endBatchFrame();
+
+    /// Open one owned copy. Returns the destination buffer (owned by the
+    /// adapter, valid until the next beginCocosBatch) or nullptr with a reason.
+    renderer::CocosQuad* beginCocosBatch(const renderer::CocosBatchHeader& header,
+                                         std::string* reason);
+
+    /// Validate the copy, record the observation, then decide the batch owner.
+    /// Returns true only when FLEET must submit the visible draw for this batch;
+    /// the caller then calls submitCustomBatch() and skips vanilla on success.
+    bool finishCocosBatch(const renderer::CocosBatchHeader& header);
+
+    /// Draw the claimed batch to the currently bound framebuffer. False when the
+    /// claim is gone or the pass failed; the caller must then draw vanilla.
+    bool submitCustomBatch();
+
+    /// After the vanilla atlas draw: run the offscreen shadow pass for a batch
+    /// that owns SHADOW_OWNED. At most one batch per frame.
+    void afterVanillaBatch();
+
+    const renderer::BatchObserver& batchObserver() const { return m_batchObserver; }
+    const renderer::CocosBatchAdapter& batchAdapter() const { return m_batchAdapter; }
+    const renderer::BatchOwnershipTable& batchOwnership() const { return m_batchOwnership; }
+    const renderer::ShadowRenderer& shadowRenderer() const { return m_shadow; }
+    const renderer::BackendSelection& backendSelection() const { return m_backendSelection; }
+    /// Entry points for the GL context current on THIS thread, or nullptr. The
+    /// batch hooks use it to read the exact state the game is drawing with.
+    const renderer::GlesApi* currentGlesApi() const;
+    /// Bumped by onGlContextChanged(). A texture name is only reused while the
+    /// generation it was observed under is current.
+    uint32_t glContextGeneration() const { return m_glContextGeneration; }
+
+    bool shadowVerified() const { return m_shadowSelfTestPassed; }
+    const std::string& shadowSelfTestReason() const { return m_shadowSelfTestReason; }
+
+    /// Run the shadow self test once per context, on the render thread, with the
+    /// game's context current. Explicit diagnostic; a bounded fence waits first.
+    bool runShadowSelfTest();
+
+    /// One-shot automatic capability detection: requested when the engine
+    /// starts, serviced by the render thread, cached per context. It means a
+    /// player never has to press a probe button to get an honest answer.
+    void requestAutomaticProbe();
+    /// The game's GL context changed or was lost: every captured resource is
+    /// dropped and re-detection is requested.
+    void onGlContextChanged();
+
+    /// One line naming the backend this device gets and why.
+    std::string rendererBackendLine() const;
+
+    void recordRendererFrame(double frameMs);
+    renderer::RendererBenchmarkReport buildRendererBenchmarkReport(
+        renderer::BenchmarkScenario scenario) const;
+    const renderer::FrameTimeRing& rendererFrames() const { return m_rendererFrames; }
+    renderer::BenchmarkCounters& rendererCounters() { return m_rendererCounters; }
 
     bool spriteFastPathActive() const { return m_spriteFastPathActive; }
     /// True while the diagnostics workload reduction is really on.

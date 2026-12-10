@@ -85,6 +85,18 @@ set(APEX_RENDERER_SOURCES
     src/Engine/Renderer/GlesComputeBackend.cpp
     src/Engine/Renderer/ComputeScheduler.cpp
     src/Engine/Renderer/RendererCoordinator.cpp
+    # v0.7.8 runtime device diagnostic: asks the game's own GL context what it
+    # supports, compiles the real programs and runs one bounded compute test.
+    src/Engine/Renderer/GlesDiagnostics.cpp
+    src/Engine/Renderer/PlatformGlesRuntime.cpp
+    # v0.7.8 phases 2-6: Cocos atlas adapter, observation, per-batch ownership,
+    # offscreen shadow pass, capability-based backend selection and benchmarks.
+    src/Engine/Renderer/CocosBatchAdapter.cpp
+    src/Engine/Renderer/BatchObservation.cpp
+    src/Engine/Renderer/BatchOwnership.cpp
+    src/Engine/Renderer/ShadowRenderer.cpp
+    src/Engine/Renderer/RendererBackendSelection.cpp
+    src/Engine/Renderer/RendererBenchmark.cpp
 )
 
 # Header files
@@ -126,6 +138,13 @@ set(APEX_RENDERER_HEADERS
     include/Engine/Renderer/GlesComputeBackend.h
     include/Engine/Renderer/ComputeScheduler.h
     include/Engine/Renderer/RendererCoordinator.h
+    include/Engine/Renderer/GlesDiagnostics.h
+    include/Engine/Renderer/CocosBatchAdapter.hpp
+    include/Engine/Renderer/BatchObservation.hpp
+    include/Engine/Renderer/BatchOwnership.hpp
+    include/Engine/Renderer/ShadowRenderer.hpp
+    include/Engine/Renderer/RendererBackendSelection.hpp
+    include/Engine/Renderer/RendererBenchmark.hpp
 )
 
 # The iOS thermal bridge is Objective-C++ (NSProcessInfo), so the language and
@@ -220,7 +239,13 @@ if(NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "Unable to find Geode SDK! GEODE_SDK must point to the installed SDK.")
 else()
     message(STATUS "Found Geode: $ENV{GEODE_SDK}")
+    # The Geode 5.11.1 SDK's own sources need a newer language standard than the
+    # mod (arc uses std::atomic_ref). This mod's targets were already created
+    # above with C++17, so raising the standard HERE affects only the SDK
+    # subdirectory. The build then works with the stock, unmodified SDK.
+    set(CMAKE_CXX_STANDARD 23)
     add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
+    set(CMAKE_CXX_STANDARD 17)
 endif()
 
 # iOS bindings gap, worked around at configure time: for Geometry Dash 2.2081

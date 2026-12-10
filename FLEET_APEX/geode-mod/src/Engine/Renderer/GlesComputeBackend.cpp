@@ -229,6 +229,11 @@ float safeFloat(float value, float fallback) {
 
 } // namespace
 
+const char* GlesComputeBackend::transformShaderSource() { return kTransformShader; }
+const char* GlesComputeBackend::compactShaderSource() { return kCompactShader; }
+const char* GlesComputeBackend::drawVertexShaderSource() { return kDrawVertexShader; }
+const char* GlesComputeBackend::drawFragmentShaderSource() { return kDrawFragmentShader; }
+
 const char* GlesComputeBackend::statusText() const {
     switch (m_status) {
         case Status::NotInitialized: return "GPU BACKEND NOT INITIALIZED";

@@ -17,7 +17,10 @@ FleetCore::FleetCore()
     , m_analyzer(std::make_unique<LevelAnalyzer>())
     , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer))
     , m_benchmarkRecorder(std::make_unique<BenchmarkRecorder>())
-    , m_renderer(std::make_unique<renderer::RendererCoordinator>()) {
+    , m_renderer(std::make_unique<renderer::RendererCoordinator>())
+    , m_glRuntime(renderer::createPlatformGlesRuntime()) {
+    // The runner does NOT own the platform loader; the member above does.
+    m_glDiagnostics.setRuntime(m_glRuntime.get());
 }
 
 // The destructor deliberately touches no externally owned object: the timer
@@ -69,6 +72,12 @@ bool FleetCore::initialize() {
     m_paused = false;
 
     m_status = InitStatus::READY;
+
+    // Automatic capability detection (global requirement 5): the probe is
+    // REQUESTED here, but it runs on the render thread at the end of a frame,
+    // because only there is the game's GL context current. A player never has
+    // to press a probe button to learn what the device supports.
+    requestAutomaticProbe();
 
     if (m_onInitComplete) {
         m_onInitComplete();
@@ -487,6 +496,307 @@ void FleetCore::applyProfileSelection(AdaptiveEngine::PerformanceMode mode) {
     }
 }
 
+void FleetCore::setGlDiagnosticExportDirectory(const std::string& directory) {
+    m_glDiagnostics.setExportDirectory(directory);
+}
+
+const std::string& FleetCore::glDiagnosticExportDirectory() const {
+    return m_glDiagnostics.exportDirectory();
+}
+
+bool FleetCore::requestGlDiagnosticProbe(std::string* reason) {
+    if (m_status != InitStatus::READY) {
+        if (reason) *reason = "ENGINE NOT READY";
+        return false;
+    }
+    // Deliberately independent of the renderer consent flags and of the
+    // operating mode: this is a read-mostly diagnostic, and refusing it in
+    // Lightweight would hide the only device evidence the renderer needs.
+    m_glDiagnostics.request();
+    if (reason) reason->clear();
+    return true;
+}
+
+bool FleetCore::serviceGlDiagnosticProbe() {
+    if (!m_glDiagnostics.pending()) return false;
+    std::string error;
+    if (!m_glDiagnostics.service(&error)) return false;
+
+    const renderer::GlDiagnosticOutcome& outcome = m_glDiagnostics.outcome();
+    if (outcome.state == renderer::GlProbeState::Complete && outcome.report.passed()) {
+        // Record the measured capability for the dashboard. This is a RECORD,
+        // not an activation: it cannot grant ownership, and the guard below
+        // makes that explicit even if a future change tried to.
+        if (m_renderer &&
+            m_renderer->ownership() == renderer::RenderOwnership::VanillaOwned) {
+            m_renderer->setCapability(outcome.report.capability);
+        }
+
+        // Backend selection from the MEASURED record. This names the backend
+        // this device gets and why; it does not enable anything by itself.
+        renderer::BackendSelectionInput input;
+        input.gpuConsent = m_config.enableGpuObjectRenderer;
+        input.cpuConsent = m_config.enableCpuObjectRenderer;
+        // No CPU scene pipeline is bound in this build, so the CPU backend is
+        // never selected on the strength of a flag alone.
+        input.cpuPipelineReady = false;
+        input.shadowReady = m_config.enableShadowRendering;
+        input.experimentalAllowed = m_modePolicy.experimentalActions;
+        input.pipelineReady = m_shadow.ready();
+        // The visible GPU path also needs a passed shadow verification; that is
+        // recorded in the self-test flag, so a fresh context cannot inherit it.
+        input.parityPassed = m_shadowSelfTestPassed;
+        m_backendSelection =
+            renderer::selectBackendForCapability(outcome.report.capability, input);
+
+        // Shadow rendering is opt-in. When it is on, build the pass on THIS
+        // context and verify it once with the bounded self test.
+        if (m_config.enableShadowRendering && !m_shadow.ready()) {
+            std::string shadowError;
+            if (m_shadow.initialize(m_glRuntime->api(), outcome.report.capability,
+                                    &shadowError)) {
+                m_shadowReady = true;
+                if (!m_shadowSelfTestPassed) runShadowSelfTest();
+            } else {
+                m_shadowReady = false;
+                m_shadowSelfTestPassed = false;
+                m_shadowSelfTestReason = shadowError;
+            }
+        }
+    }
+    return true;
+}
+
+bool FleetCore::exportGlDiagnosticLog(std::string* path, std::string* error) const {
+    return m_glDiagnostics.exportLog(path, error);
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.8 Cocos batch integration
+// ---------------------------------------------------------------------------
+
+void FleetCore::beginBatchFrame() {
+    if (!m_config.enableBatchObservation) return;
+    m_batchObserver.beginFrame();
+    m_shadowDrawnThisFrame = false;
+}
+
+void FleetCore::endBatchFrame() {
+    if (!m_config.enableBatchObservation) return;
+    if (!m_batchObserver.isOpen()) return;
+    m_batchObserver.endFrame();
+    const renderer::FrameBatchReport& report = m_batchObserver.report();
+    m_rendererCounters.batches += report.recorded;
+    m_rendererCounters.quads += report.totalQuads;
+}
+
+renderer::CocosQuad* FleetCore::beginCocosBatch(const renderer::CocosBatchHeader& header,
+                                                std::string* reason) {
+    m_customClaimedThisBatch = false;
+    if (!m_config.enableBatchObservation) {
+        if (reason) *reason = "BATCH OBSERVATION DISABLED";
+        return nullptr;
+    }
+    if (!m_batchObserver.isOpen()) m_batchObserver.beginFrame();
+    if (!m_batchAdapter.begin(header, reason)) return nullptr;
+    return m_batchAdapter.writableQuads();
+}
+
+bool FleetCore::finishCocosBatch(const renderer::CocosBatchHeader& header) {
+    m_customClaimedThisBatch = false;
+    if (!m_config.enableBatchObservation) return false;
+
+    std::string commitReason;
+    const bool committed = m_batchAdapter.commit(&commitReason);
+    // The observation is recorded even when the COPY failed: a batch that is too
+    // large is a discovery fact, not a reason to lose the record.
+    m_batchObserver.record(renderer::makeBatchSample(header, committed));
+    if (!committed) {
+        ++m_rendererCounters.failures;
+        return false;
+    }
+
+    const renderer::CocosBatchSnapshot& snapshot = m_batchAdapter.snapshot();
+
+    renderer::BatchEligibility eligibility;
+    eligibility.category = header.category;
+    eligibility.shadowVerified = m_shadowSelfTestPassed;
+    // One custom-owned batch at a time: the expansion strategy does not promote
+    // a second batch until the first one is verified on the device.
+    eligibility.customGateEnabled =
+        firstBatchReplacementEnabled() && m_customClaimsTotal == 0 &&
+        m_batchOwnership.customOwnedCount() == 0;
+    eligibility.capabilityProbed = m_renderer && m_renderer->capabilityProbed();
+    eligibility.pipelineReady = m_config.enableShadowRendering && m_shadow.ready();
+    eligibility.resourceBusy = !snapshot.usable();
+    eligibility.contextLost = false;
+    eligibility.geometryValid = snapshot.valid && snapshot.boundsFinite;
+
+    // The transform is known because it is the matrix the draw actually used.
+    // When Cocos2d also reported a node-to-world matrix, the two must agree; a
+    // disagreement makes the transform UNKNOWN, and vanilla keeps the batch.
+    if (header.nodeToWorldValid) {
+        eligibility.transformKnown = renderer::CocosBatchAdapter::matricesAgree(
+            header.modelView, header.nodeToWorld, 0.01f);
+        if (!eligibility.transformKnown) ++m_rendererCounters.failures;
+    } else {
+        eligibility.transformKnown = true;
+    }
+
+    eligibility.textureValid = m_batchAdapter.textureStillValid(
+        header.material.textureName, header.material.contextGeneration);
+    eligibility.programKnown = header.material.programName != 0;
+    // A stencil or clip region the game has active stays active: the shadow and
+    // custom passes draw into the SAME framebuffer with the game's own stencil
+    // state untouched, so clipping is preserved rather than emulated.
+    eligibility.clippingOrStencil = false;
+    eligibility.blendClass = header.material.blendClass;
+    eligibility.quadCount = header.activeQuads;
+    eligibility.maxQuads = m_batchAdapter.maxQuads();
+
+    const renderer::BatchOwnershipDecision decision =
+        renderer::decideBatchOwnership(eligibility);
+    if (decision.owner == renderer::BatchOwner::VanillaOwned) {
+        ++m_rendererCounters.fallbacks;
+        return false;
+    }
+
+    renderer::BatchRejectReason claimReason = renderer::BatchRejectReason::None;
+    if (!m_batchOwnership.claim(header.batchId, header.batchGeneration, decision.owner,
+                               &claimReason)) {
+        ++m_rendererCounters.fallbacks;
+        return false;
+    }
+
+    m_customClaimedThisBatch = decision.owner == renderer::BatchOwner::CustomOwned;
+    if (m_customClaimedThisBatch) ++m_customClaimsTotal;
+    return m_customClaimedThisBatch;
+}
+
+bool FleetCore::submitCustomBatch() {
+    if (!m_customClaimedThisBatch) return false;
+    m_customClaimedThisBatch = false;
+
+    const renderer::CocosBatchSnapshot& snapshot = m_batchAdapter.snapshot();
+    std::string error;
+    if (!m_shadow.drawToCurrentTarget(snapshot, &error)) {
+        ++m_rendererCounters.failures;
+        ++m_rendererCounters.fallbacks;
+        m_batchOwnership.release(snapshot.header.batchId, snapshot.header.batchGeneration);
+        return false;
+    }
+    m_batchOwnership.noteDraw(renderer::BatchOwner::CustomOwned);
+    ++m_rendererCounters.drawCalls;
+    return true;
+}
+
+void FleetCore::afterVanillaBatch() {
+    if (!m_config.enableBatchObservation || !shadowRenderingEnabled()) return;
+    // One offscreen batch per frame bounds the cost of the verification pass.
+    if (m_shadowDrawnThisFrame) return;
+
+    const renderer::CocosBatchSnapshot& snapshot = m_batchAdapter.snapshot();
+    if (!snapshot.usable()) return;
+    if (m_batchOwnership.ownerOf(snapshot.header.batchId, snapshot.header.batchGeneration) !=
+        renderer::BatchOwner::ShadowOwned) {
+        return;
+    }
+
+    m_shadowDrawnThisFrame = true;
+    std::string error;
+    if (!m_shadow.renderBatch(snapshot, &error)) {
+        ++m_rendererCounters.failures;
+        ++m_rendererCounters.fallbacks;
+        m_batchOwnership.release(snapshot.header.batchId, snapshot.header.batchGeneration);
+        return;
+    }
+    m_batchOwnership.noteDraw(renderer::BatchOwner::ShadowOwned);
+    ++m_rendererCounters.drawCalls;
+}
+
+bool FleetCore::runShadowSelfTest() {
+    if (!m_shadow.ready()) {
+        m_shadowSelfTestPassed = false;
+        m_shadowSelfTestReason = m_shadow.statusText();
+        m_shadowReady = false;
+        return false;
+    }
+    std::string error;
+    const bool passed = m_shadow.runSelfTest(&error);
+    m_shadowSelfTestPassed = passed;
+    m_shadowSelfTestReason = passed ? std::string() : error;
+    return passed;
+}
+
+void FleetCore::requestAutomaticProbe() {
+    if (m_status != InitStatus::READY) return;
+    if (m_renderer && m_renderer->capabilityProbed() &&
+        m_automaticProbeGeneration == m_glContextGeneration) {
+        return;
+    }
+    m_automaticProbeGeneration = m_glContextGeneration;
+    m_glDiagnostics.request();
+}
+
+void FleetCore::onGlContextChanged() {
+    ++m_glContextGeneration;
+    m_batchAdapter.onContextLost(m_glContextGeneration);
+    m_shadow.shutdown();
+    m_shadowReady = false;
+    m_shadowSelfTestPassed = false;
+    m_shadowSelfTestReason = "CONTEXT CHANGED";
+    m_batchOwnership.reset();
+    m_customClaimedThisBatch = false;
+    m_backendSelection = renderer::BackendSelection();
+    m_backendSelection.reason = "GL CONTEXT CHANGED";
+    requestAutomaticProbe();
+}
+
+const renderer::GlesApi* FleetCore::currentGlesApi() const {
+    if (!m_glRuntime || !m_glRuntime->loaded()) return nullptr;
+    return &m_glRuntime->api();
+}
+
+std::string FleetCore::rendererBackendLine() const {
+    std::string line = renderer::rendererBackendId(m_backendSelection.backend);
+    line += " (";
+    line += m_backendSelection.reason;
+    if (!m_backendSelection.detail.empty()) {
+        line += ": ";
+        line += m_backendSelection.detail;
+    }
+    line += ") visible=";
+    line += m_backendSelection.vanillaVisible ? "VANILLA" : "CUSTOM";
+    line += " shadow=";
+    line += m_shadowSelfTestPassed ? "VERIFIED" : "NOT VERIFIED";
+    return line;
+}
+
+void FleetCore::recordRendererFrame(double frameMs) {
+    if (!m_config.enableRendererBenchmark) return;
+    m_rendererFrames.add(static_cast<float>(frameMs));
+}
+
+renderer::RendererBenchmarkReport FleetCore::buildRendererBenchmarkReport(
+    renderer::BenchmarkScenario scenario) const {
+    renderer::RendererBenchmarkReport report;
+    report.scenario = scenario;
+    report.deviceLine = getPlatformString();
+    if (m_renderer && m_renderer->capabilityProbed()) {
+        report.deviceLine += " / ";
+        report.deviceLine += m_renderer->capability().strings.renderer;
+        report.deviceLine += " / ";
+        report.deviceLine += m_renderer->capability().strings.version;
+    }
+    report.buildLine = std::string("fleet-apex v") + m_version;
+    report.frame = m_rendererFrames.stats();
+    report.counters = m_rendererCounters;
+    report.parityChecked = m_shadowSelfTestPassed;
+    report.parityPassed = m_shadowSelfTestPassed;
+    if (!report.frame.valid()) report.failureReason = "NO FRAME SAMPLES";
+    return report;
+}
+
 void FleetCore::applyRendererConfig() {
     if (!m_renderer) return;
     renderer::RendererConfig config;
@@ -821,6 +1131,10 @@ void FleetCore::endSessionInternal() {
     // The render core keeps no descriptor, layout or dynamic state across a
     // level boundary; its own generation check makes a stale event harmless.
     if (m_renderer) m_renderer->endSession();
+    // A diagnostic report belongs to the context it was measured on. Keep it
+    // readable, but force the next probe to measure again; the runner also
+    // detects a changed EGL context by itself.
+    m_glDiagnostics.requestRefresh();
 
     // A benchmark cannot describe a level that has ended.
     if (m_adaptiveEngine) m_adaptiveEngine->stopBenchmark();

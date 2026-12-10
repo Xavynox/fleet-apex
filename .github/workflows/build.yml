@@ -54,6 +54,14 @@ env:
     src/Engine/Renderer/GlesComputeBackend.cpp
     src/Engine/Renderer/ComputeScheduler.cpp
     src/Engine/Renderer/RendererCoordinator.cpp
+    src/Engine/Renderer/GlesDiagnostics.cpp
+    src/Engine/Renderer/PlatformGlesRuntime.cpp
+    src/Engine/Renderer/CocosBatchAdapter.cpp
+    src/Engine/Renderer/BatchObservation.cpp
+    src/Engine/Renderer/BatchOwnership.cpp
+    src/Engine/Renderer/ShadowRenderer.cpp
+    src/Engine/Renderer/RendererBackendSelection.cpp
+    src/Engine/Renderer/RendererBenchmark.cpp
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -179,9 +187,17 @@ jobs:
             src/Engine/Renderer/GlesComputeBackend.cpp
             src/Engine/Renderer/ComputeScheduler.cpp
             src/Engine/Renderer/RendererCoordinator.cpp
+            src/Engine/Renderer/GlesDiagnostics.cpp
+            src/Engine/Renderer/PlatformGlesRuntime.cpp
+            src/Engine/Renderer/CocosBatchAdapter.cpp
+            src/Engine/Renderer/BatchObservation.cpp
+            src/Engine/Renderer/BatchOwnership.cpp
+            src/Engine/Renderer/ShadowRenderer.cpp
+            src/Engine/Renderer/RendererBackendSelection.cpp
+            src/Engine/Renderer/RendererBenchmark.cpp
           )
 
-          EXPECTED=28
+          EXPECTED=36
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1
@@ -707,8 +723,11 @@ jobs:
           # validation, frozen batch order, dirty-state journals and resync,
           # CPU reference transforms/colour/culling, CPU-vs-GPU parity,
           # capability rules (GLES 2/3.0/3.1), hybrid scheduling, the GLES
-          # backend against a MOCK driver, and the ownership transition table.
-          # No real GPU, driver or device is involved.
+          # backend against a MOCK driver, the runtime GL diagnostic against a
+          # mock driver (strings, limits, entry points, program compile, bounded
+          # dispatch, readback verification, per-context cache, export) and the
+          # ownership transition table. No real GPU, driver or device is
+          # involved.
           g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
             ${RENDERER_SOURCES} \
             tests/renderer_core_tests.cpp \

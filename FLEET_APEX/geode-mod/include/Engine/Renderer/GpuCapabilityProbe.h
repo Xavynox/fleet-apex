@@ -8,10 +8,10 @@
  *      and produces a capability record plus a tier. It is fully host-testable,
  *      so every rule ("GLES 2 => no compute", "3.0 => no compute", "3.1 with
  *      every function and a SSBO binding => compute") has a test.
- *   2. `GlesContextProbe` (GlesComputeBackend.cpp): the thin runtime part that
- *      calls glGetString/glGetIntegerv/eglGetProcAddress on the game's own
- *      render thread and fills the inputs. It never creates a context, never
- *      changes state and never blocks.
+ *   2. `GlesDiagnostics.h` / `PlatformGlesRuntime.cpp`: the runtime part that
+ *      asks the game's own context on the render thread for these values, then
+ *      compiles the renderer's programs and runs one bounded dispatch test. It
+ *      never creates a context and never blocks a frame.
  *
  * A Mali-G52 name is NOT evidence of a compute-capable game context. Only the
  * resolved version, the resolved functions and the compiled program decide.

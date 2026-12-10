@@ -164,6 +164,14 @@ public:
     /// utilisation.
     static const char* shaderVersionTag() { return "fleet-gles310-v1"; }
 
+    /// The exact shader sources this backend compiles. The runtime diagnostic
+    /// compiles THESE, not a copy, so "the probe compiled" and "the renderer
+    /// compiles" cannot mean two different programs.
+    static const char* transformShaderSource();
+    static const char* compactShaderSource();
+    static const char* drawVertexShaderSource();
+    static const char* drawFragmentShaderSource();
+
 private:
     struct Slot {
         GlUint staging = 0;      // stage buffer (pass A output)
