@@ -107,6 +107,7 @@ GpuCapability GpuCapabilityProbe::analyse(const GlesContextStrings& strings,
                                limits.maxShaderStorageBufferBindings > 0;
     cap.memoryBarrier = es31 && functions.memoryBarrier;
     cap.fences = es31 && functions.fenceSync;
+    cap.vertexStageStorageBlocks = limits.maxVertexShaderStorageBlocks > 0;
     cap.instancedDraw = functions.instancedDraw;
     cap.indirectDraw = functions.indirectDraw &&
                        hasExtension(strings.extensions, "GL_EXT_multi_draw_indirect");
@@ -128,6 +129,17 @@ GpuCapability GpuCapabilityProbe::analyse(const GlesContextStrings& strings,
     }
     if (!functions.shaderStorageBuffers || limits.maxShaderStorageBufferBindings <= 0) {
         cap.blockedReason = "SHADER STORAGE BUFFERS UNSUPPORTED BY ACTIVE CONTEXT";
+        return cap;
+    }
+    // v0.7.8.1: the custom DRAW shader reads its compacted instance data from a
+    // shader storage block in the VERTEX stage. GLES 3.1 makes vertex-stage
+    // blocks optional, and every Mali driver reports 0 of them, so compute
+    // alone is not enough. `-1` means the caller did not query it: that is an
+    // unknown input, not a refusal, and the draw program's own compile result
+    // stays the authority.
+    if (limits.maxVertexShaderStorageBlocks == 0) {
+        cap.blockedReason =
+            "DRAW SHADER NEEDS A VERTEX-STAGE SHADER STORAGE BLOCK; DRIVER REPORTS 0";
         return cap;
     }
     if (!functions.memoryBarrier) {

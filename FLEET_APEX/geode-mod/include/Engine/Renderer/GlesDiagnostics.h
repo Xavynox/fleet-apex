@@ -171,6 +171,10 @@ struct GlDiagnosticReport {
     /// GL errors the probe's own calls produced. Pre-existing errors are not
     /// attributed to the probe.
     uint32_t glErrors = 0;
+    /// The probe STEP that raised the first error (v0.7.8.1). Without it a
+    /// driver error was reported with no location, which is a bug report nobody
+    /// can act on.
+    std::string firstErrorStep;
 
     bool passed() const { return contextValid && failureReason.empty(); }
 };

@@ -1,3 +1,33 @@
+## v0.7.8.1 - renderer verification, hardening and universal compatibility
+
+**Verification release, not a feature release.** No device test, no performance
+claim, and nothing new is enabled by default.
+
+- **Real GLES graphics harness** (`tests/gpu_harness_egl.cpp`,
+  `run_gpu_harness.sh`, `setup_egl_environment.sh`): compiles the project's own
+  shader strings in a real EGL context, dispatches a real compute shader,
+  compares the bytes, draws real pixels through the shadow pass and compares
+  them with the CPU reference, and compares 15 GL state fields before and after
+  the pass. 65 checks on Mesa llvmpipe (GLES 3.2). A software rasteriser on a
+  host CPU, never device evidence.
+- **Defects it and the audit found, all fixed:** a compute shader variable named
+  `out` (a GLSL reserved word, so the program could never compile); the
+  blend-equation alpha enum (0x800A is GL_FUNC_SUBTRACT, not a query); the
+  compute shader-storage-block enum; the work-group limits read with a
+  non-indexed query; a readback path that needed GLES 3.2 on a 3.1-capable
+  backend; `glAttachShader(program, 0)`; the diagnostic leaving its own deleted
+  program bound; the unit-0 texture binding not restored; a batch with a zero
+  texture accepted when premultiplied; an unbounded `glGetError` drain that could
+  hang the render thread; a full batch copy on every commit; a missing
+  per-frame dropped counter; ownership slots held by dead sessions; and the CPU
+  reference advertised as a visible backend.
+- **Vertex-stage storage-block gate:** the draw shader needs a vertex-stage
+  shader storage block, and Mali drivers report zero of them, so compute is now
+  refused with that exact reason instead of failing later.
+- **Sanitizers:** `run_host_sanitizers.sh` runs the render core under
+  AddressSanitizer and UndefinedBehaviorSanitizer (2,957 checks, clean).
+- **Host tests:** 19 suites, 8,398 checks, 0 failures. No test was removed.
+
 ## v0.7.8 (candidate) — FLEET Render Core, GPU compute backend
 
 **Architecture work, not a performance release.** No FPS claim, no device test, no

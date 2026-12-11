@@ -62,6 +62,10 @@ struct BatchObservationSample {
 struct FrameBatchReport {
     uint32_t recorded = 0;
     bool truncated = false;
+    /// Records this frame that were DROPPED because the fixed array was full
+    /// (v0.7.8.1). Kept separately from the total so one frame's overflow is
+    /// visible in its own report, not only in a session counter.
+    uint32_t dropped = 0;
     uint32_t playLayerBatches = 0;
     uint32_t playLayerBlendingBatches = 0;
     uint32_t particleBatches = 0;
@@ -106,6 +110,8 @@ public:
     uint64_t framesObserved() const { return m_frames; }
     uint64_t truncatedFrames() const { return m_truncatedFrames; }
     uint64_t droppedRecords() const { return m_dropped; }
+    /// Records dropped in the frame that was last closed.
+    uint64_t droppedThisFrame() const { return m_droppedThisFrame; }
 
     static size_t capacity() { return kMaxObservedBatches; }
 
@@ -119,6 +125,7 @@ private:
     uint64_t m_frames = 0;
     uint64_t m_truncatedFrames = 0;
     uint64_t m_dropped = 0;
+    uint64_t m_droppedThisFrame = 0;
 };
 
 } // namespace renderer

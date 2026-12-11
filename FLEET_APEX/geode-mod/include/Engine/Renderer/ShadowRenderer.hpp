@@ -138,6 +138,10 @@ private:
         int program = 0;
         int activeTexture = 0;
         int texture2D = 0;
+        /// Binding of texture unit 0, saved on unit 0 itself (v0.7.8.1).
+        /// Without it the pass restored only the unit that happened to be
+        /// active and left the game's unit-0 binding replaced.
+        int texture2DUnit0 = 0;
         int arrayBuffer = 0;
         int vertexArray = 0;
         int blendSrcRgb = 0;

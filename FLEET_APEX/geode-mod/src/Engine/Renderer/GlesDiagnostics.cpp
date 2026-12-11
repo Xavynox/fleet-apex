@@ -113,7 +113,11 @@ void checkProgram(const GlesApi& api, const char* label, const char* vertex,
         return;
     }
     api.AttachShader(program, first.stage);
-    api.AttachShader(program, second.stage);
+    // v0.7.8.1: a compute program has no second stage, and glAttachShader with a
+    // zero shader name is GL_INVALID_VALUE. That error stayed pending and was
+    // then reported against whatever called glGetError next - which is exactly
+    // how a phantom "shadow restore failed" appeared in the harness.
+    if (second.stage != 0) api.AttachShader(program, second.stage);
     api.DeleteShader(first.stage);
     if (second.stage != 0) api.DeleteShader(second.stage);
 
@@ -278,17 +282,37 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
         report.failureReason = "GL_VERSION RETURNED NO STRING";
     }
 
+    // v0.7.8.1: name the probe step that raised an error, so the report says
+    // WHERE the driver complained instead of only that it did.
+    // v0.7.8.1: the drain is BOUNDED. The old loop asked glGetError until it
+    // answered GL_NO_ERROR, which never ends on a driver (or a test double) that
+    // keeps reporting the same error, and would have hung the render thread.
+    auto noteErrors = [&api, &report](const char* step) {
+        const uint32_t count = drainGlErrors(api);
+        if (count == 0) return;
+        report.glErrors += count;
+        if (report.firstErrorStep.empty()) report.firstErrorStep = step;
+    };
+    noteErrors("STRING QUERIES");
+
     // ---- 2. Limits -------------------------------------------------------
-    GlInt values[3] = {0, 0, 0};
-    api.GetIntegerv(kGlMaxComputeWorkGroupCount, values);
-    report.computeLimits.maxWorkGroupCount[0] = values[0];
-    report.computeLimits.maxWorkGroupCount[1] = values[1];
-    report.computeLimits.maxWorkGroupCount[2] = values[2];
-    values[0] = values[1] = values[2] = 0;
-    api.GetIntegerv(kGlMaxComputeWorkGroupSize, values);
-    report.computeLimits.maxWorkGroupSize[0] = values[0];
-    report.computeLimits.maxWorkGroupSize[1] = values[1];
-    report.computeLimits.maxWorkGroupSize[2] = values[2];
+    // v0.7.8.1: GL_MAX_COMPUTE_WORK_GROUP_COUNT and GL_MAX_COMPUTE_WORK_GROUP_SIZE
+    // are INDEXED enums. The previous build asked for them with the plain query,
+    // which is GL_INVALID_ENUM on every driver, so both limits were always zero
+    // and the probe emitted an error it could not explain. They are read through
+    // glGetIntegeri_v now, and stay zero when that entry point is missing.
+    if (api.GetIntegeri_v != nullptr) {
+        for (GlUint i = 0; i < 3; ++i) {
+            GlInt value = 0;
+            api.GetIntegeri_v(kGlMaxComputeWorkGroupCount, i, &value);
+            report.computeLimits.maxWorkGroupCount[i] = value;
+        }
+        for (GlUint i = 0; i < 3; ++i) {
+            GlInt value = 0;
+            api.GetIntegeri_v(kGlMaxComputeWorkGroupSize, i, &value);
+            report.computeLimits.maxWorkGroupSize[i] = value;
+        }
+    }
 
     GlInt single = 0;
     api.GetIntegerv(kGlMaxComputeWorkGroupInvocations, &single);
@@ -301,6 +325,12 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
     report.computeLimits.maxComputeShaderStorageBlocks = single;
     api.GetIntegerv(kGlMaxCombinedShaderStorageBlocks, &single);
     report.computeLimits.maxCombinedShaderStorageBlocks = single;
+    // Stage-specific block counts (v0.7.8.1). The draw shader needs a
+    // VERTEX-stage block, and that is the count a Mali driver reports as 0.
+    api.GetIntegerv(kGlMaxVertexShaderStorageBlocks, &single);
+    report.computeLimits.maxVertexShaderStorageBlocks = single;
+    api.GetIntegerv(kGlMaxFragmentShaderStorageBlocks, &single);
+    report.computeLimits.maxFragmentShaderStorageBlocks = single;
 
     api.GetIntegerv(kGlMaxTextureSize, &single);
     report.limits.maxTextureSize = single;
@@ -314,6 +344,8 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
     report.limits.majorVersionQuery = single;
     api.GetIntegerv(kGlMinorVersion, &single);
     report.limits.minorVersionQuery = single;
+
+    noteErrors("LIMIT QUERIES");
 
     // ---- 3. Entry points that were actually resolved ---------------------
     struct Presence {
@@ -380,6 +412,8 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
 
     drainGlErrors(api);   // query errors are not attributed to the probe
 
+    noteErrors("FUNCTION PRESENCE");
+
     // ---- 5. Compile and link the renderer's real programs ----------------
     const bool canCompile = api.CreateShader != nullptr && api.ShaderSource != nullptr &&
                             api.CompileShader != nullptr && api.GetShaderiv != nullptr &&
@@ -431,8 +465,15 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
         }
     }
 
+    noteErrors("PROGRAM COMPILATION");
+
     // ---- 6. One bounded compute dispatch with a verified result ----------
-    if (report.capability.computeUsable() && api.GetBufferSubData != nullptr) {
+    // v0.7.8.1: the test needs ONE readback path. Buffer mapping is GLES 3.0
+    // core; glGetBufferSubData is GLES 3.2 only, so requiring it silently
+    // disabled the test on every conformant GLES 3.1 device.
+    const bool canReadBack = (api.MapBufferRange != nullptr && api.UnmapBuffer != nullptr) ||
+                             api.GetBufferSubData != nullptr;
+    if (report.capability.computeUsable() && canReadBack) {
         GlDispatchTest& test = report.dispatch;
         test.attempted = true;
         test.elements = std::min<uint32_t>(
@@ -496,6 +537,23 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
                 test.expected[i] = input[i] * 3u + 1u;
             }
 
+            // v0.7.8.1: the probe changes the current program and the SSBO
+            // binding point, so it must put them back. It used to leave its own
+            // (then deleted) program current, which made the NEXT renderer that
+            // captured GL_CURRENT_PROGRAM record a dead name and fail to restore
+            // it. That is exactly the phantom error the harness caught.
+            GlInt savedProgram = 0;
+            if (api.GetIntegerv != nullptr) api.GetIntegerv(kGlCurrentProgram, &savedProgram);
+            GlInt savedGenericBinding = 0;
+            if (api.GetIntegerv != nullptr) {
+                api.GetIntegerv(kGlShaderStorageBufferBinding, &savedGenericBinding);
+            }
+            GlInt savedIndexedBinding = 0;
+            const bool haveIndexed = api.GetIntegeri_v != nullptr;
+            if (haveIndexed) {
+                api.GetIntegeri_v(kGlShaderStorageBufferBinding, 0, &savedIndexedBinding);
+            }
+
             api.GenBuffers(1, &buffer);
             if (buffer == 0) {
                 test.failure = "glGenBuffers returned 0 for the dispatch test";
@@ -531,11 +589,24 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
 
                 if (test.failure.empty()) {
                     uint32_t observed[kGlDispatchTestElements] = {0, 0, 0, 0, 0, 0, 0, 0};
-                    api.GetBufferSubData(kGlShaderStorageBuffer, 0,
-                                         static_cast<GlSizeiptr>(test.elements *
-                                                                 sizeof(uint32_t)),
-                                         observed);
-                    test.completed = true;
+                    const GlSizeiptr bytes = static_cast<GlSizeiptr>(
+                        test.elements * sizeof(uint32_t));
+                    bool read = false;
+                    if (api.MapBufferRange != nullptr && api.UnmapBuffer != nullptr) {
+                        void* mapped =
+                            api.MapBufferRange(kGlShaderStorageBuffer, 0, bytes, kGlMapReadBit);
+                        if (mapped != nullptr) {
+                            std::memcpy(observed, mapped, static_cast<size_t>(bytes));
+                            api.UnmapBuffer(kGlShaderStorageBuffer);
+                            read = true;
+                        }
+                    }
+                    if (!read && api.GetBufferSubData != nullptr) {
+                        api.GetBufferSubData(kGlShaderStorageBuffer, 0, bytes, observed);
+                        read = true;
+                    }
+                    test.completed = read;
+                    if (!read) test.failure = "DISPATCH OUTPUT COULD NOT BE READ BACK";
                     bool matched = true;
                     for (uint32_t i = 0; i < test.elements; ++i) {
                         test.observed[i] = observed[i];
@@ -543,6 +614,18 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
                     }
                     test.passed = matched;
                     if (!matched) test.failure = "DISPATCH OUTPUT DID NOT MATCH THE EXPECTED VALUES";
+                }
+                // Put the state this block changed back exactly as it was.
+                if (haveIndexed && savedIndexedBinding != 0) {
+                    api.BindBufferBase(kGlShaderStorageBuffer, 0,
+                                       static_cast<GlUint>(savedIndexedBinding));
+                }
+                if (api.BindBuffer != nullptr) {
+                    api.BindBuffer(kGlShaderStorageBuffer,
+                                   static_cast<GlUint>(savedGenericBinding));
+                }
+                if (api.UseProgram != nullptr) {
+                    api.UseProgram(static_cast<GlUint>(savedProgram));
                 }
                 api.DeleteBuffers(1, &buffer);
             }
@@ -555,18 +638,23 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
         }
     } else if (report.capability.computeUsable()) {
         report.dispatch.attempted = false;
-        report.dispatch.failure = "SKIPPED: glGetBufferSubData IS NOT AVAILABLE FOR THE READBACK";
+        report.dispatch.failure =
+            "SKIPPED: NO BUFFER READBACK ENTRY POINT (glMapBufferRange OR "
+            "glGetBufferSubData)";
     } else {
         report.dispatch.failure = "SKIPPED: " + (report.capability.blockedReason.empty()
                                                     ? std::string("COMPUTE NOT USABLE")
                                                     : report.capability.blockedReason);
     }
 
-    report.glErrors = drainGlErrors(api);
+    noteErrors("DISPATCH TEST");
+    report.glErrors += drainGlErrors(api);
     if (report.glErrors > 0 && report.failureReason.empty()) {
-        char buffer[96];
-        std::snprintf(buffer, sizeof(buffer), "PROBE CALLS RAISED %u GL ERROR(S)",
-                      report.glErrors);
+        char buffer[160];
+        std::snprintf(buffer, sizeof(buffer), "PROBE CALLS RAISED %u GL ERROR(S), FIRST AT %s",
+                      report.glErrors,
+                      report.firstErrorStep.empty() ? "AN UNRECORDED STEP"
+                                                    : report.firstErrorStep.c_str());
         report.failureReason = buffer;
     }
 }
@@ -658,6 +746,10 @@ std::string buildGlDiagnosticLog(const GlDiagnosticReport& report,
             report.computeLimits.maxComputeShaderStorageBlocks);
     intLine("GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS",
             report.computeLimits.maxCombinedShaderStorageBlocks);
+    intLine("GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS",
+            report.computeLimits.maxVertexShaderStorageBlocks);
+    intLine("GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS",
+            report.computeLimits.maxFragmentShaderStorageBlocks);
     line("");
 
     line("--- ENTRY POINTS ---");
@@ -711,6 +803,9 @@ std::string buildGlDiagnosticLog(const GlDiagnosticReport& report,
     pairLine("  compute usable", report.capability.computeUsable() ? "YES" : "NO");
     pairLine("  blocked reason", report.capability.blockedReason);
     intLine("  probe GL errors", static_cast<int>(report.glErrors));
+    if (!report.firstErrorStep.empty()) {
+        line("  first error step: " + report.firstErrorStep);
+    }
     line("");
 
     line("--- SCOPE ---");

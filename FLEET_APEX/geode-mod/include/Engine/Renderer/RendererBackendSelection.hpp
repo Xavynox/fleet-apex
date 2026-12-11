@@ -50,6 +50,11 @@ struct BackendSelectionInput {
     bool thermalConstrained = false;
     bool gpuConsent = false;
     bool cpuConsent = false;
+    /// v0.7.8.1: the CPU pipeline in this build is a REFERENCE renderer: it
+    /// computes descriptors and parity, it does not submit a visible frame. A
+    /// caller may only select it as a visible backend when it really can draw.
+    /// False keeps it out of the visible-frame decision.
+    bool cpuCanDrawVisible = false;
     bool experimentalAllowed = false;
 };
 

@@ -122,6 +122,16 @@ public:
 
     void reset();
 
+    /// Release every claim whose generation is not `currentGeneration`
+    /// (v0.7.8.1). A scene change, a level exit or a context change retires a
+    /// whole generation of batches; without this the 32 slots would fill with
+    /// claims that can never be drawn again, and a real claim would be refused
+    /// as RESOURCES BUSY. Returns the number of entries released.
+    uint32_t releaseStale(uint64_t currentGeneration);
+
+    /// Entries released by `releaseStale()`.
+    uint64_t staleReleased() const { return m_staleReleased; }
+
     uint64_t claims() const { return m_claims; }
     uint64_t refusals() const { return m_refusals; }
     uint64_t customDraws() const { return m_customDraws; }
@@ -144,6 +154,7 @@ private:
     uint64_t m_refusals = 0;
     uint64_t m_customDraws = 0;
     uint64_t m_shadowDraws = 0;
+    uint64_t m_staleReleased = 0;
 
 public:
     void noteDraw(BatchOwner owner);

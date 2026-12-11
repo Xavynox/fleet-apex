@@ -43,6 +43,12 @@ struct GlesComputeLimits {
     int maxShaderStorageBlockSize = 0;
     int maxComputeShaderStorageBlocks = 0;
     int maxCombinedShaderStorageBlocks = 0;
+    /// v0.7.8.1: stage-specific block counts. A driver may report compute
+    /// blocks and ZERO vertex-stage blocks (every Mali driver does), and the
+    /// draw shader needs a vertex-stage block. -1 means "not queried", so a
+    /// caller that cannot read it is not treated as a refusal.
+    int maxVertexShaderStorageBlocks = -1;
+    int maxFragmentShaderStorageBlocks = -1;
 };
 
 /// Which required entry points were actually resolved. A version string that
@@ -72,6 +78,9 @@ struct GpuCapability {
     bool indirectDraw = false;
     bool multiDrawIndirect = false;
     bool timerQueries = false;
+    /// True when the vertex stage may read a shader storage block. The draw
+    /// shader needs one, so this is part of the compute-path decision.
+    bool vertexStageStorageBlocks = false;
 
     GlesComputeLimits limits;
     GlesContextStrings strings;

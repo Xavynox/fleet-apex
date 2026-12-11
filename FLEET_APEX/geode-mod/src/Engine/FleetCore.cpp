@@ -538,8 +538,10 @@ bool FleetCore::serviceGlDiagnosticProbe() {
         input.gpuConsent = m_config.enableGpuObjectRenderer;
         input.cpuConsent = m_config.enableCpuObjectRenderer;
         // No CPU scene pipeline is bound in this build, so the CPU backend is
-        // never selected on the strength of a flag alone.
+        // never selected on the strength of a flag alone, and the reference
+        // renderer cannot submit a visible frame (v0.7.8.1).
         input.cpuPipelineReady = false;
+        input.cpuCanDrawVisible = false;
         input.shadowReady = m_config.enableShadowRendering;
         input.experimentalAllowed = m_modePolicy.experimentalActions;
         input.pipelineReady = m_shadow.ready();
@@ -579,6 +581,10 @@ void FleetCore::beginBatchFrame() {
     if (!m_config.enableBatchObservation) return;
     m_batchObserver.beginFrame();
     m_shadowDrawnThisFrame = false;
+    // v0.7.8.1: retire claims from earlier session generations once per frame.
+    // Without this, 32 dead batches would fill the table and a live batch would
+    // be refused as RESOURCES BUSY for the rest of the session.
+    m_batchOwnership.releaseStale(getSessionGeneration());
 }
 
 void FleetCore::endBatchFrame() {

@@ -42,6 +42,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1217,6 +1218,10 @@ void diagGetIntegerv(GlEnum pname, GlInt* out) {
         case kGlMaxShaderStorageBlockSize: *out = 65536; return;
         case kGlMaxComputeShaderStorageBlocks: *out = 8; return;
         case kGlMaxCombinedShaderStorageBlocks: *out = 16; return;
+        // v0.7.8.1: stage-specific counts. This mock models a driver that DOES
+        // allow a vertex-stage block, which is the case the compute path needs.
+        case kGlMaxVertexShaderStorageBlocks: *out = 8; return;
+        case kGlMaxFragmentShaderStorageBlocks: *out = 16; return;
         case kGlMaxTextureSize: *out = 8192; return;
         case kGlMaxVertexAttribs: *out = 16; return;
         case kGlMaxVertexTextureImageUnits: *out = 16; return;
@@ -1294,6 +1299,28 @@ void diagGenVertexArrays(GlSizei n, GlUint* out) {
 void diagBindVertexArray(GlUint) {}
 void diagDeleteVertexArrays(GlSizei, const GlUint*) {}
 void diagDrawArraysInstanced(GlEnum, GlInt, GlSizei, GlSizei) {}
+/// v0.7.8.1: the work-group limits are INDEXED enums and must be read with
+/// glGetIntegeri_v. The mock used to answer the plain query, which hid the bug.
+void diagGetIntegeri_v(GlEnum pname, GlUint index, GlInt* out) {
+    if (out == nullptr) return;
+    if (pname == kGlMaxComputeWorkGroupSize) {
+        static const GlInt sizes[3] = {128, 128, 64};
+        *out = index < 3u ? sizes[index] : 0;
+        return;
+    }
+    if (pname == kGlMaxComputeWorkGroupCount) {
+        *out = 65535;
+        return;
+    }
+    *out = 0;
+}
+
+/// Map-based readback (the path a GLES 3.1 device can actually use).
+void* diagMapBufferRange(GlEnum, GlIntptr, GlSizeiptr, GlBitfield) {
+    return g_diag.buffer;
+}
+GlBoolean diagUnmapBuffer(GlEnum) { return 1; }
+
 void diagGetBufferSubData(GlEnum, GlIntptr, GlSizeiptr size, void* out) {
     if (out == nullptr) return;
     const size_t bytes = static_cast<size_t>(size) < sizeof(g_diag.buffer)
@@ -1309,6 +1336,7 @@ GlesApi makeDiagnosticApi() {
     api.GetIntegerv = diagGetIntegerv;
     api.GetError = diagGetError;
     api.GetBufferSubData = diagGetBufferSubData;
+    api.GetIntegeri_v = diagGetIntegeri_v;
     api.CreateShader = diagCreateShader;
     api.ShaderSource = diagShaderSource;
     api.CompileShader = diagCompileShader;
@@ -1495,6 +1523,21 @@ void testGlDiagnosticsContextRules() {
     CHECK(noReadbackReport.capability.computeUsable());
     CHECK(!noReadbackReport.dispatch.attempted);
     CHECK(noReadbackReport.dispatch.failure.find("glGetBufferSubData") != std::string::npos);
+    CHECK(noReadbackReport.dispatch.failure.find("glMapBufferRange") != std::string::npos);
+
+    // v0.7.8.1: buffer mapping is the GLES 3.0-core readback path, so a context
+    // with ONLY mapping entry points (no glGetBufferSubData, which is ES 3.2)
+    // must still run the dispatch test to completion.
+    resetDiagMock();
+    GlesApi mapOnly = makeDiagnosticApi();
+    mapOnly.GetBufferSubData = nullptr;
+    mapOnly.MapBufferRange = diagMapBufferRange;
+    mapOnly.UnmapBuffer = diagUnmapBuffer;
+    GlDiagnosticReport mapReport;
+    runGlesContextDiagnostics(mapOnly, diagConfig(), mapReport);
+    CHECK(mapReport.dispatch.attempted);
+    CHECK(mapReport.dispatch.passed);
+    CHECK(mapReport.passed());
     CHECK(noReadbackReport.passed());
 
     // No query entry points at all is an explicit failure, not an empty pass.
@@ -2241,6 +2284,12 @@ void testBackendSelection() {
     CHECK(selection.backend == RendererBackend::Vanilla);
     cpu.cpuPipelineReady = true;
     selection = selectBackend(cpu);
+    // v0.7.8.1: a ready CPU pipeline is not enough. The reference renderer does
+    // not submit a visible frame, so it stays out of the visible-frame decision.
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    CHECK(selection.vanillaVisible);
+    cpu.cpuCanDrawVisible = true;
+    selection = selectBackend(cpu);
     CHECK(selection.backend == RendererBackend::CpuReference);
 
     // A probed GLES 3.0 context with no shadow pass still loads and runs.
@@ -2403,46 +2452,396 @@ void testShadowRendererGates() {
     CHECK(!empty.completeForDiagnostics());
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.8.1 - audit fixes
+// ---------------------------------------------------------------------------
+
+void testGlTokenValues() {
+    std::printf("testGlTokenValues\n");
+    g_currentTest = "gl-token-values";
+    // Values re-checked against Khronos GLES3/gl31.h. Two of these were WRONG
+    // before v0.7.8.1: the compute block count read the VERTEX-stage enum, and
+    // the storage-buffer binding read the geometry-stage block count.
+    CHECK(kGlMaxVertexShaderStorageBlocks == 0x90D6);
+    CHECK(kGlMaxFragmentShaderStorageBlocks == 0x90DA);
+    CHECK(kGlMaxComputeShaderStorageBlocks == 0x90DB);
+    CHECK(kGlMaxCombinedShaderStorageBlocks == 0x90DC);
+    CHECK(kGlMaxShaderStorageBufferBindings == 0x90DD);
+    CHECK(kGlMaxShaderStorageBlockSize == 0x90DE);
+    CHECK(kGlShaderStorageBufferBinding == 0x90D3);
+    CHECK(kGlShaderStorageBuffer == 0x90D2);
+    // The blend-equation alpha query was 0x800A (= GL_FUNC_SUBTRACT) before
+    // v0.7.8.1. The graphics harness caught it: glGetIntegerv rejected it, so the
+    // shadow pass restored the game's blend equation with an uninitialised value.
+    CHECK(kGlBlendEquationAlpha == 0x883D);
+    CHECK(kGlBlendEquationAlpha != 0x800A);
+    CHECK(kGlBlendEquationRgb == 0x8009);
+    CHECK(kGlBlendSrcAlpha == 0x80CB);
+    CHECK(kGlBlendDstAlpha == 0x80CA);
+    // The four enums are distinct, so a copy-paste cannot make two of them
+    // read the same driver limit again.
+    CHECK(kGlMaxVertexShaderStorageBlocks != kGlMaxComputeShaderStorageBlocks);
+    CHECK(kGlShaderStorageBufferBinding != kGlMaxVertexShaderStorageBlocks);
+}
+
+GlesContextStrings es31Strings() {
+    GlesContextStrings strings;
+    strings.vendor = "Test";
+    strings.renderer = "Mali-G52";
+    strings.version = "OpenGL ES 3.2 v1.r32p1";
+    strings.shadingLanguage = "OpenGL ES GLSL ES 3.20";
+    return strings;
+}
+
+GlesFunctionPresence completePresence() {
+    GlesFunctionPresence presence;
+    presence.dispatchCompute = true;
+    presence.shaderStorageBuffers = true;
+    presence.memoryBarrier = true;
+    presence.fenceSync = true;
+    presence.instancedDraw = true;
+    presence.vertexArrayObjects = true;
+    return presence;
+}
+
+GlesComputeLimits generousLimits() {
+    GlesComputeLimits limits;
+    limits.maxWorkGroupCount[0] = 65535;
+    limits.maxWorkGroupCount[1] = 65535;
+    limits.maxWorkGroupCount[2] = 65535;
+    limits.maxWorkGroupSize[0] = 128;
+    limits.maxWorkGroupSize[1] = 128;
+    limits.maxWorkGroupSize[2] = 64;
+    limits.maxWorkGroupInvocations = 128;
+    limits.maxShaderStorageBufferBindings = 70;
+    limits.maxShaderStorageBlockSize = 268435456;
+    limits.maxComputeShaderStorageBlocks = 35;
+    limits.maxCombinedShaderStorageBlocks = 70;
+    return limits;
+}
+
+void testVertexStageStorageBlockGate() {
+    std::printf("testVertexStageStorageBlockGate\n");
+    g_currentTest = "vertex-ssbo-gate";
+
+    // The draw shader reads a VERTEX-stage shader storage block. Every Mali
+    // driver reports 0 of them, so compute alone must not select the path.
+    GlesComputeLimits maliLimits = generousLimits();
+    maliLimits.maxVertexShaderStorageBlocks = 0;
+    GpuCapability mali = GpuCapabilityProbe::analyse(es31Strings(), completePresence(), maliLimits);
+    CHECK(!mali.computeUsable());
+    CHECK(mali.blockedReason.find("VERTEX-STAGE SHADER STORAGE BLOCK") != std::string::npos);
+    CHECK(!mali.vertexStageStorageBlocks);
+    CHECK(mali.drawStrategy == GpuCapability::DrawStrategy::None);
+
+    GlesComputeLimits goodLimits = generousLimits();
+    goodLimits.maxVertexShaderStorageBlocks = 35;
+    GpuCapability good = GpuCapabilityProbe::analyse(es31Strings(), completePresence(), goodLimits);
+    CHECK(good.computeUsable());
+    CHECK(good.vertexStageStorageBlocks);
+    CHECK(good.drawStrategy == GpuCapability::DrawStrategy::InstancedCollapse);
+
+    // -1 means "not queried". That is an unknown input, not a refusal: the draw
+    // program's own compile result stays the authority.
+    GlesComputeLimits unqueried = generousLimits();
+    CHECK(unqueried.maxVertexShaderStorageBlocks == -1);
+    GpuCapability unknown =
+        GpuCapabilityProbe::analyse(es31Strings(), completePresence(), unqueried);
+    CHECK(unknown.computeUsable());
+    CHECK(!unknown.vertexStageStorageBlocks);
+}
+
+CocosBatchHeader adapterHeader(uint32_t quads, uint32_t capacity, uint32_t texture) {
+    CocosBatchHeader header;
+    header.batchId = 7;
+    header.batchGeneration = 1;
+    header.category = BatchCategory::PlayLayerObjects;
+    header.activeQuads = quads;
+    header.atlasCapacity = capacity;
+    header.material.textureName = texture;
+    header.material.textureWidth = 64;
+    header.material.textureHeight = 64;
+    return header;
+}
+
+void testAdapterSteadyStateReuse() {
+    std::printf("testAdapterSteadyStateReuse\n");
+    g_currentTest = "adapter-reuse";
+
+    CocosBatchAdapter adapter;
+    CocosQuad* first = nullptr;
+    CocosQuad* third = nullptr;
+    uint64_t lastId = 0;
+
+    for (int batch = 0; batch < 4; ++batch) {
+        const CocosBatchHeader header = adapterHeader(1, 8, 99);
+        REQUIRE(adapter.begin(header, nullptr));
+        CocosQuad* writable = adapter.writableQuads();
+        REQUIRE(writable != nullptr);
+        writable->tl = CocosVertex{1.f, 2.f, 0.f, 255, 255, 255, 255, 0.f, 0.f};
+        writable->bl = CocosVertex{1.f, 0.f, 0.f, 255, 255, 255, 255, 0.f, 1.f};
+        writable->tr = CocosVertex{3.f, 2.f, 0.f, 255, 255, 255, 255, 1.f, 0.f};
+        writable->br = CocosVertex{3.f, 0.f, 0.f, 255, 255, 255, 255, 1.f, 1.f};
+        REQUIRE(adapter.commit(nullptr));
+
+        const CocosBatchSnapshot& snapshot = adapter.snapshot();
+        REQUIRE(snapshot.usable());
+        // The published copy is correct even though nothing was copied.
+        CHECK(near(snapshot.quads[0].tr.x, 3.f));
+        CHECK(near(snapshot.quads[0].bl.y, 0.f));
+        CHECK(snapshot.snapshotId > lastId);
+        lastId = snapshot.snapshotId;
+        CHECK(adapter.isCurrent(snapshot.snapshotId));
+
+        if (batch == 0) first = writable;
+        if (batch == 2) third = writable;
+    }
+    // Two buffers alternate, so from the third batch on the same storage is
+    // reused. This is what proves the publish is a swap and not a copy.
+    CHECK(first != nullptr);
+    CHECK(third != nullptr);
+    CHECK(first == third);
+    CHECK(adapter.acceptedBatches() == 4);
+    CHECK(adapter.rejectedBatches() == 0);
+}
+
+void testAdapterRejectionLimits() {
+    std::printf("testAdapterRejectionLimits\n");
+    g_currentTest = "adapter-limits";
+
+    CocosBatchAdapter adapter(4);
+    std::string reason;
+
+    // Above the advertised atlas capacity: not representable.
+    CocosBatchHeader overCapacity = adapterHeader(5, 4, 99);
+    CHECK(!adapter.begin(overCapacity, &reason));
+    CHECK(reason.find("ATLAS CAPACITY") != std::string::npos);
+    CHECK(adapter.overflowBatches() == 1);
+
+    // Above the adapter's own bound.
+    CocosBatchHeader overAdapter = adapterHeader(5, 64, 99);
+    CHECK(!adapter.begin(overAdapter, &reason));
+    CHECK(reason.find("ADAPTER CAPACITY") != std::string::npos);
+    CHECK(adapter.overflowBatches() == 2);
+
+    // No capacity reported, no texture, and a foreign geometry space.
+    CocosBatchHeader noCapacity = adapterHeader(0, 0, 99);
+    CHECK(!adapter.begin(noCapacity, &reason));
+    CHECK(reason.find("CAPACITY NOT REPORTED") != std::string::npos);
+
+    CocosBatchHeader noTexture = adapterHeader(1, 8, 0);
+    CHECK(!adapter.begin(noTexture, &reason));
+    CHECK(reason.find("NO TEXTURE") != std::string::npos);
+
+    CocosBatchHeader worldSpace = adapterHeader(1, 8, 99);
+    worldSpace.space = GeometrySpace::World;
+    CHECK(!adapter.begin(worldSpace, &reason));
+    CHECK(reason.find("GEOMETRY SPACE") != std::string::npos);
+
+    // A non-finite vertex rejects the WHOLE batch at commit time.
+    CocosBatchHeader finite = adapterHeader(2, 8, 99);
+    REQUIRE(adapter.begin(finite, nullptr));
+    CocosQuad* quads = adapter.writableQuads();
+    REQUIRE(quads != nullptr);
+    for (int i = 0; i < 2; ++i) {
+        quads[i].tl = CocosVertex{0.f, 0.f, 0.f, 255, 255, 255, 255, 0.f, 0.f};
+        quads[i].bl = CocosVertex{0.f, 1.f, 0.f, 255, 255, 255, 255, 0.f, 1.f};
+        quads[i].tr = CocosVertex{1.f, 0.f, 0.f, 255, 255, 255, 255, 1.f, 0.f};
+        quads[i].br = CocosVertex{1.f, 1.f, 0.f, 255, 255, 255, 255, 1.f, 1.f};
+    }
+    quads[1].br.u = std::nanf("");
+    CHECK(!adapter.commit(&reason));
+    CHECK(reason.find("NON-FINITE") != std::string::npos);
+    CHECK(!adapter.hasValidSnapshot());
+    CHECK(adapter.invalidGeometryBatches() >= 1);
+
+    // commit with no copy open is a refusal, not a crash.
+    CHECK(!adapter.commit(&reason));
+    CHECK(reason.find("NO COPY OPEN") != std::string::npos);
+}
+
+void testBlendCategoryRefinement() {
+    std::printf("testBlendCategoryRefinement\n");
+    g_currentTest = "blend-refinement";
+
+    CHECK(refineCategoryByBlend(BatchCategory::PlayLayerObjects, BlendClass::Additive) ==
+          BatchCategory::PlayLayerBlending);
+    CHECK(refineCategoryByBlend(BatchCategory::PlayLayerObjects, BlendClass::Alpha) ==
+          BatchCategory::PlayLayerObjects);
+    CHECK(refineCategoryByBlend(BatchCategory::PlayLayerObjects, BlendClass::Premultiplied) ==
+          BatchCategory::PlayLayerObjects);
+    // An unknown blend is never reclassified, and no other category changes.
+    CHECK(refineCategoryByBlend(BatchCategory::PlayLayerObjects, BlendClass::Unknown) ==
+          BatchCategory::PlayLayerObjects);
+    CHECK(refineCategoryByBlend(BatchCategory::HUD, BlendClass::Additive) == BatchCategory::HUD);
+    CHECK(refineCategoryByBlend(BatchCategory::Unknown, BlendClass::Additive) ==
+          BatchCategory::Unknown);
+}
+
+void testObserverOverflowCounters() {
+    std::printf("testObserverOverflowCounters\n");
+    g_currentTest = "observer-overflow";
+
+    BatchObserver observer;
+    observer.beginFrame();
+    const uint32_t total = static_cast<uint32_t>(BatchObserver::capacity()) + 6;
+    uint32_t accepted = 0;
+    for (uint32_t i = 0; i < total; ++i) {
+        CocosBatchHeader header = adapterHeader(1, 8, 99);
+        header.category = BatchCategory::PlayLayerObjects;
+        BatchObservationSample sample = makeBatchSample(header, true);
+        if (observer.record(sample)) ++accepted;
+    }
+    observer.endFrame();
+
+    CHECK(accepted == BatchObserver::capacity());
+    CHECK(observer.report().recorded == BatchObserver::capacity());
+    CHECK(observer.report().truncated);
+    CHECK(observer.report().dropped == 6);
+    CHECK(observer.droppedThisFrame() == 6);
+    CHECK(observer.droppedRecords() == 6);
+    CHECK(observer.truncatedFrames() == 1);
+    const std::string line = frameBatchReportLine(observer.report());
+    CHECK(line.find("(truncated)") != std::string::npos);
+    CHECK(line.find("dropped=6") != std::string::npos);
+
+    // A clean frame resets the per-frame counter but not the session total.
+    observer.beginFrame();
+    CocosBatchHeader header = adapterHeader(1, 8, 99);
+    observer.record(makeBatchSample(header, true));
+    observer.endFrame();
+    CHECK(observer.report().dropped == 0);
+    CHECK(observer.droppedThisFrame() == 0);
+    CHECK(observer.droppedRecords() == 6);
+}
+
+void testOwnershipStaleGenerationRelease() {
+    std::printf("testOwnershipStaleGenerationRelease\n");
+    g_currentTest = "ownership-stale";
+
+    BatchOwnershipTable table;
+    // Fill every slot with a batch from an old generation.
+    uint32_t claimed = 0;
+    for (uint32_t i = 0; i < BatchOwnershipTable::kMaxTrackedBatches; ++i) {
+        BatchRejectReason reason = BatchRejectReason::None;
+        if (table.claim(1000 + i, 3, BatchOwner::CustomOwned, &reason)) ++claimed;
+    }
+    CHECK(claimed == BatchOwnershipTable::kMaxTrackedBatches);
+    CHECK(table.customOwnedCount() == BatchOwnershipTable::kMaxTrackedBatches);
+
+    BatchRejectReason reason = BatchRejectReason::None;
+    CHECK(!table.claim(999999, 4, BatchOwner::ShadowOwned, &reason));
+    CHECK(hasReason(reason, BatchRejectReason::ResourcesBusy));
+
+    // A new session generation retires the whole old generation.
+    const uint32_t released = table.releaseStale(4);
+    CHECK(released == BatchOwnershipTable::kMaxTrackedBatches);
+    CHECK(table.staleReleased() == BatchOwnershipTable::kMaxTrackedBatches);
+    CHECK(table.customOwnedCount() == 0);
+    CHECK(table.ownerOf(1000, 3) == BatchOwner::VanillaOwned);
+
+    // The live generation can claim again, and a second claim is still refused.
+    CHECK(table.claim(999999, 4, BatchOwner::ShadowOwned, &reason));
+    CHECK(table.exclusivelyOwned(999999, 4));
+    CHECK(!table.claim(999999, 4, BatchOwner::CustomOwned, &reason));
+    CHECK(hasReason(reason, BatchRejectReason::AlreadyOwned));
+    // releaseStale keeps the current generation.
+    CHECK(table.releaseStale(4) == 0);
+    CHECK(table.exclusivelyOwned(999999, 4));
+}
+
+void testBackendSelectionCpuReference() {
+    std::printf("testBackendSelectionCpuReference\n");
+    g_currentTest = "backend-cpu-reference";
+
+    BackendSelectionInput input;
+    input.capabilityProbed = true;
+    input.cpuConsent = true;
+    input.cpuPipelineReady = true;
+    // The reference renderer cannot submit a visible frame, so it must not be
+    // advertised as one.
+    input.cpuCanDrawVisible = false;
+    BackendSelection selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::Vanilla);
+    CHECK(selection.vanillaVisible);
+    CHECK(std::string(selection.reason) == "CPU PIPELINE IS A REFERENCE ONLY");
+
+    // With a shadow pass available the diagnostic keeps running, still vanilla.
+    input.shadowReady = true;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::ShadowOnly);
+    CHECK(selection.vanillaVisible);
+    CHECK(std::string(selection.reason) == "CPU PIPELINE IS A REFERENCE ONLY");
+
+    // Only a CPU path that really draws may claim the visible frame.
+    input.cpuCanDrawVisible = true;
+    selection = selectBackend(input);
+    CHECK(selection.backend == RendererBackend::CpuReference);
+    CHECK(!selection.vanillaVisible);
+    CHECK(std::string(selection.reason) == "CPU PIPELINE READY");
+}
+
 } // namespace
+
+// v0.7.8.1: APEX_TEST_TRACE=1 prints each test name before it runs, so a hang
+// or a crash names the test instead of leaving a bare banner.
+#define RUN_TEST(fn)                                                        \
+    do {                                                                    \
+        if (std::getenv("APEX_TEST_TRACE") != nullptr) {                    \
+            std::printf("[test] %s\n", #fn);                                \
+            std::fflush(stdout);                                            \
+        }                                                                   \
+        fn();                                                               \
+    } while (0)
 
 int main() {
     std::printf("FLEET APEX v0.7.8 render core tests\n");
 
-    testTransformMath();
-    testRegistry();
-    testDescriptorDatabase();
-    testBatchLayout();
-    testDynamicBridge();
-    testReferenceOrderAndCulling();
-    testReferenceTransformAndColour();
-    testParity();
-    testCapabilityProbe();
-    testScheduler();
-    testBackendLifecycle();
-    testBackendScene();
-    testOwnershipTable();
-    testCoordinatorSession();
-    testCoordinatorGpuGate();
-    testGlDiagnosticsPass();
-    testGlDiagnosticsFailures();
-    testGlDiagnosticsContextRules();
-    testGlDiagnosticRunnerAndCache();
-    testGlDiagnosticExport();
-    testGlDiagnosticOwnershipUntouched();
-    testGlDiagnosticCacheUnit();
-    testStatusStrings();
-    testCocosAdapterCapture();
-    testCocosAdapterRejections();
-    testCocosAdapterTransformOnce();
-    testCocosAdapterTextureLifetime();
-    testBlendClassification();
-    testBatchClassification();
-    testBatchObserver();
-    testBatchOwnershipDecision();
-    testBatchOwnershipTable();
-    testBackendSelection();
-    testRendererBenchmark();
-    testShadowRendererGates();
+    RUN_TEST(testTransformMath);
+    RUN_TEST(testRegistry);
+    RUN_TEST(testDescriptorDatabase);
+    RUN_TEST(testBatchLayout);
+    RUN_TEST(testDynamicBridge);
+    RUN_TEST(testReferenceOrderAndCulling);
+    RUN_TEST(testReferenceTransformAndColour);
+    RUN_TEST(testParity);
+    RUN_TEST(testCapabilityProbe);
+    RUN_TEST(testScheduler);
+    RUN_TEST(testBackendLifecycle);
+    RUN_TEST(testBackendScene);
+    RUN_TEST(testOwnershipTable);
+    RUN_TEST(testCoordinatorSession);
+    RUN_TEST(testCoordinatorGpuGate);
+    RUN_TEST(testGlDiagnosticsPass);
+    RUN_TEST(testGlDiagnosticsFailures);
+    RUN_TEST(testGlDiagnosticsContextRules);
+    RUN_TEST(testGlDiagnosticRunnerAndCache);
+    RUN_TEST(testGlDiagnosticExport);
+    RUN_TEST(testGlDiagnosticOwnershipUntouched);
+    RUN_TEST(testGlDiagnosticCacheUnit);
+    RUN_TEST(testStatusStrings);
+    RUN_TEST(testCocosAdapterCapture);
+    RUN_TEST(testCocosAdapterRejections);
+    RUN_TEST(testCocosAdapterTransformOnce);
+    RUN_TEST(testCocosAdapterTextureLifetime);
+    RUN_TEST(testBlendClassification);
+    RUN_TEST(testBatchClassification);
+    RUN_TEST(testBatchObserver);
+    RUN_TEST(testBatchOwnershipDecision);
+    RUN_TEST(testBatchOwnershipTable);
+    RUN_TEST(testBackendSelection);
+    RUN_TEST(testRendererBenchmark);
+    RUN_TEST(testShadowRendererGates);
+
+    // v0.7.8.1 audit fixes
+    RUN_TEST(testGlTokenValues);
+    RUN_TEST(testVertexStageStorageBlockGate);
+    RUN_TEST(testAdapterSteadyStateReuse);
+    RUN_TEST(testAdapterRejectionLimits);
+    RUN_TEST(testBlendCategoryRefinement);
+    RUN_TEST(testObserverOverflowCounters);
+    RUN_TEST(testOwnershipStaleGenerationRelease);
+    RUN_TEST(testBackendSelectionCpuReference);
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

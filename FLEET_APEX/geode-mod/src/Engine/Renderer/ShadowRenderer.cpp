@@ -96,7 +96,10 @@ bool ShadowRenderer::initialize(const GlesApi& api, const GpuCapability& capabil
 
     // Clear any error left by the game before this pass, so an old error is
     // never attributed to the shadow renderer.
-    while (m_api.GetError() != kGlNoError) {
+    // Bounded drain: a driver that keeps reporting an error must not hang the
+    // render thread. v0.7.8.1.
+    for (int i = 0; i < 32; ++i) {
+        if (m_api.GetError() == kGlNoError) break;
     }
 
     if (!compileProgram(error)) return false;
@@ -320,6 +323,12 @@ bool ShadowRenderer::captureState() {
     api.GetIntegerv(kGlCurrentProgram, &m_saved.program);
     api.GetIntegerv(kGlActiveTextureToken, &m_saved.activeTexture);
     api.GetIntegerv(kGlTextureBinding2D, &m_saved.texture2D);
+    // v0.7.8.1: the pass draws on texture unit 0. Save unit 0's binding while
+    // unit 0 is active, then put the caller's active unit back, so a game that
+    // left unit 1 active cannot lose its unit-0 binding.
+    api.ActiveTexture(kGlTexture0);
+    api.GetIntegerv(kGlTextureBinding2D, &m_saved.texture2DUnit0);
+    api.ActiveTexture(static_cast<GlEnum>(m_saved.activeTexture));
     api.GetIntegerv(kGlArrayBufferBinding, &m_saved.arrayBuffer);
     api.GetIntegerv(kGlVertexArrayBinding, &m_saved.vertexArray);
     api.GetIntegerv(kGlBlendSrcRgb, &m_saved.blendSrcRgb);
@@ -379,7 +388,11 @@ void ShadowRenderer::restoreState() {
         api.Disable(kGlScissorTest);
     }
 
+
+
     api.UseProgram(static_cast<GlUint>(m_saved.program));
+    api.ActiveTexture(kGlTexture0);
+    api.BindTexture(kGlTexture2D, static_cast<GlUint>(m_saved.texture2DUnit0));
     api.ActiveTexture(static_cast<GlEnum>(m_saved.activeTexture));
     api.BindTexture(kGlTexture2D, static_cast<GlUint>(m_saved.texture2D));
     api.BindBuffer(kGlArrayBuffer, static_cast<GlUint>(m_saved.arrayBuffer));
@@ -483,9 +496,14 @@ bool ShadowRenderer::drawBatch(const CocosBatchSnapshot& snapshot, int width, in
 
     api.DrawArrays(kGlTriangles, 0, static_cast<GlSizei>(m_vertices.size()));
 
-    const bool ok = checkGl("SHADOW DRAW", error);
+    bool ok = checkGl("SHADOW DRAW", error);
 
-    if (manageState) restoreState();
+    if (manageState) {
+        restoreState();
+        // A restore that itself produced a GL error is reported, because the
+        // caller then knows the game's state may not be what it left behind.
+        if (ok) ok = checkGl("SHADOW STATE RESTORE", error);
+    }
     return ok;
 }
 
@@ -494,7 +512,11 @@ bool ShadowRenderer::renderBatch(const CocosBatchSnapshot& snapshot, std::string
         if (error) *error = statusText();
         return false;
     }
-    if (!snapshot.header.material.premultiplied && snapshot.header.material.textureName == 0) {
+    // v0.7.8.1: a batch with no texture name cannot be drawn by this pass, with
+    // or without premultiplied alpha. The previous test let a premultiplied batch
+    // with texture 0 through, and it then sampled whatever unit 0 happened to
+    // hold.
+    if (snapshot.header.material.textureName == 0) {
         if (error) *error = "NO TEXTURE";
         ++m_stats.batchesFailed;
         return false;
@@ -564,6 +586,7 @@ bool ShadowRenderer::runSelfTest(std::string* error) {
     api.ClearColor(0.f, 0.f, 0.f, 0.f);
     api.Clear(kGlColorBufferBit);
 
+
     // The state captured above belongs to this function, so the draw must not
     // capture or restore it a second time.
     const bool drew = drawBatch(probe, m_targetWidth, m_targetHeight, true, false, error);
@@ -586,12 +609,20 @@ bool ShadowRenderer::runSelfTest(std::string* error) {
                        centre);
         api.ReadPixels(2, 2, 1, 1, kGlRgba, kGlUnsignedByte, corner);
 
+        // v0.7.8.1: the diagnostic's OWN calls are checked too. Before this, an
+        // error raised by the fence or the readback was reported by whatever ran
+        // next, which made it look like a draw failure.
+        std::string readError;
+        const bool readbackClean = checkGl("SELF TEST READBACK", &readError);
+
         const bool centreWhite = centre[0] > 250 && centre[1] > 250 && centre[2] > 250 &&
                                  centre[3] > 250;
         const bool cornerClear = corner[0] == 0 && corner[1] == 0 && corner[2] == 0 &&
                                  corner[3] == 0;
-        passed = centreWhite && cornerClear;
-        if (!centreWhite) {
+        passed = readbackClean && centreWhite && cornerClear;
+        if (!readbackClean) {
+            failure = readError;
+        } else if (!centreWhite) {
             failure = "CENTRE PIXEL NOT WHITE (rgba " + std::to_string(centre[0]) + "," +
                       std::to_string(centre[1]) + "," + std::to_string(centre[2]) + "," +
                       std::to_string(centre[3]) + ")";
@@ -603,6 +634,15 @@ bool ShadowRenderer::runSelfTest(std::string* error) {
     }
 
     restoreState();
+    if (passed) {
+        // The restore is part of the diagnostic: if it raised an error, the
+        // caller must know the game's state may not be what it left behind.
+        std::string restoreError;
+        if (!checkGl("SELF TEST RESTORE", &restoreError)) {
+            passed = false;
+            failure = restoreError;
+        }
+    }
 
     if (!passed) {
         m_lastError = failure;

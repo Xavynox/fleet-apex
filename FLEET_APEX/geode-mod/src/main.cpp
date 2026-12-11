@@ -953,6 +953,11 @@ class $modify(APEXTextureAtlas, cocos2d::CCTextureAtlas) {
         }
         header.material.blendClass =
             renderer::classifyBlend(header.material.blend, header.material.premultiplied);
+        // v0.7.8.1: second classification step. A level batch that the game draws
+        // with additive blending is the level's blending batch. The split comes
+        // from the GL blend the game set, not from a guessed node member.
+        header.category =
+            renderer::refineCategoryByBlend(header.category, header.material.blendClass);
         header.material.contextGeneration = core->glContextGeneration();
 
         // The matrices and the program come from the GL state the draw will use,

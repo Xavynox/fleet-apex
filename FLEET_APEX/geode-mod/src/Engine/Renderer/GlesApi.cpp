@@ -17,7 +17,11 @@ bool GlesApi::completeForCompute() const {
 }
 
 bool GlesApi::completeForDiagnostics() const {
-    return completeForCompute() && GetBufferSubData != nullptr;
+    // The dispatch test needs ONE readback path. Mapping is preferred because it
+    // is GLES 3.0 core; the ES 3.2-only GetBufferSubData is the fallback.
+    const bool canReadBack = (MapBufferRange != nullptr && UnmapBuffer != nullptr) ||
+                             GetBufferSubData != nullptr;
+    return completeForCompute() && canReadBack;
 }
 
 bool GlesApi::completeForShadow() const {

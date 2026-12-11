@@ -91,8 +91,19 @@ BackendSelection selectBackend(const BackendSelectionInput& input) {
         return selection;
     }
 
-    // 4. CPU pipeline: consent plus a ready implementation.
+    // 4. CPU pipeline: consent plus a ready implementation that can really
+    //    submit a visible frame. `CpuReference` is a reference implementation in
+    //    this build, so selecting it for the visible frame would be a claim it
+    //    cannot honour (v0.7.8.1).
     if (input.cpuConsent && input.cpuPipelineReady) {
+        if (!input.cpuCanDrawVisible) {
+            selection.backend = input.shadowReady ? RendererBackend::ShadowOnly
+                                                  : RendererBackend::Vanilla;
+            selection.reason = "CPU PIPELINE IS A REFERENCE ONLY";
+            selection.vanillaVisible = true;
+            selection.customRefused = true;
+            return selection;
+        }
         selection.backend = RendererBackend::CpuReference;
         selection.reason = "CPU PIPELINE READY";
         selection.vanillaVisible = false;

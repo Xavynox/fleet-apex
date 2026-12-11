@@ -147,6 +147,15 @@ enum class BlendClass : uint8_t { Alpha = 0, Additive, Premultiplied, Unknown };
 /// flag, from the game, not from this module.
 BlendClass classifyBlend(const CocosBlendState& blend, bool premultiplied);
 
+/// v0.7.8.1 - second classification step, run once the GL blend state is known.
+///
+/// A level batch whose blend function is additive is the level's BLENDING batch
+/// (the objects that are drawn with additive blending). The split is derived
+/// from the blend state the game itself set, not from a guessed node member, so
+/// an unexpected blend stays `PlayLayerObjects` instead of being reclassified.
+/// Every other category is returned unchanged.
+BatchCategory refineCategoryByBlend(BatchCategory category, BlendClass blendClass);
+
 /// Texture and material state that belongs to a batch.
 struct CocosMaterial {
     uint32_t textureName = 0;
@@ -202,6 +211,10 @@ struct CocosBatchSnapshot {
     bool boundsFinite = false;
     /// Monotonic id. A consumer never confuses an old snapshot with a new one.
     uint64_t snapshotId = 0;
+    /// LIFETIME (v0.7.8.1): the quad buffer is the adapter's own storage, swapped
+    /// in without a copy. It stays readable until the next `begin()`/`abort()`
+    /// or `onContextLost()`. A consumer must not hold it past that point, and
+    /// the snapshot id is how a stale reference is detected.
     /// Exact reason when `valid` is false.
     std::string rejectReason;
 
@@ -227,6 +240,8 @@ public:
 
     /// Validate every quad, compute bounds, publish the snapshot. False when a
     /// quad is not finite; the snapshot is then invalid and unusable.
+    /// Publish is a buffer SWAP: no copy, no allocation, once the buffer has
+    /// reached the batch size it is reused for every later batch.
     bool commit(std::string* rejectReason);
 
     /// Discard the open copy without publishing anything.

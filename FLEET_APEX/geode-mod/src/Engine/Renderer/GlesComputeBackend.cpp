@@ -147,7 +147,10 @@ void main() {
     uint base = b * 8u;
     uint first = bi[base + 0u];
     uint count = bi[base + 1u];
-    uint out = first;
+    // v0.7.8.1: this variable was named `out`, which is a RESERVED keyword in
+    // GLSL ES. The compact program could not compile on any driver, so pass B
+    // never ran. The graphics harness found it; a mock driver cannot.
+    uint dst = first;
     uint n = 0u;
     // Sequential within the batch so the compacted sequence is EXACTLY the
     // static order. Parallelism comes from batches, not from atomic order.
@@ -155,12 +158,12 @@ void main() {
         uint si = first + i;
         uint so = si * 5u;
         if (s[so + 4u].x > 0.5) {
-            uint vo = out * 4u;
+            uint vo = dst * 4u;
             v[vo + 0u] = s[so + 0u];
             v[vo + 1u] = s[so + 1u];
             v[vo + 2u] = s[so + 2u];
             v[vo + 3u] = s[so + 3u];
-            out += 1u;
+            dst += 1u;
             n += 1u;
         }
     }

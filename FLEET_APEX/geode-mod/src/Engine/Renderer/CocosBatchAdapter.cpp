@@ -65,6 +65,13 @@ BatchCategory classifyBatch(const BatchIdentity& identity) {
     return BatchCategory::Unknown;
 }
 
+BatchCategory refineCategoryByBlend(BatchCategory category, BlendClass blendClass) {
+    if (category == BatchCategory::PlayLayerObjects && blendClass == BlendClass::Additive) {
+        return BatchCategory::PlayLayerBlending;
+    }
+    return category;
+}
+
 BlendClass classifyBlend(const CocosBlendState& blend, bool premultiplied) {
     // Only the two equations Cocos2d 2.2 actually uses for sprites are accepted:
     // FUNC_ADD, or an unset equation (0), which the driver treats as FUNC_ADD.
@@ -172,7 +179,10 @@ bool CocosBatchAdapter::commit(std::string* rejectReason) {
         }
     }
 
-    m_snapshot.quads = m_target;
+    // v0.7.8.1: swap instead of copy. The published snapshot owns this buffer
+    // until the next begin(), and m_target receives the buffer the previous
+    // snapshot used, so a steady-state capture allocates nothing at all.
+    m_snapshot.quads.swap(m_target);
     m_snapshot.snapshotId = ++m_nextSnapshotId;
     m_snapshot.valid = true;
     m_snapshot.rejectReason.clear();

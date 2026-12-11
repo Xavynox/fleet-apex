@@ -179,6 +179,18 @@ void BatchOwnershipTable::reset() {
     m_customOwned = 0;
 }
 
+uint32_t BatchOwnershipTable::releaseStale(uint64_t currentGeneration) {
+    uint32_t released = 0;
+    for (Entry& entry : m_entries) {
+        if (!entry.used || entry.generation == currentGeneration) continue;
+        if (entry.owner == BatchOwner::CustomOwned && m_customOwned > 0) --m_customOwned;
+        entry = Entry();
+        ++released;
+    }
+    m_staleReleased += released;
+    return released;
+}
+
 void BatchOwnershipTable::noteDraw(BatchOwner owner) {
     if (owner == BatchOwner::CustomOwned) {
         ++m_customDraws;

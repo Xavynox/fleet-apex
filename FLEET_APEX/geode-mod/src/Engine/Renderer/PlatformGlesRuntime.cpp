@@ -159,6 +159,9 @@ private:
         take(m_api.GetIntegerv, "glGetIntegerv");
         take(m_api.GetError, "glGetError");
         take(m_api.GetBufferSubData, "glGetBufferSubData");
+        take(m_api.GetIntegeri_v, "glGetIntegeri_v");
+        take(m_api.MapBufferRange, "glMapBufferRange");
+        take(m_api.UnmapBuffer, "glUnmapBuffer");
 
         take(m_api.CreateShader, "glCreateShader");
         take(m_api.ShaderSource, "glShaderSource");

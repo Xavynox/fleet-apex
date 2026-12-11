@@ -68,7 +68,13 @@ constexpr GlEnum kGlMaxComputeWorkGroupSize = 0x91BF;
 constexpr GlEnum kGlMaxComputeWorkGroupInvocations = 0x90EB;
 constexpr GlEnum kGlMaxShaderStorageBufferBindings = 0x90DD;
 constexpr GlEnum kGlMaxShaderStorageBlockSize = 0x90DE;
-constexpr GlEnum kGlMaxComputeShaderStorageBlocks = 0x90D6;
+/// v0.7.8.1: these three were wrong before this revision. `0x90D6` is the
+/// VERTEX-stage block count, not the compute one, and `0x90D7` is the geometry
+/// stage count, not a buffer binding. Values re-checked against the Khronos
+/// `GLES3/gl31.h` header (registry, checked 2026-12-10).
+constexpr GlEnum kGlMaxVertexShaderStorageBlocks = 0x90D6;
+constexpr GlEnum kGlMaxFragmentShaderStorageBlocks = 0x90DA;
+constexpr GlEnum kGlMaxComputeShaderStorageBlocks = 0x90DB;
 constexpr GlEnum kGlMaxCombinedShaderStorageBlocks = 0x90DC;
 constexpr GlEnum kGlCurrentProgram = 0x8B8D;
 constexpr GlEnum kGlBlendSrcRgb = 0x80C9;
@@ -76,7 +82,11 @@ constexpr GlEnum kGlBlendDstRgb = 0x80C8;
 constexpr GlEnum kGlBlendSrcAlpha = 0x80CB;
 constexpr GlEnum kGlBlendDstAlpha = 0x80CA;
 constexpr GlEnum kGlBlendEquationRgb = 0x8009;
-constexpr GlEnum kGlBlendEquationAlpha = 0x800A;
+/// v0.7.8.1: this was 0x800A before this revision, which is GL_FUNC_SUBTRACT and
+/// not a blend-equation query. glGetIntegerv rejected it, so the shadow pass
+/// restored the game's blend equation with a garbage value. Re-checked against
+/// Khronos GLES3/gl31.h: GL_BLEND_EQUATION_ALPHA is 0x883D.
+constexpr GlEnum kGlBlendEquationAlpha = 0x883D;
 
 // Context-query tokens for the runtime diagnostic. Values are from the
 // Khronos registry; they are only read, never used to change state.
@@ -92,8 +102,14 @@ constexpr GlEnum kGlMaxTextureSize = 0x0D33;
 constexpr GlEnum kGlMaxVertexAttribs = 0x8869;
 constexpr GlEnum kGlMaxVertexTextureImageUnits = 0x8B4C;
 constexpr GlEnum kGlMaxSamples = 0x8D57;
-constexpr GlEnum kGlShaderStorageBufferBinding = 0x90D7;
+constexpr GlEnum kGlShaderStorageBufferBinding = 0x90D3;
 constexpr GlEnum kGlVertexArrayBinding = 0x85B5;
+/// v0.7.8.1 readback tokens. GL_COPY_READ_BUFFER and the map bits are GLES 3.0
+/// core, so a compute-capable GLES 3.1 device can always use them. This matters
+/// because glGetBufferSubData is ES 3.2 ONLY - it is absent from ES 3.1, which is
+/// the floor this renderer claims.
+constexpr GlEnum kGlCopyReadBuffer = 0x8F36;
+constexpr GlBitfield kGlMapReadBit = 0x0001;
 /// GL_UNSIGNED_INT for GetBufferSubData on a uvec buffer.
 constexpr GlEnum kGlUnsignedInt = 0x1405;
 
@@ -137,6 +153,14 @@ struct GlesApi {
     /// Diagnostic-only readback of the dispatch test's output buffer. The
     /// renderer's frame path never calls it.
     void (*GetBufferSubData)(GlEnum, GlIntptr, GlSizeiptr, void*) = nullptr;
+    /// Indexed limit query. GL_MAX_COMPUTE_WORK_GROUP_COUNT and
+    /// GL_MAX_COMPUTE_WORK_GROUP_SIZE are INDEXED enums: asking for them with a
+    /// plain query is GL_INVALID_ENUM, which is how v0.7.8 read zero for both.
+    void (*GetIntegeri_v)(GlEnum, GlUint, GlInt*) = nullptr;
+    /// ES 3.0 buffer readback, used by the diagnostic dispatch test when
+    /// available. Preferred over glGetBufferSubData, which needs ES 3.2.
+    void* (*MapBufferRange)(GlEnum, GlIntptr, GlSizeiptr, GlBitfield) = nullptr;
+    GlBoolean (*UnmapBuffer)(GlEnum) = nullptr;
 
     GlUint (*CreateShader)(GlEnum) = nullptr;
     void (*ShaderSource)(GlUint, GlSizei, const GlChar* const*, const GlInt*) = nullptr;

@@ -11,12 +11,12 @@ const char* frameBatchReportLine(const FrameBatchReport& report) {
     static thread_local char line[256];
     std::snprintf(line, sizeof(line),
                   "batches=%u%s quads=%u level=%u blend=%u particles=%u hud=%u pause=%u "
-                  "editor=%u menu=%u unknown=%u candidate=%u/%u",
+                  "editor=%u menu=%u unknown=%u candidate=%u/%u dropped=%u",
                   report.recorded, report.truncated ? "(truncated)" : "", report.totalQuads,
                   report.playLayerBatches, report.playLayerBlendingBatches,
                   report.particleBatches, report.hudBatches, report.pauseBatches,
                   report.editorBatches, report.menuBatches, report.unknownBatches,
-                  report.candidateDrawOrder, report.candidateQuads);
+                  report.candidateDrawOrder, report.candidateQuads, report.dropped);
     return line;
 }
 
@@ -44,6 +44,7 @@ void BatchObserver::beginFrame() {
     m_drawOrder = 0;
     m_open = true;
     m_truncated = false;
+    m_droppedThisFrame = 0;
     m_report = FrameBatchReport();
 }
 
@@ -53,6 +54,7 @@ bool BatchObserver::record(const BatchObservationSample& sample) {
         // The frame keeps a truthful count of what it dropped; it never grows.
         m_truncated = true;
         ++m_dropped;
+        ++m_droppedThisFrame;
         return false;
     }
     m_samples[m_count] = sample;
@@ -70,6 +72,7 @@ void BatchObserver::endFrame() {
     FrameBatchReport report;
     report.recorded = m_count;
     report.truncated = m_truncated;
+    report.dropped = static_cast<uint32_t>(m_droppedThisFrame);
     if (m_truncated) ++m_truncatedFrames;
 
     for (uint32_t i = 0; i < m_count; ++i) {
