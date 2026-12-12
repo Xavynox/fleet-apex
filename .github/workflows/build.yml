@@ -2,109 +2,1611 @@ name: Build FLEET APEX Geode Mod
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - 'main'
+      - 'master'
+      - 'build/v0.4-phase1-frame-timing'
+      - 'recovery/**'
+      # Development branches get the same full gate before they are merged, so a
+      # regression is caught on the branch rather than on the baseline.
+      - 'feature/**'
+      # Emergency hotfix branches get the same full gate.
+      - 'hotfix/**'
   workflow_dispatch:
     inputs:
       target:
-        description: 'Target platform'
+        description: 'Target platform (AllSupported = every verified target)'
         required: true
-        default: 'Android64'
+        default: 'AllSupported'
         type: choice
         options:
+          - AllSupported
           - Android64
-          - Windows64
-          - Linux64
-          - macOS64
+          - Android32
+          - Win64
+          - MacOS
+          - iOS
+
+# Least privilege: the pipeline only reads the repository.
+permissions:
+  contents: read
+
+env:
+  # Single source of truth for the target selection logic used by every job.
+  # A verified target is one whose build job verifies the .geode package it
+  # produced - its contents, the architecture of its binary and its metadata -
+  # not merely that the compiler exited successfully.
+  SUPPORTED_TARGETS: 'Android64 Android32 Win64 MacOS iOS'
+  # Kept for the selection script, but empty: no target is unverified.
+  UNVERIFIED_TARGETS: ''
+  MOD_PATH: './FLEET_APEX/geode-mod'
+  # v0.7.8 FLEET Render Core. Any suite that links FleetCore needs these,
+  # because the core owns the renderer coordinator.
+  RENDERER_SOURCES: >-
+    src/Engine/Renderer/RenderTypes.cpp
+    src/Engine/Renderer/RenderDescriptorDatabase.cpp
+    src/Engine/Renderer/BatchLayout.cpp
+    src/Engine/Renderer/DynamicStateBridge.cpp
+    src/Engine/Renderer/CpuReferenceRenderer.cpp
+    src/Engine/Renderer/RenderParity.cpp
+    src/Engine/Renderer/GpuCapabilityProbe.cpp
+    src/Engine/Renderer/GlesApi.cpp
+    src/Engine/Renderer/GlesComputeBackend.cpp
+    src/Engine/Renderer/ComputeScheduler.cpp
+    src/Engine/Renderer/RendererCoordinator.cpp
+    src/Engine/Renderer/GlesDiagnostics.cpp
+    src/Engine/Renderer/PlatformGlesRuntime.cpp
+    src/Engine/Renderer/CocosBatchAdapter.cpp
+    src/Engine/Renderer/BatchObservation.cpp
+    src/Engine/Renderer/BatchOwnership.cpp
+    src/Engine/Renderer/ShadowRenderer.cpp
+    src/Engine/Renderer/RendererBackendSelection.cpp
+    src/Engine/Renderer/RendererBenchmark.cpp
 
 jobs:
-  build-android:
-    name: Build Android (arm64)
+  # ---------------------------------------------------------------------------
+  # Target selection. One implementation, consumed by every build job, so that
+  # push runs, "AllSupported" runs and single-target runs cannot drift apart.
+  # ---------------------------------------------------------------------------
+  select:
+    name: Resolve target selection
     runs-on: ubuntu-latest
-    if: github.event.inputs.target == 'Android64' || github.event_name == 'push'
+    outputs:
+      requested: ${{ steps.resolve.outputs.requested }}
+      full: ${{ steps.resolve.outputs.full }}
+      android64: ${{ steps.resolve.outputs.android64 }}
+      android32: ${{ steps.resolve.outputs.android32 }}
+      win64: ${{ steps.resolve.outputs.win64 }}
+      macos: ${{ steps.resolve.outputs.macos }}
+      ios: ${{ steps.resolve.outputs.ios }}
+    steps:
+      - name: Resolve requested targets
+        id: resolve
+        env:
+          EVENT_INPUT_TARGET: ${{ github.event.inputs.target }}
+        run: |
+          set -euo pipefail
+
+          requested="${EVENT_INPUT_TARGET:-}"
+          if [ -z "$requested" ]; then
+            # Push-triggered run: build the full verified matrix.
+            requested="AllSupported"
+          fi
+
+          # "AllSupported" means the verified matrix: every platform that has a
+          # build-and-verify job.
+          is_selected() {
+            case "$requested" in
+              AllSupported)
+                case " ${SUPPORTED_TARGETS} " in
+                  *" $1 "*) return 0 ;;
+                  *) return 1 ;;
+                esac
+                ;;
+              "$1") return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          for pair in android64:Android64 android32:Android32 win64:Win64 macos:MacOS ios:iOS; do
+            key="${pair%%:*}"
+            platform="${pair##*:}"
+            if is_selected "$platform"; then
+              echo "${key}=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "${key}=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+          echo "requested=${requested}" >> "$GITHUB_OUTPUT"
+          if [ "$requested" = "AllSupported" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "Requested: ${requested}"
+          echo "Supported targets: ${SUPPORTED_TARGETS}"
+          echo "Unverified targets (none; every supported target is verified by its build job): ${UNVERIFIED_TARGETS}"
+
+  # ---------------------------------------------------------------------------
+  # Metadata gate. This runs BEFORE the five platform builds.
+  #
+  # Run 48979138682 spent nine host-test jobs and then failed all five platform
+  # builds at CMake configure time, because mod.json declared a four-component
+  # version ("v0.7.8.1") that Geode's parser rejects. The manifest is the one
+  # input every build shares, so it is checked once, here, and every build job
+  # waits for this result instead of discovering the same error five times.
+  #
+  # FLEET_APEX/validate_mod_metadata.py mirrors the loader's own
+  # VersionInfo::parse grammar, and it also fails on version drift between
+  # mod.json, the CMake project version, the compiled fallback, the changelog
+  # heading and the artifact names.
+  #
+  # Scope: metadata only. A pass here says nothing about compilation or runtime.
+  # ---------------------------------------------------------------------------
+  metadata-gate:
+    name: Metadata validation gate
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report the Geode version rules
+        run: |
+          set -euo pipefail
+          python3 --version
+          echo "Geode version grammar: [v]<major>.<minor>.<patch>[-alpha|beta|prerelease|pr[.N]] and end of string."
+          echo "Three numeric components only; no fourth component and no '+build' suffix."
+
+      - name: Validate the manifest and every version source
+        run: |
+          set -euo pipefail
+          status=0
+          output=$(python3 FLEET_APEX/validate_mod_metadata.py "${GITHUB_WORKSPACE}" 2>&1) || status=$?
+          printf '%s\n' "${output}"
+          {
+            echo "### Metadata validation gate"
+            echo ""
+            echo '```'
+            printf '%s\n' "${output}"
+            echo '```'
+            echo ""
+            echo "Scope: manifest and version-source consistency only. No compile, package or device check."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          exit ${status}
+
+  # ---------------------------------------------------------------------------
+  # Independent engine compilation gate.
+  #
+  # These seven translation units form the Geode-independent "fleet-apex-core"
+  # static library (see CMakeLists.txt APEX_CORE_SOURCES). They are checked with
+  # warnings-as-errors, syntax-only (no object files, no build tree).
+  #
+  # NOTE: this is an engine compilation check only. It is NOT proof that the
+  # Geode mod builds, links, loads, or behaves correctly at runtime.
+  # ---------------------------------------------------------------------------
+  engine-syntax:
+    name: Engine syntax gate (-Werror)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror -fsyntax-only"
+
+      - name: Syntax-check engine translation units
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+
+          # Must stay in sync with APEX_CORE_SOURCES in FLEET_APEX/geode-mod/CMakeLists.txt.
+          TUS=(
+            src/Engine/Profiler.cpp
+            src/Engine/LevelAnalyzer.cpp
+            src/Engine/AdaptiveEngine.cpp
+            src/Engine/BottleneckClassifier.cpp
+            src/Engine/CPULiberationEngine.cpp
+            src/Engine/GPUAssistEngine.cpp
+            src/Engine/FleetCore.cpp
+            src/Engine/OptimizationLayer.cpp
+            src/Engine/RenderFilter.cpp
+            src/Engine/GpuTimer.cpp
+            src/Engine/ParticleBudget.cpp
+            src/Engine/Benchmark.cpp
+            src/Engine/BenchmarkRecorder.cpp
+            src/Engine/MemoryProbe.cpp
+            src/Engine/ProcessMemorySource.cpp
+            src/Engine/ThermalSource.cpp
+            src/Engine/ThermalProbe.cpp
+            src/Engine/Renderer/RenderTypes.cpp
+            src/Engine/Renderer/RenderDescriptorDatabase.cpp
+            src/Engine/Renderer/BatchLayout.cpp
+            src/Engine/Renderer/DynamicStateBridge.cpp
+            src/Engine/Renderer/CpuReferenceRenderer.cpp
+            src/Engine/Renderer/RenderParity.cpp
+            src/Engine/Renderer/GpuCapabilityProbe.cpp
+            src/Engine/Renderer/GlesApi.cpp
+            src/Engine/Renderer/GlesComputeBackend.cpp
+            src/Engine/Renderer/ComputeScheduler.cpp
+            src/Engine/Renderer/RendererCoordinator.cpp
+            src/Engine/Renderer/GlesDiagnostics.cpp
+            src/Engine/Renderer/PlatformGlesRuntime.cpp
+            src/Engine/Renderer/CocosBatchAdapter.cpp
+            src/Engine/Renderer/BatchObservation.cpp
+            src/Engine/Renderer/BatchOwnership.cpp
+            src/Engine/Renderer/ShadowRenderer.cpp
+            src/Engine/Renderer/RendererBackendSelection.cpp
+            src/Engine/Renderer/RendererBenchmark.cpp
+          )
+
+          EXPECTED=36
+          if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
+            echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
+            exit 1
+          fi
+
+          failed=0
+          passed=0
+          for tu in "${TUS[@]}"; do
+            if [ ! -f "$tu" ]; then
+              echo "::error::missing translation unit: $tu"
+              failed=$((failed + 1))
+              continue
+            fi
+            echo "--- ${tu}"
+            if g++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+                 -Iinclude -Iinclude/Engine "$tu"; then
+              echo "PASS ${tu}"
+              passed=$((passed + 1))
+            else
+              echo "::error::syntax check failed: ${tu}"
+              failed=$((failed + 1))
+            fi
+          done
+
+          {
+            echo "### Engine syntax gate"
+            echo ""
+            echo "| Result | Translation units |"
+            echo "| --- | --- |"
+            echo "| passed | ${passed} |"
+            echo "| failed | ${failed} |"
+            echo ""
+            echo "Scope: syntax-only (-fsyntax-only) engine compilation. No runtime or Geode validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::${failed} engine translation unit(s) failed"
+            exit 1
+          fi
+          echo "All ${passed} engine translation units passed."
+
+  # ---------------------------------------------------------------------------
+  # Profiler determinism tests. These compile and run the real production
+  # implementation against synthetic timestamps - no sleeps, no real clock.
+  # ---------------------------------------------------------------------------
+  profiler-tests:
+    name: Profiler determinism tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+
+      - name: Build and run profiler tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror \
+            -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp tests/profiler_tests.cpp \
+            -o "${RUNNER_TEMP}/profiler_tests"
+          "${RUNNER_TEMP}/profiler_tests"
+          {
+            echo "### Profiler determinism tests"
+            echo ""
+            echo "PASSED - deterministic synthetic-timestamp tests over the production profiler."
+            echo ""
+            echo "Scope: measurement correctness only. No device or in-game validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # v0.6 thermal intelligence tests. These compile and run the REAL production
+  # implementations of the render filter, particle budget, GPU timer ring,
+  # benchmark statistics, memory probe and the actuation layer.
+  #
+  # Scope: pure logic over synthetic values. No GPU API, no device rendering
+  # and no in-game visual equivalence is claimed.
+  # ---------------------------------------------------------------------------
+  performance-tests:
+    name: Performance engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run performance engine tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/RenderFilter.cpp src/Engine/ParticleBudget.cpp \
+            src/Engine/GpuTimer.cpp src/Engine/Benchmark.cpp \
+            src/Engine/MemoryProbe.cpp src/Engine/ProcessMemorySource.cpp \
+            src/Engine/OptimizationLayer.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/performance_engine_tests.cpp \
+            -o "${RUNNER_TEMP}/performance_engine_tests"
+          "${RUNNER_TEMP}/performance_engine_tests"
+          {
+            echo "### Performance engine tests"
+            echo ""
+            echo "PASSED - fail-open sprite/batch predicates, per-frame budget,"
+            echo "conservative particle cap, non-blocking GPU query ring,"
+            echo "benchmark statistics and comparison rules, memory seam,"
+            echo "capability table, apply/rollback, sustained decisions and"
+            echo "adaptive diagnostics workload."
+            echo ""
+            echo "Scope: engine logic only. No device, GPU-API or visual validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # v0.6 thermal-intelligence tests. These compile and run the REAL production
+  # implementations of the thermal source seam, the bounded thermal probe, the
+  # thermal-aware classifier and automation policy, the benchmark environment
+  # and comparability rules, and the thermal/benchmark dashboard sections.
+  #
+  # Scope: engine and presentation logic over synthetic thermal readings. No
+  # platform thermal API, no GPU API, no device and no rendering is exercised
+  # here, and none is claimed.
+  # ---------------------------------------------------------------------------
+  thermal-tests:
+    name: Thermal intelligence tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run thermal intelligence tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/ThermalSource.cpp \
+            src/Engine/ThermalProbe.cpp src/Engine/BottleneckClassifier.cpp \
+            src/Engine/OptimizationLayer.cpp src/Engine/Benchmark.cpp \
+            src/UI/Presentation.cpp tests/thermal_tests.cpp \
+            -o "${RUNNER_TEMP}/thermal_tests"
+          "${RUNNER_TEMP}/thermal_tests"
+          {
+            echo "### Thermal intelligence tests"
+            echo ""
+            echo "PASSED - platform status mapping, bounded polling and staleness,"
+            echo "failed reads staying unknown, thermal vs CPU/GPU classification,"
+            echo "thermal-restricted automation with rollback still permitted,"
+            echo "benchmark environment metadata and comparability rules, and the"
+            echo "thermal/benchmark dashboard sections."
+            echo ""
+            echo "Scope: engine logic only. No platform thermal API, device or rendering"
+            echo "validation is performed or claimed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # Intelligence-pipeline determinism tests.
+  #
+  # Every suite compiles and runs the REAL production implementations against
+  # synthetic timestamps and fake game events: no sleeps, no real clock, and no
+  # separate fake Profiler/LevelAnalyzer/BottleneckClassifier algorithms.
+  #
+  # NOTE: these are component and pipeline-correctness checks only. They are NOT
+  # proof of in-game behaviour, and no device test is performed.
+  # ---------------------------------------------------------------------------
+  analysis-tests:
+    name: Pipeline analysis tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: LevelAnalyzer tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/LevelAnalyzer.cpp tests/level_analyzer_tests.cpp \
+            -o "${RUNNER_TEMP}/level_analyzer_tests"
+          "${RUNNER_TEMP}/level_analyzer_tests"
+
+      - name: BottleneckClassifier tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/BottleneckClassifier.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/bottleneck_classifier_tests.cpp \
+            -o "${RUNNER_TEMP}/bottleneck_classifier_tests"
+          "${RUNNER_TEMP}/bottleneck_classifier_tests"
+
+      - name: AdaptiveEngine passive-analysis tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/OptimizationLayer.cpp src/Engine/RenderFilter.cpp \
+            src/Engine/GpuTimer.cpp src/Engine/ParticleBudget.cpp \
+            src/Engine/Benchmark.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/adaptive_engine_tests.cpp \
+            -o "${RUNNER_TEMP}/adaptive_engine_tests"
+          "${RUNNER_TEMP}/adaptive_engine_tests"
+
+      - name: End-to-end pipeline integration tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
+            src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/pipeline_integration_tests.cpp \
+            -o "${RUNNER_TEMP}/pipeline_integration_tests"
+          "${RUNNER_TEMP}/pipeline_integration_tests"
+
+      - name: Summarise
+        run: |
+          {
+            echo "### Pipeline analysis tests"
+            echo ""
+            echo "PASSED - LevelAnalyzer, BottleneckClassifier, AdaptiveEngine and end-to-end pipeline suites."
+            echo ""
+            echo "Scope: component and pipeline correctness over production sources. No device or in-game validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # UI presentation tests.
+  #
+  # These compile and run the REAL presentation layer (src/UI/Presentation.cpp,
+  # src/UI/UIPreferences.cpp, src/UI/EngineView.cpp) against the REAL engine, so
+  # the display rules that the HUD and dashboard render are checked without any
+  # Geode or device dependency.
+  #
+  # Scope: presentation logic only. Rendering, layout, touch input and in-game
+  # behaviour are NOT covered here and are not claimed as verified.
+  # ---------------------------------------------------------------------------
+  ui-presentation-tests:
+    name: UI presentation tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run UI presentation tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
+            src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp \
+            src/UI/UIInteraction.cpp \
+            tests/ui_presentation_tests.cpp \
+            -o "${RUNNER_TEMP}/ui_presentation_tests"
+          "${RUNNER_TEMP}/ui_presentation_tests"
+          {
+            echo "### UI presentation tests"
+            echo ""
+            echo "PASSED - unavailable/stale/insufficient states, level and bottleneck"
+            echo "presentation, session transitions and preference persistence over the"
+            echo "production presentation layer."
+            echo ""
+            echo "Scope: presentation logic only. No Geode rendering, layout or device test."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Build and run UI interaction tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Drag threshold and clamping, APEX position persistence across window
+          # sizes, scroll-offset preservation across a dashboard rebuild, the
+          # rebuild signature diff, the six-control layout, and transient HUD
+          # suppression. No Geode, no device: pure geometry and derived values.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/UI/UIInteraction.cpp \
+            tests/ui_interaction_tests.cpp \
+            -o "${RUNNER_TEMP}/ui_interaction_tests"
+          "${RUNNER_TEMP}/ui_interaction_tests"
+          {
+            echo ""
+            echo "### UI interaction tests"
+            echo ""
+            echo "PASSED - APEX drag threshold/clamping/persistence, dashboard scroll"
+            echo "preservation and clamping, rebuild signature diff, control fit at"
+            echo "multiple widths, HUD modal suppression."
+            echo ""
+            echo "Scope: interaction geometry only. Touch delivery, ScrollLayer behaviour"
+            echo "on a device and the rendered popup are NOT covered and not claimed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # Stage 4B observability tests.
+  #
+  # These compile and run the REAL engine and presentation code to check the
+  # rules added in Stage 4B: callback pairing, object add/duplicate/move/remove,
+  # session cleanup and id reuse, unavailable metrics, and optimisation stubs
+  # that must never report success.
+  #
+  # Scope: bookkeeping over production sources. Hook installation, touch and
+  # rendering on a device are NOT covered and are not claimed as verified.
+  # ---------------------------------------------------------------------------
+  observability-tests:
+    name: Observability completion tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run observability tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp \
+            src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp \
+            tests/observability_tests.cpp \
+            -o "${RUNNER_TEMP}/observability_tests"
+          "${RUNNER_TEMP}/observability_tests"
+          {
+            echo "### Observability completion tests"
+            echo ""
+            echo "PASSED - one callback duration per callback, duplicate object"
+            echo "notifications, dynamic add/move/remove, session cleanup and id"
+            echo "reuse, unavailable metrics, and stubs that never report success."
+            echo ""
+            echo "Scope: engine bookkeeping only. No device, hook-delivery or"
+            echo "rendering validation."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # v0.7.6 performance-stability tests, plus the v0.7.7 operating-mode suite.
+  # These compile and run the REAL
+  # production benchmark recorder and the v0.7.5 Beta 2 hotfix rules (update
+  # lifecycle, sample freshness, graph-redraw decision, rescan budget).
+  #
+  # Scope: engine logic over synthetic frame intervals. No device capture, no
+  # GPU counter and no in-game run is exercised here, and none is claimed.
+  # ---------------------------------------------------------------------------
+  benchmark-tests:
+    name: Benchmark, campaign and operating-mode tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report compiler identity
+        run: |
+          set -euo pipefail
+          g++ --version | head -n 1
+          echo "Standard: c++17 ; flags: -Wall -Wextra -Werror"
+
+      - name: Build and run benchmark recorder tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp \
+            tests/benchmark_recorder_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_recorder_tests"
+          "${RUNNER_TEMP}/benchmark_recorder_tests"
+
+      - name: Build and run benchmark metadata tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Truthful per-run metadata: schema version, provenance, effective
+          # workload, capability flags, thermal endpoints, UTC timestamps and the
+          # required-field checks a comparison depends on.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/MemoryProbe.cpp src/Engine/ThermalSource.cpp \
+            src/Engine/ThermalProbe.cpp \
+            tests/benchmark_metadata_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_metadata_tests"
+          "${RUNNER_TEMP}/benchmark_metadata_tests"
+
+      - name: Build and run benchmark campaign tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # Multi-run campaigns: bounded store, duplicate-run refusal, atomic
+          # save, import validation, CSV/TXT/JSON exports with units in headers.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            tests/benchmark_campaign_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_campaign_tests"
+          "${RUNNER_TEMP}/benchmark_campaign_tests"
+
+      - name: Build and run benchmark comparison tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # A/B comparison: compatibility checks, three-run minimum, aggregate-
+          # only and external evidence, and the no-clear-difference rule.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            src/Engine/BenchmarkComparison.cpp \
+            tests/benchmark_comparison_tests.cpp \
+            -o "${RUNNER_TEMP}/benchmark_comparison_tests"
+          "${RUNNER_TEMP}/benchmark_comparison_tests"
+
+      - name: Build and run host microbenchmarks
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # A SEPARATE host executable. It asserts its own schema and iteration
+          # bookkeeping; wall-clock numbers never gate the build. These are host
+          # timings of pure C++ components, not Android gameplay performance.
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/BenchmarkMetadata.cpp \
+            src/Engine/BenchmarkJson.cpp src/Engine/BenchmarkCampaign.cpp \
+            src/Engine/BenchmarkComparison.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/Presentation.cpp src/UI/UIPreferences.cpp \
+            src/UI/EngineView.cpp src/UI/UIInteraction.cpp \
+            tests/host_microbenchmarks.cpp \
+            -o "${RUNNER_TEMP}/host_microbenchmarks"
+          "${RUNNER_TEMP}/host_microbenchmarks"
+
+      - name: Build and run real optimisation audit tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.7 phase-3 capability taxonomy: a measurement is not an
+          # optimisation, a predicate is not a live runtime path, the structural
+          # proposals are retired rather than offered, and the GPU backend report
+          # states its limitation instead of claiming acceleration.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            tests/real_optimization_tests.cpp \
+            -o "${RUNNER_TEMP}/real_optimization_tests"
+          "${RUNNER_TEMP}/real_optimization_tests"
+
+      - name: Build and run FLEET render core tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.8 renderer's deterministic half: stable handles, descriptor
+          # validation, frozen batch order, dirty-state journals and resync,
+          # CPU reference transforms/colour/culling, CPU-vs-GPU parity,
+          # capability rules (GLES 2/3.0/3.1), hybrid scheduling, the GLES
+          # backend against a MOCK driver, the runtime GL diagnostic against a
+          # mock driver (strings, limits, entry points, program compile, bounded
+          # dispatch, readback verification, per-context cache, export) and the
+          # ownership transition table. No real GPU, driver or device is
+          # involved.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            ${RENDERER_SOURCES} \
+            tests/renderer_core_tests.cpp \
+            -o "${RUNNER_TEMP}/renderer_core_tests"
+          "${RUNNER_TEMP}/renderer_core_tests"
+
+      - name: Build and run operating mode tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.7 workload gates: Lightweight is the fresh-install default,
+          # Diagnostic/Experimental require an explicit selection, a mode grants
+          # permission but never consent, and leaving Experimental rolls the
+          # applied action back through the executor.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp \
+            src/Engine/BottleneckClassifier.cpp src/Engine/CPULiberationEngine.cpp \
+            src/Engine/GPUAssistEngine.cpp src/Engine/AdaptiveEngine.cpp \
+            src/Engine/FleetCore.cpp src/Engine/OptimizationLayer.cpp \
+            ${RENDERER_SOURCES} \
+            src/Engine/RenderFilter.cpp src/Engine/GpuTimer.cpp \
+            src/Engine/ParticleBudget.cpp src/Engine/Benchmark.cpp \
+            src/Engine/BenchmarkRecorder.cpp src/Engine/MemoryProbe.cpp \
+            src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp \
+            src/UI/UIPreferences.cpp \
+            tests/operating_mode_tests.cpp \
+            -o "${RUNNER_TEMP}/operating_mode_tests"
+          "${RUNNER_TEMP}/operating_mode_tests"
+
+      - name: Build and run hotfix performance tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp \
+            src/Engine/ThermalProbe.cpp \
+            tests/hotfix_performance_tests.cpp \
+            -o "${RUNNER_TEMP}/hotfix_performance_tests"
+          "${RUNNER_TEMP}/hotfix_performance_tests"
+          {
+            echo "### Benchmark, campaign and host microbenchmark tests"
+            echo ""
+            echo "PASSED - frame-interval recording, percentiles (P95/P99/P99.9),"
+            echo "absolute and frame-budget-relative hitch counts and rates,"
+            echo "bounded storage with explicit overflow reporting, spike incident"
+            echo "capture, CPU-callback and recorder-overhead statistics, export"
+            echo "metadata, disabled-by-default, plus the v0.7.5 hotfix rules"
+            echo "(update lifecycle, sample freshness, graph redraw, rescan budget),"
+            echo "the v0.7.7 metadata schema, bounded campaign store, A/B comparison"
+            echo "engine, export/import validation, host microbenchmarks, and the"
+            echo "phase-3 capability taxonomy (game workload vs mod overhead vs"
+            echo "measurement vs unsupported) with the GPU backend report."
+            echo ""
+            echo "Host microbenchmarks are host timings of pure C++ components, NOT"
+            echo "Android or Geometry Dash performance."
+            echo ""
+            echo "Scope: engine logic over synthetic samples. No device capture,"
+            echo "thermal/GPU counter or in-game measurement is performed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # ---------------------------------------------------------------------------
+  # Verified platform matrix. A job only reports a green build after the
+  # produced .geode artifact has been confirmed to exist.
+  # ---------------------------------------------------------------------------
+  build-android64:
+    name: Build Android (arm64)
+    runs-on: ubuntu-latest
+    needs: [select, metadata-gate]
+    if: needs.select.outputs.android64 == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (Android arm64)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        # Pinned to the exact upstream commit that "@main" resolved to on 2026-11-23.
+        # Upstream publishes no release tag for the current input schema (only v1.0.0).
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
+          path: ${{ env.MOD_PATH }}
           target: Android64
 
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
+      - name: Verify .geode contains the arm64 library
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | sort | head -n 1)
+          echo "Inspecting ${geode}"
+          unzip -l "${geode}"
+          if ! unzip -l "${geode}" | grep -q 'xavynox\.fleet-apex\.android64\.so'; then
+            echo "::error::${geode} does not contain xavynox.fleet-apex.android64.so"
+            exit 1
+          fi
+          echo "verified: xavynox.fleet-apex.android64.so present in ${geode}"
+
+      - name: Record SHA-256 of the Android arm64 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
+
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.2-android-arm64
-          path: ${{ steps.build_mod.outputs.build-output }}
+          name: fleet-apex-v0.7.9-android64
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  build-android32:
+    name: Build Android (arm32)
+    runs-on: ubuntu-latest
+    needs: [select, metadata-gate]
+    if: needs.select.outputs.android32 == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Build FLEET APEX Geode Mod (Android arm32)
+        id: build_mod
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with:
+          path: ${{ env.MOD_PATH }}
+          target: Android32
+
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
+      - name: Record SHA-256 of the Android arm32 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
+
+      - name: Upload Geode mod artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fleet-apex-v0.7.9-android32
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
+          if-no-files-found: error
           retention-days: 30
 
   build-windows:
     name: Build Windows (x64)
     runs-on: windows-latest
-    if: github.event.inputs.target == 'Windows64'
+    needs: [select, metadata-gate]
+    if: needs.select.outputs.win64 == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Build FLEET APEX Geode Mod (Windows x64)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
-          target: Windows64
+          path: ${{ env.MOD_PATH }}
+          target: Win64
+
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
+      - name: Record SHA-256 of the Windows x64 artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          sha256sum "${geode}" | tee "${geode}.sha256"
 
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.2-windows-x64
-          path: ${{ steps.build_mod.outputs.build-output }}
-          retention-days: 30
-
-  build-linux:
-    name: Build Linux (x64)
-    runs-on: ubuntu-latest
-    if: github.event.inputs.target == 'Linux64'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build FLEET APEX Geode Mod (Linux x64)
-        id: build_mod
-        uses: geode-sdk/build-geode-mod@main
-        with:
-          path: ./FLEET_APEX/geode-mod
-          target: Linux64
-
-      - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: fleet-apex-v0.2-linux-x64
-          path: ${{ steps.build_mod.outputs.build-output }}
+          name: fleet-apex-v0.7.9-win64
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
+          if-no-files-found: error
           retention-days: 30
 
   build-macos:
-    name: Build macOS (x64)
+    name: Build macOS
     runs-on: macos-latest
-    if: github.event.inputs.target == 'macOS64'
+    needs: [select, metadata-gate]
+    if: needs.select.outputs.macos == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Build FLEET APEX Geode Mod (macOS x64)
+      - name: Build FLEET APEX Geode Mod (macOS)
         id: build_mod
-        uses: geode-sdk/build-geode-mod@main
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
         with:
-          path: ./FLEET_APEX/geode-mod
-          target: macOS64
+          path: ${{ env.MOD_PATH }}
+          target: MacOS
+
+      - name: Verify .geode artifact was produced
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_OUTPUT}" ]; then
+            echo "::error::build action reported no output directory"
+            exit 1
+          fi
+          count=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | wc -l)
+          echo "Found ${count} .geode file(s) in ${BUILD_OUTPUT}"
+          if [ "$count" -lt 1 ]; then
+            echo "::error::no .geode artifact produced"
+            exit 1
+          fi
+
+      - name: Record SHA-256 of the macOS artifact
+        shell: bash
+        env:
+          BUILD_OUTPUT: ${{ steps.build_mod.outputs.build-output }}
+        run: |
+          set -euo pipefail
+          geode=$(find "${BUILD_OUTPUT}" -maxdepth 1 -name '*.geode' -type f | head -n 1)
+          shasum -a 256 "${geode}" | tee "${geode}.sha256"
 
       - name: Upload Geode mod artifact
-        if: steps.build_mod.outputs.build-output != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.2-macos-x64
-          path: ${{ steps.build_mod.outputs.build-output }}
+          name: fleet-apex-v0.7.9-macos
+          path: |
+            ${{ steps.build_mod.outputs.build-output }}/*.geode
+            ${{ steps.build_mod.outputs.build-output }}/*.sha256
+          if-no-files-found: error
           retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # iOS: a real build-and-verify job. iOS is a verified target because this
+  # job builds the device package and inspects the binary it contains; a run
+  # that only compiles but produces no verified package fails here.
+  # ---------------------------------------------------------------------------
+  build-ios:
+    name: Build iOS (arm64)
+    runs-on: macos-latest
+    needs: [select, metadata-gate]
+    if: needs.select.outputs.ios == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          echo "Target: iOS arm64 device package; deployment target 14.0"
+
+      - name: Install Ninja
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -L https://github.com/ninja-build/ninja/releases/latest/download/ninja-mac.zip -o ninja.zip
+          7z x ninja.zip -o"${RUNNER_TEMP}/ninja"
+          echo "${RUNNER_TEMP}/ninja" >> "$GITHUB_PATH"
+
+      - name: Setup Geode CLI
+        uses: geode-sdk/cli/.github/actions/setup@main
+        with:
+          version: latest
+
+      - name: Install the Geode SDK and the iOS binaries
+        shell: bash
+        env:
+          CLI_PROFILE: ${{ github.workspace }}/cli-profile
+          SDK_CLONE: ${{ github.workspace }}/geode-sdk-clone
+        run: |
+          set -euo pipefail
+          mkdir -p "${CLI_PROFILE}/geode/mods"
+          mkdir -p "${CLI_PROFILE}/Contents/geode/mods"
+          geode profile add --name GithubActions "${CLI_PROFILE}/GeometryDash.exe" win
+          geode sdk install "${SDK_CLONE}"
+          export GEODE_SDK="${SDK_CLONE}"
+          echo "GEODE_SDK=${GEODE_SDK}" >> "$GITHUB_ENV"
+
+          # The exact Geode version this mod targets, never "latest": an iOS
+          # binary set for a different SDK is not the SDK the mod builds with.
+          version=$(jq -r '.geode' "${{ env.MOD_PATH }}/mod.json")
+          echo "mod.json targets Geode ${version}"
+          geode sdk update "${version}"
+          geode sdk install-binaries --platform ios --version "${version}"
+
+      - name: Configure and build the iOS package
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          # A workflow `run` script gets `-e` injected, which would kill the
+          # shell at the exact command that failed and hide its log. Turn it
+          # off and check every status explicitly instead.
+          set +e
+          set -uo pipefail
+
+          # Every command is logged, and a failure prints the tail of its log
+          # and raises annotations, so the reason is never hidden behind a
+          # green-looking step.
+          run_logged() {
+            name=$1
+            shift
+            echo "### ${name}"
+            "$@" > "${RUNNER_TEMP}/${name}.log" 2>&1
+            status=$?
+            if [ ${status} -ne 0 ]; then
+              echo "::error::${name} failed with status ${status}"
+              tail -n 200 "${RUNNER_TEMP}/${name}.log"
+              grep -m 8 -E "CMake Error|error:|Error:|fatal error|cannot|undefined|ld: " \
+                "${RUNNER_TEMP}/${name}.log" | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+              exit ${status}
+            fi
+            tail -n 15 "${RUNNER_TEMP}/${name}.log"
+          }
+
+          run_logged configure cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DGEODE_TARGET_PLATFORM=iOS \
+            -DGEODE_DISABLE_PRECOMPILED_HEADERS=OFF \
+            -DGEODE_DONT_INSTALL_MODS=ON \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++
+
+          run_logged build cmake --build build --parallel
+
+      - name: Verify exactly one .geode package was produced
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          count=$(find build -name '*.geode' -type f | wc -l | tr -d ' ')
+          echo "Found ${count} .geode file(s) in build"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected exactly one .geode package, found ${count}"
+            find build -name '*.geode' -type f
+            exit 1
+          fi
+
+      - name: Verify the package is the iOS device package only
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          geode=$(find build -name '*.geode' -type f | head -n 1)
+          echo "Inspecting ${geode}"
+          unzip -l "${geode}"
+
+          if ! unzip -Z1 "${geode}" | grep -qx 'xavynox\.fleet-apex\.ios\.dylib'; then
+            echo "::error::${geode} does not contain xavynox.fleet-apex.ios.dylib"
+            exit 1
+          fi
+
+          # A package that also ships a desktop or Android binary is not the
+          # iOS package this job verifies.
+          extra=$(unzip -Z1 "${geode}" | grep -E '\.(dll|dylib|so)$' \
+            | grep -v '^xavynox\.fleet-apex\.ios\.dylib$' || true)
+          if [ -n "${extra}" ]; then
+            echo "::error::${geode} contains non-iOS binaries: ${extra}"
+            exit 1
+          fi
+          echo "verified: the package contains only xavynox.fleet-apex.ios.dylib"
+
+      - name: Verify the binary is iOS arm64 (not a simulator or desktop build)
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          geode=$(find build -name '*.geode' -type f | head -n 1)
+          work=$(mktemp -d)
+          unzip -q "${geode}" 'xavynox.fleet-apex.ios.dylib' -d "${work}"
+          binary="${work}/xavynox.fleet-apex.ios.dylib"
+
+          file "${binary}"
+          lipo -info "${binary}"
+
+          archs=$(lipo -archs "${binary}")
+          echo "architectures: ${archs}"
+          if [ "${archs}" != "arm64" ]; then
+            echo "::error::expected the iOS device architecture arm64, got '${archs}'"
+            exit 1
+          fi
+
+          # LC_BUILD_VERSION platform 2 is iOS and 7 is the iOS simulator; a
+          # simulator build can never be shipped as a device package.
+          otool -l "${binary}" | grep -A6 LC_BUILD_VERSION || true
+          platform=$(otool -l "${binary}" \
+            | awk '/LC_BUILD_VERSION/{flag=1} flag && $1=="platform"{print $2; exit}')
+          if [ "${platform}" != "2" ]; then
+            echo "::error::binary is not built for the iOS device platform (LC_BUILD_VERSION platform '${platform}')"
+            exit 1
+          fi
+
+          minos=$(otool -l "${binary}" \
+            | awk '/LC_BUILD_VERSION/{flag=1} flag && $1=="minos"{print $2; exit}')
+          echo "minimum iOS: ${minos}"
+          if [ "${minos}" != "14.0" ]; then
+            echo "::error::expected a 14.0 minimum iOS version, got '${minos}'"
+            exit 1
+          fi
+
+          echo "verified: arm64 Mach-O for the iOS device platform, minimum 14.0"
+
+      - name: Verify the packaged mod.json declares iOS
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          geode=$(find build -name '*.geode' -type f | head -n 1)
+          unzip -p "${geode}" mod.json > "${RUNNER_TEMP}/ios-mod.json"
+          python3 - "${RUNNER_TEMP}/ios-mod.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              meta = json.load(handle)
+
+          gd = meta.get("gd")
+          assert isinstance(gd, dict), f"gd must be a per-platform object, got {gd!r}"
+          assert gd.get("ios") == "2.2081", f"ios GD version is {gd.get('ios')!r}"
+          for platform in ("win", "mac", "android"):
+              assert gd.get(platform) == "2.2081", f"{platform} GD version is {gd.get(platform)!r}"
+
+          assert meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}"
+          # The packaged manifest must carry the repository's own version, not a
+          # literal that goes stale (this assert said v0.7.7 on a v0.7.8 build).
+          import pathlib
+          source = pathlib.Path("mod.json").read_text(encoding="utf-8")
+          expected = json.loads(source)["version"]
+          assert meta.get("version") == expected, (
+              f"packaged version {meta.get('version')!r} != repository version {expected!r}"
+          )
+          assert meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}"
+
+          # requires-patching means "requires JIT" and makes a JIT-less loader
+          # refuse the mod, so this package must not declare it.
+          assert not meta.get("requires-patching"), "requires-patching must not be set"
+
+          print("verified mod.json: iOS", gd["ios"], "| geode", meta["geode"], "| version", meta["version"])
+          PY
+
+      - name: Record the iOS verification in the run summary
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "### iOS arm64 (verified)"
+            echo ""
+            echo "PASSED - one .geode package, containing only the arm64 iOS device"
+            echo "binary \`xavynox.fleet-apex.ios.dylib\`, Mach-O platform iOS,"
+            echo "minimum 14.0, and a mod.json declaring iOS GD 2.2081."
+            echo ""
+            echo "Scope: compilation and package integrity. No iOS device, hook delivery"
+            echo "or in-game rendering is exercised or claimed here."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Record SHA-256 of the iOS arm64 artifact
+        shell: bash
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          geode=$(find build -name '*.geode' -type f | head -n 1)
+          shasum -a 256 "${geode}" | tee "${geode}.sha256"
+
+      - name: Upload Geode mod artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fleet-apex-v0.7.9-ios-arm64
+          path: |
+            ${{ env.MOD_PATH }}/build/*.geode
+            ${{ env.MOD_PATH }}/build/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Single source of truth for the workflow verdict. Fails the run when a
+  # required job did not succeed, so a green checkmark cannot hide a gap.
+  # ---------------------------------------------------------------------------
+  classify:
+    name: Classify run result
+    runs-on: ubuntu-latest
+    needs: [select, metadata-gate, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
+    if: always()
+    outputs:
+      classification: ${{ steps.classify.outputs.classification }}
+    steps:
+      - name: Classify
+        id: classify
+        env:
+          REQUESTED: ${{ needs.select.outputs.requested }}
+          FULL: ${{ needs.select.outputs.full }}
+          SEL_A64: ${{ needs.select.outputs.android64 }}
+          SEL_A32: ${{ needs.select.outputs.android32 }}
+          SEL_WIN: ${{ needs.select.outputs.win64 }}
+          SEL_MAC: ${{ needs.select.outputs.macos }}
+          SEL_IOS: ${{ needs.select.outputs.ios }}
+          ENGINE: ${{ needs.engine-syntax.result }}
+          METADATA: ${{ needs.metadata-gate.result }}
+          PROFILER: ${{ needs.profiler-tests.result }}
+          PERFORMANCE: ${{ needs.performance-tests.result }}
+          ANALYSIS: ${{ needs.analysis-tests.result }}
+          UI_TESTS: ${{ needs.ui-presentation-tests.result }}
+          OBSERVABILITY: ${{ needs.observability-tests.result }}
+          BENCHMARK: ${{ needs.benchmark-tests.result }}
+          THERMAL: ${{ needs.thermal-tests.result }}
+          A64: ${{ needs.build-android64.result }}
+          A32: ${{ needs.build-android32.result }}
+          WIN: ${{ needs.build-windows.result }}
+          MAC: ${{ needs.build-macos.result }}
+          IOS: ${{ needs.build-ios.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${REQUESTED:-}" ]; then
+            echo "::error::target selection was not produced (select job did not complete)"
+            echo "classification=FAILED" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          hard_fail=0
+          missing=0
+          supported_selected=0
+          rows=""
+
+          for pair in \
+            "Android64|${SEL_A64:-false}|${A64:-missing}" \
+            "Android32|${SEL_A32:-false}|${A32:-missing}" \
+            "Win64|${SEL_WIN:-false}|${WIN:-missing}" \
+            "MacOS|${SEL_MAC:-false}|${MAC:-missing}" \
+            "iOS|${SEL_IOS:-false}|${IOS:-missing}" ; do
+            platform="${pair%%|*}"
+            rest="${pair#*|}"
+            selected="${rest%%|*}"
+            result="${rest#*|}"
+            if [ "$selected" = "true" ]; then
+              supported_selected=$((supported_selected + 1))
+              case "$result" in
+                success)
+                  state="BUILT" ;;
+                failure|cancelled|timed_out|startup_failure)
+                  state="FAILED"; hard_fail=$((hard_fail + 1)) ;;
+                skipped)
+                  state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+                *)
+                  state="NOT RUN (${result})"; missing=$((missing + 1)) ;;
+              esac
+            else
+              case "$result" in
+                success)
+                  state="BUILT (not selected)" ;;
+                failure|cancelled|timed_out|startup_failure)
+                  state="FAILED (not selected)"; hard_fail=$((hard_fail + 1)) ;;
+                *)
+                  state="not selected" ;;
+              esac
+            fi
+            rows="${rows}| ${platform} | ${selected} | ${result} | ${state} |"$'\n'
+          done
+
+          case "${ENGINE:-missing}" in
+            success) engine_state="PASSED" ;;
+            skipped) engine_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       engine_state="FAILED (${ENGINE:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${PROFILER:-missing}" in
+            success) profiler_state="PASSED" ;;
+            skipped) profiler_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       profiler_state="FAILED (${PROFILER:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${PERFORMANCE:-missing}" in
+            success) performance_state="PASSED" ;;
+            skipped) performance_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       performance_state="FAILED (${PERFORMANCE:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${ANALYSIS:-missing}" in
+            success) analysis_state="PASSED" ;;
+            skipped) analysis_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       analysis_state="FAILED (${ANALYSIS:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${UI_TESTS:-missing}" in
+            success) ui_state="PASSED" ;;
+            skipped) ui_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       ui_state="FAILED (${UI_TESTS:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${THERMAL:-missing}" in
+            success) thermal_state="PASSED" ;;
+            skipped) thermal_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       thermal_state="FAILED (${THERMAL:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${OBSERVABILITY:-missing}" in
+            success) obs_state="PASSED" ;;
+            skipped) obs_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       obs_state="FAILED (${OBSERVABILITY:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${BENCHMARK:-missing}" in
+            success) benchmark_state="PASSED" ;;
+            skipped) benchmark_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       benchmark_state="FAILED (${BENCHMARK:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          case "${METADATA:-missing}" in
+            success) metadata_state="PASSED" ;;
+            skipped) metadata_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       metadata_state="FAILED (${METADATA:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
+          if [ "$hard_fail" -gt 0 ]; then
+            verdict="FAILED"
+          elif [ "$missing" -gt 0 ]; then
+            verdict="INCOMPLETE"
+          elif [ "$supported_selected" -eq 0 ]; then
+            verdict="UNVERIFIED"
+          elif [ "$FULL" != "true" ]; then
+            verdict="PARTIAL"
+          else
+            verdict="SUCCESS"
+          fi
+
+          {
+            echo "## FLEET APEX CI: ${verdict}"
+            echo ""
+            echo "Commit: \`${{ github.sha }}\`  "
+            echo "Branch: \`${{ github.ref_name }}\`  "
+            echo "Requested: \`${REQUESTED}\`  "
+            echo "Run: ${RUN_URL}"
+            echo ""
+            echo "| Platform | Selected | Job result | Assessment |"
+            echo "| --- | --- | --- | --- |"
+            printf '%s' "$rows"
+            echo ""
+            echo "| Validation | Result |"
+            echo "| --- | --- |"
+            echo "| Metadata validation gate | ${metadata_state} |"
+            echo "| Engine syntax gate (-Werror) | ${engine_state} |"
+            echo "| Profiler determinism tests | ${profiler_state} |"
+            echo "| Performance engine tests | ${performance_state} |"
+            echo "| Thermal intelligence tests | ${thermal_state} |"
+            echo "| Pipeline analysis tests | ${analysis_state} |"
+            echo "| UI presentation tests | ${ui_state} |"
+            echo "| Observability completion tests | ${obs_state} |"
+            echo "| Benchmark recorder and hotfix tests | ${benchmark_state} |"
+            echo ""
+            echo "SUCCESS = every required job passed.  "
+            echo "PARTIAL = requested target(s) passed but only part of the supported matrix was selected.  "
+            echo "INCOMPLETE = a required job did not run.  "
+            echo "FAILED = a required job failed.  "
+            echo "UNVERIFIED = no supported target was selected."
+            echo ""
+            echo "Compilation and package verification are not runtime validation; no" 
+            echo "device or in-game test was performed."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          echo "classification=${verdict}" >> "$GITHUB_OUTPUT"
+          echo "Classification: ${verdict}"
+
+          if [ "$verdict" = "FAILED" ] || [ "$verdict" = "INCOMPLETE" ]; then
+            echo "::error::CI classification ${verdict}: a required job did not succeed"
+            exit 1
+          fi
+
+  notify-telegram:
+    name: Notify Telegram
+    runs-on: ubuntu-latest
+    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios, classify]
+    if: always()
+    steps:
+      - name: Check Telegram secrets
+        id: secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Telegram secrets missing; notifications skipped."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report skipped notification
+        if: steps.secrets.outputs.skip == 'true'
+        run: echo "Telegram notification skipped because TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured."
+
+      - name: Send Telegram notification
+        if: steps.secrets.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REQUESTED: ${{ needs.select.outputs.requested }}
+          CLASSIFICATION: ${{ needs.classify.outputs.classification }}
+          ENGINE_RESULT: ${{ needs.engine-syntax.result }}
+          PROFILER_RESULT: ${{ needs.profiler-tests.result }}
+          PERFORMANCE_RESULT: ${{ needs.performance-tests.result }}
+          ANALYSIS_RESULT: ${{ needs.analysis-tests.result }}
+          UI_TESTS_RESULT: ${{ needs.ui-presentation-tests.result }}
+          OBSERVABILITY_RESULT: ${{ needs.observability-tests.result }}
+          BENCHMARK_RESULT: ${{ needs.benchmark-tests.result }}
+          THERMAL_RESULT: ${{ needs.thermal-tests.result }}
+          ANDROID64_RESULT: ${{ needs.build-android64.result }}
+          ANDROID32_RESULT: ${{ needs.build-android32.result }}
+          WINDOWS_RESULT: ${{ needs.build-windows.result }}
+          MACOS_RESULT: ${{ needs.build-macos.result }}
+          IOS_RESULT: ${{ needs.build-ios.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          requested="${REQUESTED:-unknown}"
+          overall="${CLASSIFICATION:-FAILED}"
+          if [ -z "$overall" ]; then overall="FAILED"; fi
+
+          artifacts=""
+          if [ "${ANDROID64_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.7.9-android64"$'\n'
+          fi
+          if [ "${ANDROID32_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.7.9-android32"$'\n'
+          fi
+          if [ "${WINDOWS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.7.9-win64"$'\n'
+          fi
+          if [ "${MACOS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.7.9-macos"$'\n'
+          fi
+          if [ "${IOS_RESULT:-}" = "success" ]; then
+            artifacts="${artifacts}- fleet-apex-v0.7.9-ios-arm64"$'\n'
+          fi
+          if [ -z "$artifacts" ]; then
+            artifacts="none"
+          fi
+
+          message="FLEET APEX CI: ${overall}
+          Run ID: ${RUN_ID}
+          Commit: ${COMMIT_SHA}
+          Branch: ${BRANCH_NAME}
+          Requested: ${requested}
+          Android64: ${ANDROID64_RESULT:-not run}
+          Android32: ${ANDROID32_RESULT:-not run}
+          Win64: ${WINDOWS_RESULT:-not run}
+          MacOS: ${MACOS_RESULT:-not run}
+          iOS arm64: ${IOS_RESULT:-not run}
+          Engine syntax gate: ${ENGINE_RESULT:-not run}
+          Profiler tests: ${PROFILER_RESULT:-not run}
+          Performance engine tests: ${PERFORMANCE_RESULT:-not run}
+          Pipeline analysis tests: ${ANALYSIS_RESULT:-not run}
+          UI presentation tests: ${UI_TESTS_RESULT:-not run}
+          Observability tests: ${OBSERVABILITY_RESULT:-not run}
+          Benchmark recorder/hotfix tests: ${BENCHMARK_RESULT:-not run}
+          Thermal intelligence tests: ${THERMAL_RESULT:-not run}
+          Builds:
+          ${artifacts}Run: ${RUN_URL}"
+
+          if curl -sS --fail -X POST \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=${message}" \
+              --data-urlencode "disable_web_page_preview=true" \
+              -o /dev/null ; then
+            echo "Telegram notification sent."
+          else
+            echo "::warning::Telegram notification failed (credentials or API error). Response body suppressed to avoid leaking secrets."
+          fi

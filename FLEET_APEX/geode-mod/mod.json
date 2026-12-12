@@ -1,12 +1,15 @@
 {
   "geode": "5.11.1",
-  "version": "v0.3.0",
+  "version": "v0.7.9",
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "An experimental Geometry Dash performance-diagnostics foundation, with runtime instrumentation and HUD features under development.",
+  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations. The particle allocation budget is wired into CCParticleSystemQuad::initWithTotalParticles on macOS and iOS, where the binding has a real hookable address; it is UNAVAILABLE on Android and Windows because the binding is inlined there. Enabling it is an explicit player action, OFF by default, and it lowers visual particle density. v0.7.7 adds three operational modes: LIGHTWEIGHT is the default and runs essential frame timing only (no structural level scan, no object-position sweep, no automation, no experimental action); DIAGNOSTIC is an explicit opt-in that adds bounded analysis, the position sweep and diagnostic counters and states that it costs overhead; EXPERIMENTAL additionally permits individually-consented experimental actions. A mode grants permission, never consent, and no measurement, thermal state, profile or restart can promote it. The sprite draw fast-path and the particle budget require the Experimental mode plus their own consent. The batch render filter and GPU compute filtering are NOT implemented. Automatic optimisation is opt-in, off by default, and never enables the particle budget. v0.7.8 adds a GPU object renderer that stays on the vanilla renderer, plus an explicit device diagnostic that reads the game's own OpenGL ES context (driver strings, extensions, compute and SSBO limits, resolved entry points), compiles the renderer's programs and runs one small compute test on the render thread. The diagnostic grants no renderer ownership and writes a text report to the mod save folder. v0.7.8 phases 2-6 add observation-only Cocos2d batch hooks, a Cocos2d atlas adapter, a per-batch ownership table, an offscreen shadow pass with a bounded self test, a single-batch replacement that requires the Experimental mode, capability-based backend selection and a benchmark model. Every one of those paths is OFF by default, none of them changes the visible frame unless explicitly enabled, and no device verification exists for any of them, so the game renders exactly as before. v0.7.8.1 is a verification and hardening release: the source audit, a real GLES graphics harness that compiles the actual shaders and draws real pixels on a host driver, and the defects that harness found. It fixes five real bugs: a shader that used the reserved word `out` as a variable name, so the compaction program could not compile on any driver; two wrong GL enum values (the blend-equation alpha query and the compute shader-storage-block count); the work-group limits being read with a non-indexed query that every driver rejects; and the GL diagnostic leaving its own deleted program bound. It also adds a vertex-stage shader-storage-block gate, because every Mali driver reports zero of those and the draw shader needs one. Nothing new is enabled by default and the game still renders exactly as before.",
   "gd": {
-    "android": "2.2081"
+    "android": "2.2081",
+    "win": "2.2081",
+    "mac": "2.2081",
+    "ios": "2.2081"
   },
   "dependencies": {}
 }

@@ -8,6 +8,14 @@
 #include <string>
 #include <functional>
 
+// Same single authoritative version as the shipped mod (see
+// FLEET_APEX/geode-mod/include/Engine/FleetCore.h). This legacy host tree
+// must not carry an independent literal: a second hardcoded version is exactly
+// how the internal string drifted from the package metadata before v0.4.
+#ifndef FLEET_APEX_VERSION
+#define FLEET_APEX_VERSION "0.4.0"
+#endif
+
 namespace fleetapex {
 
 /**
@@ -63,7 +71,7 @@ private:
     std::unique_ptr<AdaptiveEngine> m_adaptiveEngine;
     
     Config m_config;
-    std::string m_version = "0.2.0";
+    std::string m_version = FLEET_APEX_VERSION;
     
     // Lifecycle callbacks
     std::function<void()> m_onInitComplete;
