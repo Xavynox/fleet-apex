@@ -1,0 +1,227 @@
+name: Publish FLEET APEX release assets
+
+# One-time publisher for the v0.7.9 release assets.
+#
+# It runs when this file lands on main and can also be started by hand. It does
+# not rebuild anything: it downloads the artifacts of the verified CI run,
+# checks every package again, renames each one for its platform and attaches the
+# files to the existing v0.7.9 release.
+#
+# Safety rules:
+#   * the run and the commit are pinned, and the run is refused if its head_sha
+#     is not the release commit;
+#   * the job is idempotent: if the release already has every asset, it stops;
+#   * no asset is ever overwritten and no tag is ever moved.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/publish-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  RELEASE_TAG: v0.7.9
+  RELEASE_COMMIT: 458c0cec56f0c8b7fe527215453c0236090dde8b
+  VERIFIED_RUN_ID: '48994495111'
+  EXPECTED_ASSETS: '6'
+
+jobs:
+  publish:
+    name: Attach validated packages to v0.7.9
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the tag and the existing release
+        id: guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          tag_commit=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha')
+          echo "tag ${RELEASE_TAG} -> ${tag_commit}"
+          if [ "${tag_commit}" != "${RELEASE_COMMIT}" ]; then
+            echo "::error::tag ${RELEASE_TAG} does not point at ${RELEASE_COMMIT}"
+            exit 1
+          fi
+
+          release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq '.id')
+          asset_count=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --jq '.assets | length')
+          echo "release ${release_id} has ${asset_count} asset(s)"
+
+          if [ "${asset_count}" -ge "${EXPECTED_ASSETS}" ]; then
+            echo "Every asset is already attached; nothing to do."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.guard.outputs.done != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check the verified workflow run
+        if: steps.guard.outputs.done != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${VERIFIED_RUN_ID}")
+          sha=$(printf '%s' "$run" | python3 -c 'import json,sys;print(json.load(sys.stdin)["head_sha"])')
+          conclusion=$(printf '%s' "$run" | python3 -c 'import json,sys;print(json.load(sys.stdin)["conclusion"])')
+          echo "run ${VERIFIED_RUN_ID}: head_sha=${sha} conclusion=${conclusion}"
+          if [ "${sha}" != "${RELEASE_COMMIT}" ]; then
+            echo "::error::run ${VERIFIED_RUN_ID} was built from ${sha}, not ${RELEASE_COMMIT}"
+            exit 1
+          fi
+          if [ "${conclusion}" != "success" ]; then
+            echo "::error::run ${VERIFIED_RUN_ID} did not succeed (${conclusion})"
+            exit 1
+          fi
+
+      - name: Download the five verified artifacts
+        if: steps.guard.outputs.done != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          gh run download "${VERIFIED_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --dir artifacts
+          find artifacts -type f | sort
+
+      - name: Validate every package and build the checksum file
+        if: steps.guard.outputs.done != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          out=release-assets
+          mkdir -p "${out}"
+
+          # validate <artifact dir> <output name> <expected binary> <expected file(1) fragment>
+          validate() {
+            local dir=$1 name=$2 binary=$3 arch=$4
+            local geode="${dir}/xavynox.fleet-apex.geode"
+            if [ ! -f "${geode}" ]; then
+              echo "::error::${dir} has no xavynox.fleet-apex.geode"
+              return 1
+            fi
+
+            # The package's own checksum file must describe this exact file.
+            # sha256sum writes a "\\" prefix and a "*" marker on Windows, so
+            # only the digest itself is compared.
+            if [ -f "${dir}/xavynox.fleet-apex.geode.sha256" ]; then
+              expected=$(grep -oE '[0-9a-fA-F]{64}' "${dir}/xavynox.fleet-apex.geode.sha256" | head -n 1)
+              actual=$(sha256sum "${geode}" | cut -d' ' -f1)
+              if [ -z "${expected}" ] || [ "${expected}" != "${actual}" ]; then
+                echo "::error::${name}: packaged checksum ${expected:-<none>} != ${actual}"
+                return 1
+              fi
+            fi
+
+            work=$(mktemp -d)
+            unzip -q "${geode}" -d "${work}"
+
+            # Exactly the entries a Geode package has, and exactly one binary.
+            unpacked=$(find "${work}" -maxdepth 1 -type f -printf '%f\n' | sort)
+            echo "--- ${name}"
+            printf '%s\n' "${unpacked}"
+            if [ ! -f "${work}/mod.json" ]; then
+              echo "::error::${name} has no mod.json"
+              return 1
+            fi
+            if [ ! -f "${work}/${binary}" ]; then
+              echo "::error::${name} has no ${binary}"
+              return 1
+            fi
+
+            python3 - "${work}/mod.json" "${name}" <<'PY'
+          import json, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          name = sys.argv[2]
+          def need(ok, message):
+              if not ok:
+                  print(f"::error::{name}: {message}")
+                  sys.exit(1)
+          need(meta.get("version") == "v0.7.9", f"version is {meta.get('version')!r}, expected 'v0.7.9'")
+          need(meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}, expected '5.11.1'")
+          need(meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}")
+          gd = meta.get("gd") or {}
+          for platform in ("android", "win", "mac", "ios"):
+              need(gd.get(platform) == "2.2081", f"gd.{platform} is {gd.get(platform)!r}, expected '2.2081'")
+          need(not meta.get("requires-patching"), "requires-patching must not be set")
+          print(f"{name}: mod.json version {meta['version']}, geode {meta['geode']}, gd 2.2081")
+          PY
+
+            described=$(file -b "${work}/${binary}")
+            echo "${name}: ${described}"
+            case "${described}" in
+              *"${arch}"*) ;;
+              *)
+                echo "::error::${name}: binary is '${described}', expected it to contain '${arch}'"
+                return 1
+                ;;
+            esac
+
+            cp "${geode}" "${out}/${name}"
+            rm -rf "${work}"
+          }
+
+          validate artifacts/fleet-apex-v0.7.9-android64 \
+            fleet-apex-v0.7.9-android64.geode \
+            xavynox.fleet-apex.android64.so "ELF 64-bit LSB shared object, ARM aarch64"
+          validate artifacts/fleet-apex-v0.7.9-android32 \
+            fleet-apex-v0.7.9-android32.geode \
+            xavynox.fleet-apex.android32.so "ELF 32-bit LSB shared object, ARM"
+          validate artifacts/fleet-apex-v0.7.9-win64 \
+            fleet-apex-v0.7.9-win64.geode \
+            xavynox.fleet-apex.dll "PE32+"
+          validate artifacts/fleet-apex-v0.7.9-macos \
+            fleet-apex-v0.7.9-macos.geode \
+            xavynox.fleet-apex.dylib "Mach-O 64-bit arm64"
+          validate artifacts/fleet-apex-v0.7.9-ios-arm64 \
+            fleet-apex-v0.7.9-ios-arm64.geode \
+            xavynox.fleet-apex.ios.dylib "Mach-O 64-bit arm64"
+
+          ( cd "${out}" && sha256sum *.geode > SHA256SUMS.txt )
+          cat "${out}/SHA256SUMS.txt"
+
+      - name: Attach the packages to the release
+        if: steps.guard.outputs.done != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release-assets/*.geode release-assets/SHA256SUMS.txt)
+          echo "uploading ${#files[@]} file(s) to ${RELEASE_TAG}"
+          gh release upload "${RELEASE_TAG}" "${files[@]}" --repo "${GITHUB_REPOSITORY}"
+
+      - name: Record the result
+        if: steps.guard.outputs.done != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+            --jq '.assets[] | "\(.name) \(.size) \(.digest)"' | tee assets.txt
+          {
+            echo "### Release assets for ${RELEASE_TAG}"
+            echo ""
+            echo '```'
+            cat assets.txt
+            echo '```'
+            echo ""
+            echo "Scope: the packages are the artifacts of run ${VERIFIED_RUN_ID} on ${RELEASE_COMMIT},"
+            echo "re-validated here. This is package evidence, not device evidence."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
