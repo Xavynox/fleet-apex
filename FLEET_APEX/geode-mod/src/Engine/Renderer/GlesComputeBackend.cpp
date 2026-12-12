@@ -851,6 +851,10 @@ bool GlesComputeBackend::draw(std::string* error) {
     Slot& slot = m_slots[m_slot];
     GlInt previousArrayBuffer = 0;
     if (m_attributeDraw) m_api.GetIntegerv(kGlArrayBufferBinding, &previousArrayBuffer);
+    // The caller's vertex array is put back at the end, so the compute draw
+    // cannot take the game's vertex array binding away from it.
+    GlInt previousVertexArray = 0;
+    m_api.GetIntegerv(kGlVertexArrayBinding, &previousVertexArray);
     m_api.UseProgram(m_drawProgram);
     m_api.BindVertexArray(m_vao);
     if (m_attributeDraw) {
@@ -917,7 +921,7 @@ bool GlesComputeBackend::draw(std::string* error) {
         m_api.BindBuffer(kGlArrayBuffer, static_cast<GlUint>(previousArrayBuffer));
     }
     m_api.BindTexture(kGlTexture2D, static_cast<GlUint>(previousTexture));
-    m_api.BindVertexArray(0);
+    m_api.BindVertexArray(static_cast<GlUint>(previousVertexArray));
     m_api.UseProgram(static_cast<GlUint>(previousProgram));
     m_api.BlendEquation(static_cast<GlEnum>(previousEquation));
     m_api.BlendFunc(static_cast<GlEnum>(previousSrcRgb), static_cast<GlEnum>(previousDstRgb));

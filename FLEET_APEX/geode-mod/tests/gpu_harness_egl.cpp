@@ -317,6 +317,57 @@ void compareState(const GlStateSnapshot& before, const GlStateSnapshot& after,
     check(before.scissorTest == after.scissorTest, label + ": scissor test restored");
 }
 
+/// The vertex-fed state the compute draw touches: the array buffer binding,
+/// the vertex array binding, and the four attribute slots it writes through.
+struct VertexStateSnapshot {
+    GLint arrayBuffer = 0;
+    GLint vertexArray = 0;
+    struct Attrib {
+        GLint enabled = 0;
+        GLint divisor = 0;
+        GLint buffer = 0;
+        GLint size = 0;
+        GLint stride = 0;
+        GLint type = 0;
+        void* pointer = nullptr;
+    } attribs[4];
+};
+
+VertexStateSnapshot snapshotVertexState() {
+    VertexStateSnapshot state;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &state.arrayBuffer);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &state.vertexArray);
+    for (GLuint i = 0; i < 4; ++i) {
+        VertexStateSnapshot::Attrib& a = state.attribs[i];
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a.enabled);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_DIVISOR, &a.divisor);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a.buffer);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a.size);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a.stride);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a.type);
+        glGetVertexAttribPointerv(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a.pointer);
+    }
+    return state;
+}
+
+/// Field-by-field, so a leak names the attribute and the field that moved.
+void compareVertexState(const VertexStateSnapshot& before, const VertexStateSnapshot& after,
+                        const std::string& label) {
+    check(before.arrayBuffer == after.arrayBuffer, label + ": array buffer binding unchanged");
+    check(before.vertexArray == after.vertexArray, label + ": vertex array binding unchanged");
+    for (GLuint i = 0; i < 4; ++i) {
+        const std::string name = label + ": attribute " + std::to_string(i);
+        const VertexStateSnapshot::Attrib& b = before.attribs[i];
+        const VertexStateSnapshot::Attrib& a = after.attribs[i];
+        check(b.enabled == a.enabled, name + " enable unchanged");
+        check(b.divisor == a.divisor, name + " divisor unchanged");
+        check(b.buffer == a.buffer, name + " buffer binding unchanged");
+        check(b.pointer == a.pointer && b.size == a.size && b.stride == a.stride &&
+                  b.type == a.type,
+              name + " pointer unchanged");
+    }
+}
+
 /// Read the whole shadow target back. Offline only: this never runs in a frame.
 std::vector<unsigned char> readTarget(const fleetapex::renderer::GlesApi& api,
                                       GLuint framebuffer, int width, int height) {
@@ -817,10 +868,41 @@ int main() {
             glClearColor(0.f, 0.f, 0.f, 0.f);
             glClear(GL_COLOR_BUFFER_BIT);
 
+            // A caller-owned vertex array with its own array buffer, attribute
+            // enables, divisors and pointers. The compute draw must leave all of
+            // it exactly as it found it, or the game's next draw reads the wrong
+            // records.
+            GLuint callerVao = 0;
+            GLuint callerBuffer = 0;
+            glGenVertexArrays(1, &callerVao);
+            glBindVertexArray(callerVao);
+            glGenBuffers(1, &callerBuffer);
+            glBindBuffer(GL_ARRAY_BUFFER, callerBuffer);
+            glBufferData(GL_ARRAY_BUFFER, 256, nullptr, GL_STATIC_DRAW);
+            for (GLuint attribute = 0; attribute < 3; ++attribute) {
+                glVertexAttribPointer(attribute, 3, GL_FLOAT, GL_FALSE, 48,
+                                      reinterpret_cast<const void*>(static_cast<uintptr_t>(
+                                          32 + attribute * 16)));
+                glVertexAttribDivisor(attribute, 2);
+            }
+            glEnableVertexAttribArray(0);
+            glEnableVertexAttribArray(1);
+            const VertexStateSnapshot vertexBefore = snapshotVertexState();
+            check(vertexBefore.vertexArray == static_cast<GLint>(callerVao) &&
+                      vertexBefore.attribs[0].divisor == 2 &&
+                      vertexBefore.attribs[0].enabled == GL_TRUE,
+                  "caller attribute state set up for the leak check");
+
             const bool drawn = submitted && backend.draw(&error);
             check(drawn, "compacted instance drawn", error);
             check(backend.stats().glErrors == 0, "compute draw produced no GL error",
                   std::to_string(backend.stats().glErrors) + " error(s)");
+
+            compareVertexState(vertexBefore, snapshotVertexState(),
+                               "compute draw leaves caller attribute state");
+            glBindVertexArray(0);
+            glDeleteBuffers(1, &callerBuffer);
+            glDeleteVertexArrays(1, &callerVao);
 
             if (drawn) {
                 const int size = shadow.targetWidth();
