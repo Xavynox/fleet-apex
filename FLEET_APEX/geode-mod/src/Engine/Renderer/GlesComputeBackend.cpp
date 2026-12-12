@@ -168,6 +168,17 @@ void main() {
         }
     }
     bi[base + 2u] = n;
+    // v0.7.8.1: clear the unused tail of the region. The portable draw path does
+    // not read the GPU-written count (it cannot: the vertex stage has no shader
+    // storage block on Mali), so the tail must be degenerate and transparent.
+    // Zero corners collapse the triangle and alpha 0 discards the fragment.
+    for (uint i = dst; i < first + count; ++i) {
+        uint vo = i * 4u;
+        v[vo + 0u] = vec4(0.0);
+        v[vo + 1u] = vec4(0.0);
+        v[vo + 2u] = vec4(0.0);
+        v[vo + 3u] = vec4(0.0);
+    }
 }
 )GLSL";
 
@@ -209,6 +220,37 @@ void main() {
 }
 )GLSL";
 
+/// The portable draw path. Same compacted record (four vec4 per sprite), but
+/// read through per-instance vertex attributes instead of a vertex-stage shader
+/// storage block. GLES 3.1 makes vertex-stage blocks optional and Mali reports
+/// zero of them, so this is the draw path the reference phone needs. It reads no
+/// GPU-written count: the compaction pass zeroes the unused tail instead.
+const char* kDrawAttributeVertexShader = R"GLSL(#version 310 es
+precision highp float;
+layout(location = 0) in vec4 aCorners0;   // c0.xy, c1.xy
+layout(location = 1) in vec4 aCorners1;   // c2.xy, c3.xy
+layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec4 aUV;
+
+uniform mat4 uMvp;
+
+out vec2 vUV;
+out vec4 vColor;
+
+void main() {
+    vec2 corners[4];
+    corners[0] = aCorners0.xy;
+    corners[1] = aCorners0.zw;
+    corners[2] = aCorners1.xy;
+    corners[3] = aCorners1.zw;
+    int order[6] = int[6](0, 1, 2, 0, 2, 3);
+    int k = order[gl_VertexID];
+    gl_Position = uMvp * vec4(corners[k], 0.0, 1.0);
+    vUV = vec2((k == 1 || k == 2) ? aUV.z : aUV.x, (k >= 2) ? aUV.w : aUV.y);
+    vColor = aColor;
+}
+)GLSL";
+
 const char* kDrawFragmentShader = R"GLSL(#version 310 es
 precision mediump float;
 in vec2 vUV;
@@ -220,6 +262,8 @@ void main() {
     fragColor = texture(uAtlas, vUV) * vColor;
 }
 )GLSL";
+
+constexpr uint32_t kVisibleStrideBytes = kVisibleFloats * sizeof(float);
 
 uint32_t workGroupsFor(uint32_t items, uint32_t localSize) {
     if (items == 0) return 0;
@@ -235,6 +279,9 @@ float safeFloat(float value, float fallback) {
 const char* GlesComputeBackend::transformShaderSource() { return kTransformShader; }
 const char* GlesComputeBackend::compactShaderSource() { return kCompactShader; }
 const char* GlesComputeBackend::drawVertexShaderSource() { return kDrawVertexShader; }
+const char* GlesComputeBackend::drawAttributeVertexShaderSource() {
+    return kDrawAttributeVertexShader;
+}
 const char* GlesComputeBackend::drawFragmentShaderSource() { return kDrawFragmentShader; }
 
 const char* GlesComputeBackend::statusText() const {
@@ -406,6 +453,15 @@ bool GlesComputeBackend::initialize(const GlesApi& api, const GpuCapability& cap
     if (!api.completeForCompute()) {
         return fail(Status::ApiIncomplete, "required GLES entry points are missing", error);
     }
+    // The portable draw path needs four extra entry points. They are checked
+    // only when that path is the one this capability selects, so a context with
+    // vertex-stage blocks keeps the entry-point set it always had.
+    m_attributeDraw =
+        capability.drawStrategy == GpuCapability::DrawStrategy::VertexAttributes;
+    if (m_attributeDraw && !api.completeForVertexAttributeDraw()) {
+        return fail(Status::ApiIncomplete,
+                    "instanced-attribute draw entry points are missing", error);
+    }
 
     m_api = api;
     m_capability = capability;
@@ -421,8 +477,8 @@ bool GlesComputeBackend::initialize(const GlesApi& api, const GpuCapability& cap
     if (!compileProgram("compact", nullptr, nullptr, kCompactShader, m_compactProgram, error)) {
         return false;
     }
-    if (!compileProgram("draw", kDrawVertexShader, kDrawFragmentShader, nullptr, m_drawProgram,
-                        error)) {
+    if (!compileProgram("draw", m_attributeDraw ? kDrawAttributeVertexShader : kDrawVertexShader,
+                        kDrawFragmentShader, nullptr, m_drawProgram, error)) {
         return false;
     }
 
@@ -579,10 +635,12 @@ bool GlesComputeBackend::uploadStatic(const std::vector<SpriteDescriptor>& descr
     m_batchSheets.resize(layout.batches.size());
     m_batchBlends.resize(layout.batches.size());
     m_batchCounts.resize(layout.batches.size());
+    m_batchFirst.resize(layout.batches.size());
     for (size_t b = 0; b < layout.batches.size(); ++b) {
         m_batchSheets[b] = layout.batches[b].key.sheetId;
         m_batchBlends[b] = static_cast<uint8_t>(layout.batches[b].key.blend);
         m_batchCounts[b] = layout.batches[b].count;
+        m_batchFirst[b] = layout.batches[b].first;
     }
 
     m_spriteCount = static_cast<uint32_t>(descriptors.size());
@@ -791,10 +849,23 @@ bool GlesComputeBackend::draw(std::string* error) {
     const bool blendWasEnabled = m_api.IsEnabled(kGlBlend) != 0;
 
     Slot& slot = m_slots[m_slot];
+    GlInt previousArrayBuffer = 0;
+    if (m_attributeDraw) m_api.GetIntegerv(kGlArrayBufferBinding, &previousArrayBuffer);
     m_api.UseProgram(m_drawProgram);
     m_api.BindVertexArray(m_vao);
-    m_api.BindBufferBase(kGlShaderStorageBuffer, 4, slot.visible);
-    m_api.BindBufferBase(kGlShaderStorageBuffer, 5, slot.batchInfo);
+    if (m_attributeDraw) {
+        // The compacted records are re-bound as an array buffer and read as
+        // per-instance attributes (stride 4 x vec4, divisor 1). The same buffer
+        // is still bound as a shader storage block from the compaction pass.
+        m_api.BindBuffer(kGlArrayBuffer, slot.visible);
+        for (GlUint attribute = 0; attribute < 4; ++attribute) {
+            m_api.EnableVertexAttribArray(attribute);
+            m_api.VertexAttribDivisor(attribute, 1);
+        }
+    } else {
+        m_api.BindBufferBase(kGlShaderStorageBuffer, 4, slot.visible);
+        m_api.BindBufferBase(kGlShaderStorageBuffer, 5, slot.batchInfo);
+    }
     m_api.UniformMatrix4fv(m_uMvp, 1, 0, m_viewProjection);
     m_api.Uniform1i(m_uAtlas, 0);
     m_api.ActiveTexture(kGlTexture0);
@@ -821,9 +892,30 @@ bool GlesComputeBackend::draw(std::string* error) {
             m_api.BlendFunc(kGlSrcAlpha, kGlOneMinusSrcAlpha);
         }
         m_api.Uniform1i(m_uBatch, static_cast<GlInt>(b));
+        if (m_attributeDraw) {
+            // A vertex attribute pointer has no base-instance argument, so each
+            // batch re-points the four attributes at its own first record. This
+            // is bounded by the batch count, not by the sprite count.
+            const uint64_t baseBytes =
+                static_cast<uint64_t>(m_batchFirst.empty() ? 0 : m_batchFirst[b]) *
+                kVisibleStrideBytes;
+            for (GlUint attribute = 0; attribute < 4; ++attribute) {
+                m_api.VertexAttribPointer(
+                    attribute, 4, kGlFloat, 0, static_cast<GlSizei>(kVisibleStrideBytes),
+                    reinterpret_cast<const void*>(static_cast<std::uintptr_t>(
+                        baseBytes + attribute * 4u * sizeof(float))));
+            }
+        }
         m_api.DrawArraysInstanced(kGlTriangles, 0, 6, static_cast<GlSizei>(count));
     }
 
+    if (m_attributeDraw) {
+        for (GlUint attribute = 0; attribute < 4; ++attribute) {
+            m_api.DisableVertexAttribArray(attribute);
+            m_api.VertexAttribDivisor(attribute, 0);
+        }
+        m_api.BindBuffer(kGlArrayBuffer, static_cast<GlUint>(previousArrayBuffer));
+    }
     m_api.BindTexture(kGlTexture2D, static_cast<GlUint>(previousTexture));
     m_api.BindVertexArray(0);
     m_api.UseProgram(static_cast<GlUint>(previousProgram));

@@ -200,7 +200,12 @@ struct GlesApi {
     void (*BindVertexArray)(GlUint) = nullptr;
     void (*DeleteVertexArrays)(GlSizei, const GlUint*) = nullptr;
     void (*EnableVertexAttribArray)(GlUint) = nullptr;
+    void (*DisableVertexAttribArray)(GlUint) = nullptr;
     void (*VertexAttribPointer)(GlUint, GlInt, GlEnum, GlBoolean, GlSizei, const void*) = nullptr;
+    /// GLES 3.0 core. Needed by the portable draw path, which feeds the
+    /// compacted sprite records through instanced vertex attributes instead of
+    /// a vertex-stage shader storage block.
+    void (*VertexAttribDivisor)(GlUint, GlUint) = nullptr;
     void (*DrawArraysInstanced)(GlEnum, GlInt, GlSizei, GlSizei) = nullptr;
 
     // --- shadow pass + capture helpers (Phase 4) ---------------------------
@@ -246,6 +251,12 @@ struct GlesApi {
     /// True when every entry point the SHADOW pass needs is non-null. It is a
     /// GLES 3.0-level draw path, not a compute path.
     bool completeForShadow() const;
+
+    /// True when the PORTABLE draw path is complete. That path reads the
+    /// compacted records through per-instance vertex attributes, so it needs no
+    /// vertex-stage shader storage block. Every Mali driver reports zero
+    /// vertex-stage blocks, so this is the draw path the reference phone needs.
+    bool completeForVertexAttributeDraw() const;
 };
 
 /// A platform layer fills this from eglGetProcAddress / the GL loader. It is

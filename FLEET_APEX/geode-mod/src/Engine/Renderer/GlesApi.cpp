@@ -42,6 +42,14 @@ bool GlesApi::completeForShadow() const {
            Clear && ClearColor && ReadPixels;
 }
 
+bool GlesApi::completeForVertexAttributeDraw() const {
+    return GetIntegerv && GetError && BindBuffer && BindVertexArray &&
+           EnableVertexAttribArray && DisableVertexAttribArray && VertexAttribPointer &&
+           VertexAttribDivisor && DrawArraysInstanced && UseProgram && UniformMatrix4fv &&
+           BindTexture && BlendFunc && BlendEquation && Enable && Disable && IsEnabled &&
+           ActiveTexture;
+}
+
 GlesApi makeEmptyGlesApi() { return GlesApi(); }
 
 } // namespace renderer

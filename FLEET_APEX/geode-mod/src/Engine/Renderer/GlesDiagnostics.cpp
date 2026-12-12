@@ -449,8 +449,18 @@ void runGlesContextDiagnostics(const GlesApi& api, const GlProbeConfig& config,
         }
         report.shaders.push_back(compact);
 
+        // Compile the draw variant the capability actually selects. A Mali
+        // driver reports no vertex-stage shader storage block, so its draw
+        // shader is the portable attribute one; compiling the SSBO variant
+        // there would report a failure of a program this build never uses.
+        const bool attributeDraw =
+            report.capability.drawStrategy == GpuCapability::DrawStrategy::VertexAttributes;
         GlShaderCheck draw;
-        checkProgram(api, "draw (vertex + fragment)", GlesComputeBackend::drawVertexShaderSource(),
+        checkProgram(api,
+                     attributeDraw ? "draw (vertex attributes + fragment)"
+                                   : "draw (vertex SSBO + fragment)",
+                     attributeDraw ? GlesComputeBackend::drawAttributeVertexShaderSource()
+                                   : GlesComputeBackend::drawVertexShaderSource(),
                      GlesComputeBackend::drawFragmentShaderSource(), nullptr, draw);
         report.shaders.push_back(draw);
 

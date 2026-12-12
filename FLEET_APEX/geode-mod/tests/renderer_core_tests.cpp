@@ -112,6 +112,13 @@ struct MockDriver {
     unsigned lastBarrier = 0;
     unsigned lastDrawInstances = 0;
     unsigned lastProgram = 0;
+    int attribEnables = 0;
+    int attribDisables = 0;
+    int attribDivisors = 0;
+    int attribPointers = 0;
+    unsigned long long lastPointerOffset = 0;
+    unsigned lastDivisor = 0;
+    int arrayBufferBinds = 0;
     unsigned currentProgram = 0;
     bool compileFails = false;
     bool linkFails = false;
@@ -174,7 +181,9 @@ void mockGenBuffers(GlSizei n, GlUint* out) {
         for (GlSizei i = 0; i < n; ++i) out[i] = static_cast<GlUint>(200 + g_mock.buffers + i);
     }
 }
-void mockBindBuffer(GlEnum, GlUint) {}
+void mockBindBuffer(GlEnum target, GlUint) {
+    if (target == kGlArrayBuffer) ++g_mock.arrayBufferBinds;
+}
 void mockBufferData(GlEnum, GlSizeiptr, const void*, GlEnum) {}
 void mockBufferSubData(GlEnum, GlIntptr, GlSizeiptr, const void*) {}
 void mockDeleteBuffers(GlSizei n, const GlUint*) { g_mock.buffersDeleted += n; }
@@ -198,8 +207,21 @@ void mockGenVertexArrays(GlSizei n, GlUint* out) {
 }
 void mockBindVertexArray(GlUint) {}
 void mockDeleteVertexArrays(GlSizei, const GlUint*) {}
-void mockEnableVertexAttribArray(GlUint) {}
-void mockVertexAttribPointer(GlUint, GlInt, GlEnum, GlBoolean, GlSizei, const void*) {}
+void mockEnableVertexAttribArray(GlUint) { ++g_mock.attribEnables; }
+void mockDisableVertexAttribArray(GlUint) { ++g_mock.attribDisables; }
+void mockVertexAttribPointer(GlUint index, GlInt, GlEnum, GlBoolean, GlSizei,
+                             const void* offset) {
+    ++g_mock.attribPointers;
+    // Attribute 0 names the start of the batch's record block.
+    if (index == 0) {
+        g_mock.lastPointerOffset =
+            static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(offset));
+    }
+}
+void mockVertexAttribDivisor(GlUint, GlUint divisor) {
+    ++g_mock.attribDivisors;
+    g_mock.lastDivisor = static_cast<unsigned>(divisor);
+}
 void mockDrawArraysInstanced(GlEnum, GlInt, GlSizei, GlSizei count) {
     ++g_mock.draws;
     g_mock.lastDrawInstances = static_cast<unsigned>(count);
@@ -250,7 +272,9 @@ GlesApi makeMockApi() {
     api.BindVertexArray = mockBindVertexArray;
     api.DeleteVertexArrays = mockDeleteVertexArrays;
     api.EnableVertexAttribArray = mockEnableVertexAttribArray;
+    api.DisableVertexAttribArray = mockDisableVertexAttribArray;
     api.VertexAttribPointer = mockVertexAttribPointer;
+    api.VertexAttribDivisor = mockVertexAttribDivisor;
     api.DrawArraysInstanced = mockDrawArraysInstanced;
     api.ActiveTexture = mockActiveTexture;
     api.BindTexture = mockBindTexture;
@@ -269,6 +293,7 @@ GlesFunctionPresence fullFunctions() {
     f.memoryBarrier = true;
     f.fenceSync = true;
     f.instancedDraw = true;
+    f.instancedAttributes = true;
     f.vertexArrayObjects = true;
     return f;
 }
@@ -2500,6 +2525,7 @@ GlesFunctionPresence completePresence() {
     presence.memoryBarrier = true;
     presence.fenceSync = true;
     presence.instancedDraw = true;
+    presence.instancedAttributes = true;
     presence.vertexArrayObjects = true;
     return presence;
 }
@@ -2524,21 +2550,37 @@ void testVertexStageStorageBlockGate() {
     std::printf("testVertexStageStorageBlockGate\n");
     g_currentTest = "vertex-ssbo-gate";
 
-    // The draw shader reads a VERTEX-stage shader storage block. Every Mali
-    // driver reports 0 of them, so compute alone must not select the path.
+    // Every Mali driver reports 0 vertex-stage shader storage blocks. The draw
+    // path is therefore chosen from what the driver reports: with the
+    // instanced-attribute entry points present the compute path stays usable on
+    // the portable draw variant, and it is REFUSED when that variant is absent.
     GlesComputeLimits maliLimits = generousLimits();
     maliLimits.maxVertexShaderStorageBlocks = 0;
     GpuCapability mali = GpuCapabilityProbe::analyse(es31Strings(), completePresence(), maliLimits);
-    CHECK(!mali.computeUsable());
-    CHECK(mali.blockedReason.find("VERTEX-STAGE SHADER STORAGE BLOCK") != std::string::npos);
+    CHECK(mali.computeUsable());
     CHECK(!mali.vertexStageStorageBlocks);
-    CHECK(mali.drawStrategy == GpuCapability::DrawStrategy::None);
+    CHECK(mali.vertexAttributeDraw);
+    CHECK(mali.drawStrategy == GpuCapability::DrawStrategy::VertexAttributes);
+    CHECK(std::string(capabilityConclusion(mali)).find("INSTANCED-ATTRIBUTE") !=
+          std::string::npos);
 
+    // Zero vertex-stage blocks AND no attribute path: refused with the reason.
+    GlesFunctionPresence noAttributes = completePresence();
+    noAttributes.instancedAttributes = false;
+    GpuCapability maliNoPath =
+        GpuCapabilityProbe::analyse(es31Strings(), noAttributes, maliLimits);
+    CHECK(!maliNoPath.computeUsable());
+    CHECK(!maliNoPath.vertexAttributeDraw);
+    CHECK(maliNoPath.drawStrategy == GpuCapability::DrawStrategy::None);
+    CHECK(maliNoPath.blockedReason.find("INSTANCED-ATTRIBUTE") != std::string::npos);
+
+    // A vertex stage that does have storage blocks keeps the SSBO draw path.
     GlesComputeLimits goodLimits = generousLimits();
     goodLimits.maxVertexShaderStorageBlocks = 35;
     GpuCapability good = GpuCapabilityProbe::analyse(es31Strings(), completePresence(), goodLimits);
     CHECK(good.computeUsable());
     CHECK(good.vertexStageStorageBlocks);
+    CHECK(!good.vertexAttributeDraw);
     CHECK(good.drawStrategy == GpuCapability::DrawStrategy::InstancedCollapse);
 
     // -1 means "not queried". That is an unknown input, not a refusal: the draw
@@ -2549,6 +2591,72 @@ void testVertexStageStorageBlockGate() {
         GpuCapabilityProbe::analyse(es31Strings(), completePresence(), unqueried);
     CHECK(unknown.computeUsable());
     CHECK(!unknown.vertexStageStorageBlocks);
+    CHECK(!unknown.vertexAttributeDraw);
+}
+
+void testAttributeDrawBackend() {
+    std::printf("testAttributeDrawBackend\n");
+    g_currentTest = "attribute-draw-backend";
+    g_mock = MockDriver();
+
+    // The reference phone's shape: compute and SSBOs present, vertex-stage
+    // blocks reported as zero.
+    GlesComputeLimits limits = generousLimits();
+    limits.maxVertexShaderStorageBlocks = 0;
+    const GpuCapability capability =
+        GpuCapabilityProbe::analyse(es31Strings(), completePresence(), limits);
+    REQUIRE(capability.drawStrategy == GpuCapability::DrawStrategy::VertexAttributes);
+
+    GlesComputeBackend backend;
+    std::string error;
+    REQUIRE(backend.initialize(makeMockApi(), capability, &error));
+    CHECK(backend.usesVertexAttributeDraw());
+    CHECK(g_mock.programs == 3);
+
+    // Two z-layers, so the layout has two batches and the second one starts at
+    // record 1. A vertex attribute pointer has no base-instance argument, so
+    // each batch must re-point its attributes at its own first record.
+    std::vector<SpriteDescriptor> descriptors{makeDescriptor(1, 11, 0, 0),
+                                              makeDescriptor(2, 11, 1, 0)};
+    RenderDescriptorDatabase db(16);
+    for (const SpriteDescriptor& d : descriptors) REQUIRE(db.set(d));
+    const BatchLayout layout = buildBatchLayout(db, 16);
+    REQUIRE(layout.valid);
+    REQUIRE(layout.batches.size() == 2);
+    REQUIRE(backend.uploadStatic(descriptors, layout, &error));
+    backend.setSheetTexture(11, 42);
+    REQUIRE(backend.beginFrame(&error));
+    REQUIRE(backend.submit(cameraAt(0.f, 0.f, 500.f), &error));
+    REQUIRE(backend.draw(&error));
+
+    // Four per-instance attributes with divisor 1, then a clean restore: the
+    // same records, the same draw calls, no vertex-stage storage block read.
+    CHECK(g_mock.attribEnables == 4);
+    CHECK(g_mock.attribDivisors == 8);   // 4 set to 1, 4 reset to 0
+    CHECK(g_mock.lastDivisor == 0);
+    CHECK(g_mock.attribDisables == 4);
+    CHECK(g_mock.attribPointers == 8);   // 4 attributes x 2 batches
+    CHECK(g_mock.lastPointerOffset ==
+          static_cast<unsigned long long>(layout.batches[1].first) *
+              kVisibleFloats * sizeof(float));
+    CHECK(g_mock.arrayBufferBinds == 2);   // bind the records, then restore
+    CHECK(g_mock.draws == 2);
+    CHECK(g_mock.lastDrawInstances == 1);
+    CHECK(backend.stats().glErrors == 0);
+    backend.endFrame();
+
+    // With vertex-stage blocks the SSBO path is selected, and no attribute
+    // state is touched at all. The two paths are chosen, never mixed.
+    g_mock = MockDriver();
+    GlesComputeLimits blockLimits = generousLimits();
+    blockLimits.maxVertexShaderStorageBlocks = 35;
+    const GpuCapability blockCapability =
+        GpuCapabilityProbe::analyse(es31Strings(), completePresence(), blockLimits);
+    REQUIRE(blockCapability.drawStrategy == GpuCapability::DrawStrategy::InstancedCollapse);
+    GlesComputeBackend blockBackend;
+    REQUIRE(blockBackend.initialize(makeMockApi(), blockCapability, &error));
+    CHECK(!blockBackend.usesVertexAttributeDraw());
+    CHECK(g_mock.attribEnables == 0);
 }
 
 CocosBatchHeader adapterHeader(uint32_t quads, uint32_t capacity, uint32_t texture) {
@@ -2836,6 +2944,7 @@ int main() {
     // v0.7.8.1 audit fixes
     RUN_TEST(testGlTokenValues);
     RUN_TEST(testVertexStageStorageBlockGate);
+    RUN_TEST(testAttributeDrawBackend);
     RUN_TEST(testAdapterSteadyStateReuse);
     RUN_TEST(testAdapterRejectionLimits);
     RUN_TEST(testBlendCategoryRefinement);

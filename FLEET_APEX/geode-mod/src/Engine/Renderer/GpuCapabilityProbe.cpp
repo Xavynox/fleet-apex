@@ -131,15 +131,21 @@ GpuCapability GpuCapabilityProbe::analyse(const GlesContextStrings& strings,
         cap.blockedReason = "SHADER STORAGE BUFFERS UNSUPPORTED BY ACTIVE CONTEXT";
         return cap;
     }
-    // v0.7.8.1: the custom DRAW shader reads its compacted instance data from a
-    // shader storage block in the VERTEX stage. GLES 3.1 makes vertex-stage
-    // blocks optional, and every Mali driver reports 0 of them, so compute
-    // alone is not enough. `-1` means the caller did not query it: that is an
-    // unknown input, not a refusal, and the draw program's own compile result
-    // stays the authority.
-    if (limits.maxVertexShaderStorageBlocks == 0) {
+    // v0.7.8.1: the draw path is chosen from what the driver reports, not from
+    // the GPU name. GLES 3.1 makes vertex-stage shader storage blocks optional,
+    // and every Mali driver reports 0 of them (the reference phone is a
+    // Mali-G52). Two draw paths exist:
+    //   - vertex-stage SSBO: the vertex shader reads the compacted records;
+    //   - instanced vertex attributes: the same records arrive through vertex
+    //     attribute arrays with divisor 1, so the vertex stage needs no block.
+    // `-1` means the caller did not query the limit: that is an unknown input,
+    // not a refusal, so the SSBO path is kept and the program's own compile
+    // result stays the authority.
+    const bool noVertexStorageBlocks = limits.maxVertexShaderStorageBlocks == 0;
+    if (noVertexStorageBlocks &&
+        !(functions.instancedDraw && functions.instancedAttributes)) {
         cap.blockedReason =
-            "DRAW SHADER NEEDS A VERTEX-STAGE SHADER STORAGE BLOCK; DRIVER REPORTS 0";
+            "DRIVER REPORTS 0 VERTEX-STAGE STORAGE BLOCKS AND NO INSTANCED-ATTRIBUTE DRAW PATH";
         return cap;
     }
     if (!functions.memoryBarrier) {
@@ -162,6 +168,10 @@ GpuCapability GpuCapabilityProbe::analyse(const GlesContextStrings& strings,
         cap.blockedReason = "NO SUPPORTED INSTANCED DRAW PATH";
         return cap;
     }
+    if (noVertexStorageBlocks) {
+        cap.vertexAttributeDraw = true;
+        cap.drawStrategy = GpuCapability::DrawStrategy::VertexAttributes;
+    }
     cap.blockedReason.clear();
     return cap;
 }
@@ -177,6 +187,9 @@ const char* capabilityConclusion(const GpuCapability& capability) {
     }
     if (capability.drawStrategy == GpuCapability::DrawStrategy::Indirect) {
         return "GLES 3.1 COMPUTE READY: INDIRECT DRAW AVAILABLE";
+    }
+    if (capability.drawStrategy == GpuCapability::DrawStrategy::VertexAttributes) {
+        return "GLES 3.1 COMPUTE READY: INSTANCED-ATTRIBUTE DRAW (NO VERTEX-STAGE SSBO)";
     }
     return "GLES 3.1 COMPUTE READY: INSTANCED-COLLAPSE DRAW";
 }

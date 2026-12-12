@@ -170,7 +170,13 @@ public:
     static const char* transformShaderSource();
     static const char* compactShaderSource();
     static const char* drawVertexShaderSource();
+    /// The portable draw shader: the same compacted record through per-instance
+    /// vertex attributes, so the vertex stage needs no shader storage block.
+    static const char* drawAttributeVertexShaderSource();
     static const char* drawFragmentShaderSource();
+
+    /// True when this instance draws with per-instance vertex attributes.
+    bool usesVertexAttributeDraw() const { return m_attributeDraw; }
 
 private:
     struct Slot {
@@ -210,6 +216,9 @@ private:
     uint32_t m_spriteCount = 0;
     uint32_t m_batchCount = 0;
     uint32_t m_slot = 0;
+    /// True when the vertex stage has no shader storage block, so the draw
+    /// reads its records through per-instance vertex attributes.
+    bool m_attributeDraw = false;
     bool m_frameOpen = false;
     uint32_t m_requiredSheets = 0;
     uint32_t m_boundSheets = 0;
@@ -221,6 +230,9 @@ private:
     std::vector<uint16_t> m_batchSheets;
     std::vector<uint8_t> m_batchBlends;
     std::vector<uint32_t> m_batchCounts;
+    /// First compacted record of each batch. The attribute draw path needs it
+    /// as a byte offset: a vertex attribute pointer has no "base instance".
+    std::vector<uint32_t> m_batchFirst;
 
     GlInt m_uCamera = -1;
     GlInt m_uCull = -1;

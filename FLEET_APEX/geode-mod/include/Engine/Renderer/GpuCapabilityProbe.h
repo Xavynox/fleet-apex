@@ -59,6 +59,11 @@ struct GlesFunctionPresence {
     bool memoryBarrier = false;
     bool fenceSync = false;              // FenceSync + ClientWaitSync
     bool instancedDraw = false;
+    /// VertexAttribDivisor + VertexAttribPointer + EnableVertexAttribArray.
+    /// Together with `instancedDraw` this is the portable draw path: the draw
+    /// shader reads its per-sprite record from vertex attributes, so it needs
+    /// no vertex-stage shader storage block (Mali reports zero of those).
+    bool instancedAttributes = false;
     bool indirectDraw = false;           // DrawArraysIndirect
     bool multiDrawIndirect = false;
     bool vertexArrayObjects = false;
@@ -81,6 +86,10 @@ struct GpuCapability {
     /// True when the vertex stage may read a shader storage block. The draw
     /// shader needs one, so this is part of the compute-path decision.
     bool vertexStageStorageBlocks = false;
+    /// True when the backend draws with per-instance vertex attributes because
+    /// the vertex stage has no shader storage block. This is the reference
+    /// phone's path: MALI REPORTS 0 VERTEX-STAGE BLOCKS.
+    bool vertexAttributeDraw = false;
 
     GlesComputeLimits limits;
     GlesContextStrings strings;
@@ -96,7 +105,11 @@ struct GpuCapability {
         Indirect,
         /// Instanced draw with a CPU-known upper bound; the vertex shader
         /// collapses instances at or past the GPU-written count.
-        InstancedCollapse
+        InstancedCollapse,
+        /// Instanced draw whose per-sprite record arrives through vertex
+        /// attributes (divisor 1), so no vertex-stage shader storage block is
+        /// required. Unused tail records are zeroed by the compaction pass.
+        VertexAttributes
     };
     DrawStrategy drawStrategy = DrawStrategy::None;
 

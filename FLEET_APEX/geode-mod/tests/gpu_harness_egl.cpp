@@ -198,7 +198,9 @@ fleetapex::renderer::GlesApi buildApi() {
     fill(api.BindVertexArray, "glBindVertexArray");
     fill(api.DeleteVertexArrays, "glDeleteVertexArrays");
     fill(api.EnableVertexAttribArray, "glEnableVertexAttribArray");
+    fill(api.DisableVertexAttribArray, "glDisableVertexAttribArray");
     fill(api.VertexAttribPointer, "glVertexAttribPointer");
+    fill(api.VertexAttribDivisor, "glVertexAttribDivisor");
     fill(api.DrawArraysInstanced, "glDrawArraysInstanced");
     fill(api.DrawArrays, "glDrawArrays");
     fill(api.DrawElements, "glDrawElements");
@@ -454,6 +456,7 @@ int main() {
     const GlesApi api = buildApi();
     check(api.completeForShadow(), "shadow entry points resolved");
     check(api.completeForCompute(), "compute entry points resolved");
+    check(api.completeForVertexAttributeDraw(), "instanced-attribute draw entry points resolved");
 
     // ---- 1. Real capability record -----------------------------------------
     GlesContextStrings strings;
@@ -484,6 +487,9 @@ int main() {
     presence.memoryBarrier = api.MemoryBarrier != nullptr;
     presence.fenceSync = api.FenceSync != nullptr && api.ClientWaitSync != nullptr;
     presence.instancedDraw = api.DrawArraysInstanced != nullptr;
+    presence.instancedAttributes = api.VertexAttribDivisor != nullptr &&
+                                   api.VertexAttribPointer != nullptr &&
+                                   api.EnableVertexAttribArray != nullptr;
     presence.vertexArrayObjects = api.GenVertexArrays != nullptr;
 
     const GpuCapability capability = GpuCapabilityProbe::analyse(strings, presence, limits);
@@ -636,6 +642,211 @@ int main() {
         glBindVertexArray(0);
         glDeleteVertexArrays(1, &foreignVao);
         glDeleteTextures(1, &workloadTexture);
+    }
+
+    // ---- 7b. Portable draw path: instanced vertex attributes ----------------
+    // The reference phone reports NO vertex-stage shader storage block, so this
+    // path is what a Mali-G52 would use. It is compiled from the real shader
+    // source and drawn with a real record: one instance covers the left half,
+    // the second instance is a ZEROED TAIL record and must draw nothing.
+    {
+        const GLuint texture = makeSolidTexture(api, 200, 100, 50, 255);
+        GLuint program = 0;
+        GLuint vertexShader = 0;
+        GLuint fragmentShader = 0;
+        GLuint vao = 0;
+        GLuint vbo = 0;
+
+        const char* vertexSource = GlesComputeBackend::drawAttributeVertexShaderSource();
+        const char* fragmentSource = GlesComputeBackend::drawFragmentShaderSource();
+        vertexShader = glCreateShader(GL_VERTEX_SHADER);
+        glShaderSource(vertexShader, 1, &vertexSource, nullptr);
+        glCompileShader(vertexShader);
+        GLint compiled = 0;
+        glGetShaderiv(vertexShader, GL_COMPILE_STATUS, &compiled);
+        std::string shaderLog;
+        if (!compiled) {
+            GLchar log[512] = {0};
+            glGetShaderInfoLog(vertexShader, static_cast<GLsizei>(sizeof(log) - 1), nullptr, log);
+            shaderLog = log;
+        }
+        check(compiled != 0, "portable attribute draw shader compiles", shaderLog);
+
+        if (compiled != 0) {
+            fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+            glShaderSource(fragmentShader, 1, &fragmentSource, nullptr);
+            glCompileShader(fragmentShader);
+            program = glCreateProgram();
+            glAttachShader(program, vertexShader);
+            glAttachShader(program, fragmentShader);
+            glLinkProgram(program);
+            GLint linked = 0;
+            glGetProgramiv(program, GL_LINK_STATUS, &linked);
+            check(linked != 0, "portable attribute draw program links");
+        }
+
+        if (compiled != 0) {
+            // record = 4 x vec4: corners0, corners1, colour, uv.
+            float records[32] = {
+                -1.f, 1.f, -1.f, -1.f, 0.f, 1.f, 0.f, -1.f,   // instance 0 corners
+                1.f, 1.f, 1.f, 1.f,                            // instance 0 colour
+                0.f, 0.f, 1.f, 1.f,                            // instance 0 uv
+                0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,        // instance 1: zeroed tail
+                0.f, 0.f, 0.f, 0.f,
+                0.f, 0.f, 0.f, 0.f};
+
+            glGenVertexArrays(1, &vao);
+            glBindVertexArray(vao);
+            glGenBuffers(1, &vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, vbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(records), records, GL_STATIC_DRAW);
+            for (GLuint attribute = 0; attribute < 4; ++attribute) {
+                glEnableVertexAttribArray(attribute);
+                glVertexAttribPointer(attribute, 4, GL_FLOAT, GL_FALSE,
+                                      static_cast<GLsizei>(4 * sizeof(float) * 4),
+                                      reinterpret_cast<const void*>(static_cast<uintptr_t>(
+                                          attribute * 4 * sizeof(float))));
+                glVertexAttribDivisor(attribute, 1);
+            }
+
+            glUseProgram(program);
+            const float identity[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                                        0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+            glUniformMatrix4fv(glGetUniformLocation(program, "uMvp"), 1, GL_FALSE, identity);
+            glUniform1i(glGetUniformLocation(program, "uAtlas"), 0);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glBindFramebuffer(GL_FRAMEBUFFER, shadow.targetFramebuffer());
+            glViewport(0, 0, shadow.targetWidth(), shadow.targetHeight());
+            glClearColor(0.f, 0.f, 0.f, 0.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
+            glDisable(GL_BLEND);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 2);
+            if (blendWasEnabled) glEnable(GL_BLEND);
+
+            const int size = shadow.targetWidth();
+            const std::vector<unsigned char> pixels =
+                readTarget(api, shadow.targetFramebuffer(), size, size);
+            const unsigned char* covered = pixelAt(pixels, size, size / 4, size / 2);
+            const unsigned char* tail = pixelAt(pixels, size, (size * 3) / 4, size / 2);
+            check(closeTo(covered[0], 200, 3) && closeTo(covered[1], 100, 3) &&
+                      closeTo(covered[2], 50, 3),
+                  "attribute draw renders the record's colour",
+                  "got " + std::to_string(covered[0]) + "," + std::to_string(covered[1]) +
+                      "," + std::to_string(covered[2]));
+            check(tail[0] == 0 && tail[3] == 0,
+                  "zeroed tail record draws nothing",
+                  "got " + std::to_string(tail[0]) + "," + std::to_string(tail[3]));
+            check(drainErrors("attribute draw") == 0, "attribute draw produced no GL error");
+
+            glBindVertexArray(0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteBuffers(1, &vbo);
+            glDeleteVertexArrays(1, &vao);
+            glDeleteProgram(program);
+            glDeleteShader(vertexShader);
+            glDeleteShader(fragmentShader);
+            glDeleteTextures(1, &texture);
+        }
+    }
+
+    // ---- 7c. Full pipeline: transform -> compaction -> draw -> pixels -------
+    // One real sprite through the backend's own two dispatches and its own
+    // instanced draw. This is the first time the compute draw path renders a
+    // pixel on a real driver.
+    {
+        const GLuint texture = makeSolidTexture(api, 200, 100, 50, 255);
+        GlesComputeBackend backend;
+        std::string error;
+        const bool ready = backend.initialize(api, capability, &error);
+        check(ready, "compute backend ready for a full-frame draw", error);
+
+        if (ready) {
+            SpriteDescriptor descriptor;
+            descriptor.spriteId = 1;
+            descriptor.parentObjectId = 1;
+            descriptor.sheetId = 1;
+            descriptor.kind = SpriteKind::Base;
+            descriptor.quadOrigin = Vec2{0.f, 0.f};
+            descriptor.quadSize = Vec2{2.f, 2.f};
+            descriptor.anchor = Vec2{0.5f, 0.5f};
+            descriptor.textureRect = Rect{0.f, 0.f, 1.f, 1.f, true};
+            descriptor.baseColorChannel = 0;
+            descriptor.detailColorChannel = 0;
+            descriptor.blend = BlendKind::Alpha;
+
+            // A second sprite on its own z-layer: two batches, and the second
+            // batch starts at record 1. The attribute draw path must offset
+            // its pointers per batch, so this is the check that covers it.
+            SpriteDescriptor right = descriptor;
+            right.spriteId = 2;
+            right.quadOrigin = Vec2{1.f, 0.f};
+            right.zLayer = 1;
+
+            RenderDescriptorDatabase database(4);
+            const bool stored = database.set(descriptor) && database.set(right);
+            const BatchLayout layout = buildBatchLayout(database, 4);
+            check(stored && layout.valid && layout.batches.size() == 2,
+                  "two-batch layout built");
+            check(!layout.batches.empty() && layout.batches.back().first == 1,
+                  "second batch starts at record 1");
+
+            ColorChannelState white;
+            white.color = Color{1.f, 1.f, 1.f, 1.f};
+            const bool uploaded = backend.uploadStatic({descriptor, right}, layout, &error) &&
+                                  backend.uploadColors(&white, 1, 0, 1, &error);
+            backend.setSheetTexture(1, texture);
+            backend.setViewProjection(nullptr);   // identity, set below by default
+            const float identity[16] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                                        0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+            backend.setViewProjection(identity);
+            check(uploaded, "static data and colour uploaded", error);
+
+            // An invalid camera means "draw all": the cull is skipped, never
+            // guessed.
+            const CameraState camera;
+            const bool opened = backend.beginFrame(&error);
+            const bool submitted = opened && backend.submit(camera, &error);
+            check(opened && submitted, "both compute passes dispatched", error);
+
+            GLint previousFramebuffer = 0;
+            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+            glBindFramebuffer(GL_FRAMEBUFFER, shadow.targetFramebuffer());
+            glViewport(0, 0, shadow.targetWidth(), shadow.targetHeight());
+            glClearColor(0.f, 0.f, 0.f, 0.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            const bool drawn = submitted && backend.draw(&error);
+            check(drawn, "compacted instance drawn", error);
+            check(backend.stats().glErrors == 0, "compute draw produced no GL error",
+                  std::to_string(backend.stats().glErrors) + " error(s)");
+
+            if (drawn) {
+                const int size = shadow.targetWidth();
+                const std::vector<unsigned char> pixels =
+                    readTarget(api, shadow.targetFramebuffer(), size, size);
+                const unsigned char* leftPixel = pixelAt(pixels, size, size / 4, size / 2);
+                const unsigned char* rightPixel =
+                    pixelAt(pixels, size, (size * 3) / 4, size / 2);
+                check(closeTo(leftPixel[0], 200, 3) && closeTo(leftPixel[1], 100, 3) &&
+                          closeTo(leftPixel[2], 50, 3),
+                      "compute pipeline pixels match the CPU reference (batch 0)",
+                      "got " + std::to_string(leftPixel[0]) + "," +
+                          std::to_string(leftPixel[1]) + "," + std::to_string(leftPixel[2]));
+                check(closeTo(rightPixel[0], 200, 3) && closeTo(rightPixel[1], 100, 3) &&
+                          closeTo(rightPixel[2], 50, 3),
+                      "compute pipeline draws the second batch at its own offset",
+                      "got " + std::to_string(rightPixel[0]) + "," +
+                          std::to_string(rightPixel[1]) + "," + std::to_string(rightPixel[2]));
+            }
+
+            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLenum>(previousFramebuffer));
+            backend.endFrame();
+            backend.shutdown();
+            check(drainErrors("compute draw") == 0, "compute draw left no GL error behind");
+        }
+        glDeleteTextures(1, &texture);
     }
 
     // ---- 8. Context recreation ---------------------------------------------
