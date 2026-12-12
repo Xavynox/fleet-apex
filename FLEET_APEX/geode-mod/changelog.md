@@ -1,7 +1,21 @@
-## v0.7.8.1 - renderer verification, hardening and universal compatibility
+## v0.7.9 - renderer verification, hardening and universal compatibility
 
 **Verification release, not a feature release.** No device test, no performance
 claim, and nothing new is enabled by default.
+
+- **Version numbering.** This milestone was written as `0.7.8.1`, which Geode
+  rejects: its version parser takes `major.minor.patch`, an optional
+  `-alpha`/`-beta`/`-prerelease` tag, and nothing after it, so a fourth numeric
+  component stops every platform build at CMake configure time. A patch release
+  after 0.7.8 is `0.7.9` in SemVer, so the package, the CMake project version,
+  the compiled `FLEET_APEX_VERSION` and the changelog now all say `0.7.9`. The
+  earlier `v0.7.8.1` working name stays in the `V0.7.8.1_*.md` reports, which
+  describe the same work. GD 2.2081 and Geode 5.11.1 are unchanged.
+- **Metadata gate in CI.** `FLEET_APEX/validate_mod_metadata.py` mirrors the
+  loader's `VersionInfo::parse` rules and checks that mod.json, the CMake
+  project version, the compiled fallback, the changelog heading and the CI
+  artifact names agree. It runs before the five platform build jobs, so bad
+  metadata now fails once instead of five times.
 
 - **Real GLES graphics harness** (`tests/gpu_harness_egl.cpp`,
   `run_gpu_harness.sh`, `setup_egl_environment.sh`): compiles the project's own

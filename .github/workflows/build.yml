@@ -130,6 +130,53 @@ jobs:
           echo "Unverified targets (none; every supported target is verified by its build job): ${UNVERIFIED_TARGETS}"
 
   # ---------------------------------------------------------------------------
+  # Metadata gate. This runs BEFORE the five platform builds.
+  #
+  # Run 48979138682 spent nine host-test jobs and then failed all five platform
+  # builds at CMake configure time, because mod.json declared a four-component
+  # version ("v0.7.8.1") that Geode's parser rejects. The manifest is the one
+  # input every build shares, so it is checked once, here, and every build job
+  # waits for this result instead of discovering the same error five times.
+  #
+  # FLEET_APEX/validate_mod_metadata.py mirrors the loader's own
+  # VersionInfo::parse grammar, and it also fails on version drift between
+  # mod.json, the CMake project version, the compiled fallback, the changelog
+  # heading and the artifact names.
+  #
+  # Scope: metadata only. A pass here says nothing about compilation or runtime.
+  # ---------------------------------------------------------------------------
+  metadata-gate:
+    name: Metadata validation gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Report the Geode version rules
+        run: |
+          set -euo pipefail
+          python3 --version
+          echo "Geode version grammar: [v]<major>.<minor>.<patch>[-alpha|beta|prerelease|pr[.N]] and end of string."
+          echo "Three numeric components only; no fourth component and no '+build' suffix."
+
+      - name: Validate the manifest and every version source
+        run: |
+          set -euo pipefail
+          status=0
+          output=$(python3 FLEET_APEX/validate_mod_metadata.py "${GITHUB_WORKSPACE}" 2>&1) || status=$?
+          printf '%s\n' "${output}"
+          {
+            echo "### Metadata validation gate"
+            echo ""
+            echo '```'
+            printf '%s\n' "${output}"
+            echo '```'
+            echo ""
+            echo "Scope: manifest and version-source consistency only. No compile, package or device check."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          exit ${status}
+
+  # ---------------------------------------------------------------------------
   # Independent engine compilation gate.
   #
   # These seven translation units form the Geode-independent "fleet-apex-core"
@@ -795,7 +842,7 @@ jobs:
   build-android64:
     name: Build Android (arm64)
     runs-on: ubuntu-latest
-    needs: select
+    needs: [select, metadata-gate]
     if: needs.select.outputs.android64 == 'true'
     steps:
       - name: Checkout repository
@@ -854,7 +901,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.7-android64
+          name: fleet-apex-v0.7.9-android64
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -864,7 +911,7 @@ jobs:
   build-android32:
     name: Build Android (arm32)
     runs-on: ubuntu-latest
-    needs: select
+    needs: [select, metadata-gate]
     if: needs.select.outputs.android32 == 'true'
     steps:
       - name: Checkout repository
@@ -906,7 +953,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.7-android32
+          name: fleet-apex-v0.7.9-android32
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -916,7 +963,7 @@ jobs:
   build-windows:
     name: Build Windows (x64)
     runs-on: windows-latest
-    needs: select
+    needs: [select, metadata-gate]
     if: needs.select.outputs.win64 == 'true'
     steps:
       - name: Checkout repository
@@ -958,7 +1005,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.7-win64
+          name: fleet-apex-v0.7.9-win64
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -968,7 +1015,7 @@ jobs:
   build-macos:
     name: Build macOS
     runs-on: macos-latest
-    needs: select
+    needs: [select, metadata-gate]
     if: needs.select.outputs.macos == 'true'
     steps:
       - name: Checkout repository
@@ -1010,7 +1057,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.7-macos
+          name: fleet-apex-v0.7.9-macos
           path: |
             ${{ steps.build_mod.outputs.build-output }}/*.geode
             ${{ steps.build_mod.outputs.build-output }}/*.sha256
@@ -1025,7 +1072,7 @@ jobs:
   build-ios:
     name: Build iOS (arm64)
     runs-on: macos-latest
-    needs: select
+    needs: [select, metadata-gate]
     if: needs.select.outputs.ios == 'true'
     steps:
       - name: Checkout repository
@@ -1213,7 +1260,14 @@ jobs:
               assert gd.get(platform) == "2.2081", f"{platform} GD version is {gd.get(platform)!r}"
 
           assert meta.get("geode") == "5.11.1", f"geode is {meta.get('geode')!r}"
-          assert meta.get("version") == "v0.7.7", f"version is {meta.get('version')!r}"
+          # The packaged manifest must carry the repository's own version, not a
+          # literal that goes stale (this assert said v0.7.7 on a v0.7.8 build).
+          import pathlib
+          source = pathlib.Path("mod.json").read_text(encoding="utf-8")
+          expected = json.loads(source)["version"]
+          assert meta.get("version") == expected, (
+              f"packaged version {meta.get('version')!r} != repository version {expected!r}"
+          )
           assert meta.get("id") == "xavynox.fleet-apex", f"id is {meta.get('id')!r}"
 
           # requires-patching means "requires JIT" and makes a JIT-less loader
@@ -1249,7 +1303,7 @@ jobs:
       - name: Upload Geode mod artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fleet-apex-v0.7.7-ios-arm64
+          name: fleet-apex-v0.7.9-ios-arm64
           path: |
             ${{ env.MOD_PATH }}/build/*.geode
             ${{ env.MOD_PATH }}/build/*.sha256
@@ -1263,7 +1317,7 @@ jobs:
   classify:
     name: Classify run result
     runs-on: ubuntu-latest
-    needs: [select, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
+    needs: [select, metadata-gate, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
     if: always()
     outputs:
       classification: ${{ steps.classify.outputs.classification }}
@@ -1279,6 +1333,7 @@ jobs:
           SEL_MAC: ${{ needs.select.outputs.macos }}
           SEL_IOS: ${{ needs.select.outputs.ios }}
           ENGINE: ${{ needs.engine-syntax.result }}
+          METADATA: ${{ needs.metadata-gate.result }}
           PROFILER: ${{ needs.profiler-tests.result }}
           PERFORMANCE: ${{ needs.performance-tests.result }}
           ANALYSIS: ${{ needs.analysis-tests.result }}
@@ -1389,6 +1444,12 @@ jobs:
             *)       benchmark_state="FAILED (${BENCHMARK:-missing})"; hard_fail=$((hard_fail + 1)) ;;
           esac
 
+          case "${METADATA:-missing}" in
+            success) metadata_state="PASSED" ;;
+            skipped) metadata_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       metadata_state="FAILED (${METADATA:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
           if [ "$hard_fail" -gt 0 ]; then
             verdict="FAILED"
           elif [ "$missing" -gt 0 ]; then
@@ -1415,6 +1476,7 @@ jobs:
             echo ""
             echo "| Validation | Result |"
             echo "| --- | --- |"
+            echo "| Metadata validation gate | ${metadata_state} |"
             echo "| Engine syntax gate (-Werror) | ${engine_state} |"
             echo "| Profiler determinism tests | ${profiler_state} |"
             echo "| Performance engine tests | ${performance_state} |"
@@ -1499,19 +1561,19 @@ jobs:
 
           artifacts=""
           if [ "${ANDROID64_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.7-android64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.9-android64"$'\n'
           fi
           if [ "${ANDROID32_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.7-android32"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.9-android32"$'\n'
           fi
           if [ "${WINDOWS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.7-win64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.9-win64"$'\n'
           fi
           if [ "${MACOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.7-macos"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.9-macos"$'\n'
           fi
           if [ "${IOS_RESULT:-}" = "success" ]; then
-            artifacts="${artifacts}- fleet-apex-v0.7.7-ios-arm64"$'\n'
+            artifacts="${artifacts}- fleet-apex-v0.7.9-ios-arm64"$'\n'
           fi
           if [ -z "$artifacts" ]; then
             artifacts="none"
