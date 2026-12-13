@@ -58,6 +58,7 @@ env:
     src/Engine/Renderer/ComputeScheduler.cpp
     src/Engine/Renderer/RendererCoordinator.cpp
     src/Engine/Renderer/GlesDiagnostics.cpp
+    src/Engine/Renderer/EglContextQuery.cpp
     src/Engine/Renderer/PlatformGlesRuntime.cpp
     src/Engine/Renderer/CocosBatchAdapter.cpp
     src/Engine/Renderer/BatchObservation.cpp
@@ -238,6 +239,7 @@ jobs:
             src/Engine/Renderer/ComputeScheduler.cpp
             src/Engine/Renderer/RendererCoordinator.cpp
             src/Engine/Renderer/GlesDiagnostics.cpp
+            src/Engine/Renderer/EglContextQuery.cpp
             src/Engine/Renderer/PlatformGlesRuntime.cpp
             src/Engine/Renderer/CocosBatchAdapter.cpp
             src/Engine/Renderer/BatchObservation.cpp
@@ -247,7 +249,7 @@ jobs:
             src/Engine/Renderer/RendererBenchmark.cpp
           )
 
-          EXPECTED=36
+          EXPECTED=37
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1

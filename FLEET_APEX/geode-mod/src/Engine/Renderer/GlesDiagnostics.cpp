@@ -20,6 +20,19 @@
 
 namespace fleetapex {
 namespace renderer {
+
+const char* glContextQueryStateName(GlContextQueryState state) {
+    switch (state) {
+        case GlContextQueryState::Valid:
+            return "EGL REPORTS A CURRENT CONTEXT ON THIS THREAD";
+        case GlContextQueryState::NoContext:
+            return "EGL REPORTS NO CURRENT CONTEXT ON THIS THREAD";
+        case GlContextQueryState::Unsupported:
+            return "UNSUPPORTED - eglGetCurrentContext NOT RESOLVED (NO GL FALLBACK USED)";
+    }
+    return "UNKNOWN";
+}
+
 namespace {
 
 std::string toString(const GlChar* text) {
