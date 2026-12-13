@@ -57,6 +57,7 @@ RENDERER_SRC="
   $MOD/src/Engine/Renderer/GlesComputeBackend.cpp
   $MOD/src/Engine/Renderer/ComputeScheduler.cpp
   $MOD/src/Engine/Renderer/GlesDiagnostics.cpp
+  $MOD/src/Engine/Renderer/EglContextQuery.cpp
   $MOD/src/Engine/Renderer/CocosBatchAdapter.cpp
   $MOD/src/Engine/Renderer/BatchObservation.cpp
   $MOD/src/Engine/Renderer/BatchOwnership.cpp

@@ -88,6 +88,9 @@ set(APEX_RENDERER_SOURCES
     # v0.7.8 runtime device diagnostic: asks the game's own GL context what it
     # supports, compiles the real programs and runs one bounded compute test.
     src/Engine/Renderer/GlesDiagnostics.cpp
+    # v0.7.10 context identification boundary: EGL entry points injected, no GL
+    # call in the identity path, host-tested with counters.
+    src/Engine/Renderer/EglContextQuery.cpp
     src/Engine/Renderer/PlatformGlesRuntime.cpp
     # v0.7.8 phases 2-6: Cocos atlas adapter, observation, per-batch ownership,
     # offscreen shadow pass, capability-based backend selection and benchmarks.
@@ -139,6 +142,7 @@ set(APEX_RENDERER_HEADERS
     include/Engine/Renderer/ComputeScheduler.h
     include/Engine/Renderer/RendererCoordinator.h
     include/Engine/Renderer/GlesDiagnostics.h
+    include/Engine/Renderer/EglContextQuery.h
     include/Engine/Renderer/CocosBatchAdapter.hpp
     include/Engine/Renderer/BatchObservation.hpp
     include/Engine/Renderer/BatchOwnership.hpp

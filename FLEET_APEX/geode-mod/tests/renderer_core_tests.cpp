@@ -32,6 +32,7 @@
 #include "Engine/Renderer/DynamicStateBridge.h"
 #include "Engine/Renderer/GlesApi.h"
 #include "Engine/Renderer/GlesComputeBackend.h"
+#include "Engine/Renderer/EglContextQuery.h"
 #include "Engine/Renderer/GlesDiagnostics.h"
 #include "Engine/Renderer/GpuCapabilityProbe.h"
 #include "Engine/Renderer/RenderDescriptorDatabase.h"
@@ -1417,6 +1418,240 @@ public:
 
 void resetDiagMock() {
     g_diag = DiagMock();
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.10: EGL context identification
+//
+// These tests drive the REAL boundary (`queryCurrentEglContext`), the same
+// function the Android adapter calls. The EGL entry points are injected
+// counters, and the GL query used for the old fallback is counted too, so a GL
+// call in a wait path fails the test instead of hiding.
+// ---------------------------------------------------------------------------
+
+int g_eglContextCalls = 0;
+int g_eglSurfaceCalls = 0;
+int g_eglDisplayCalls = 0;
+int g_eglGlCalls = 0;
+int g_eglLastSurfaceAttribute = 0;
+void* g_eglCurrentContext = nullptr;
+void* g_eglCurrentSurface = reinterpret_cast<void*>(0x7001);
+void* g_eglCurrentDisplay = reinterpret_cast<void*>(0x7002);
+
+void resetEglQueryCounters() {
+    g_eglContextCalls = 0;
+    g_eglSurfaceCalls = 0;
+    g_eglDisplayCalls = 0;
+    g_eglGlCalls = 0;
+    g_eglLastSurfaceAttribute = 0;
+    g_eglCurrentContext = nullptr;
+}
+
+void* eglTestGetCurrentContext() {
+    ++g_eglContextCalls;
+    return g_eglCurrentContext;
+}
+void* eglTestGetCurrentSurface(int attribute) {
+    ++g_eglSurfaceCalls;
+    g_eglLastSurfaceAttribute = attribute;
+    return g_eglCurrentSurface;
+}
+void* eglTestGetCurrentDisplay() {
+    ++g_eglDisplayCalls;
+    return g_eglCurrentDisplay;
+}
+/// The call the old fallback made. It must never be reached for context
+/// identification.
+const GlChar* eglCountingGetString(GlEnum name) {
+    ++g_eglGlCalls;
+    return diagGetString(name);
+}
+
+EglContextEntryPoints testEglEntryPoints() {
+    EglContextEntryPoints egl;
+    egl.getCurrentContext = eglTestGetCurrentContext;
+    egl.getCurrentSurface = eglTestGetCurrentSurface;
+    egl.getCurrentDisplay = eglTestGetCurrentDisplay;
+    return egl;
+}
+
+/// The Android adapter's logic, with injected pointers: loaded runtime, real
+/// boundary, no GL query in the identity path.
+class EglBoundaryRuntime final : public IGlesRuntime {
+public:
+    EglBoundaryRuntime() {
+        entryPoints = makeDiagnosticApi();
+        entryPoints.GetString = eglCountingGetString;
+    }
+
+    bool loaded() const override { return true; }
+    const std::string& loadStatus() const override { return m_status; }
+    GlContextIdentity currentContext() const override {
+        EglContextEntryPoints egl = testEglEntryPoints();
+        if (!queryAvailable) egl.getCurrentContext = nullptr;
+        return queryCurrentEglContext(egl).identity;
+    }
+    GlContextQueryState contextQueryState() const override {
+        return queryAvailable ? GlContextQueryState::Valid
+                              : GlContextQueryState::Unsupported;
+    }
+    const GlesApi& api() const override { return entryPoints; }
+    std::string platformLine() const override { return "egl boundary test runtime"; }
+
+    bool queryAvailable = true;
+    GlesApi entryPoints;
+
+private:
+    std::string m_status = "LOADED";
+};
+
+void testAndroidContextQueryBoundary() {
+    g_currentTest = "android-context-query-boundary";
+    resetDiagMock();
+    resetEglQueryCounters();
+
+    // 1. EGL returns a context: the identity is accepted.
+    g_eglCurrentContext = reinterpret_cast<void*>(0x1234);
+    GlContextQueryResult valid = queryCurrentEglContext(testEglEntryPoints());
+    CHECK(valid.state == GlContextQueryState::Valid);
+    CHECK(valid.identity.valid);
+    CHECK(valid.identity.eglContext == reinterpret_cast<void*>(0x1234));
+    CHECK(valid.identity.eglDisplay == g_eglCurrentDisplay);
+    CHECK(valid.identity.eglSurface == g_eglCurrentSurface);
+    CHECK(g_eglLastSurfaceAttribute == kEglDrawSurfaceToken);
+    CHECK(!valid.identity.key().empty());
+    CHECK(g_eglGlCalls == 0);
+
+    // 2. EGL returns no context: the identity is invalid and NO GL call runs.
+    resetEglQueryCounters();
+    GlContextQueryResult none = queryCurrentEglContext(testEglEntryPoints());
+    CHECK(none.state == GlContextQueryState::NoContext);
+    CHECK(!none.identity.valid);
+    CHECK(none.identity.key().empty());
+    CHECK(g_eglContextCalls == 1);
+    CHECK(g_eglGlCalls == 0);
+    CHECK(g_eglSurfaceCalls == 0);
+    CHECK(g_eglDisplayCalls == 0);
+
+    // 3. The EGL query is missing: unsupported, and still no GL fallback. A
+    //    context value is present on purpose, to prove it is never inferred
+    //    from a GL string.
+    resetEglQueryCounters();
+    g_eglCurrentContext = reinterpret_cast<void*>(0x1234);
+    EglContextEntryPoints missing = testEglEntryPoints();
+    missing.getCurrentContext = nullptr;
+    GlContextQueryResult unsupported = queryCurrentEglContext(missing);
+    CHECK(unsupported.state == GlContextQueryState::Unsupported);
+    CHECK(!unsupported.identity.valid);
+    CHECK(g_eglContextCalls == 0);
+    CHECK(g_eglGlCalls == 0);
+    CHECK(g_eglSurfaceCalls == 0);
+
+    // Each state has its own report text, so a report cannot imply a context
+    // that was never identified.
+    const std::string validText = glContextQueryStateName(GlContextQueryState::Valid);
+    const std::string noneText = glContextQueryStateName(GlContextQueryState::NoContext);
+    const std::string unsupportedText =
+        glContextQueryStateName(GlContextQueryState::Unsupported);
+    CHECK(!validText.empty());
+    CHECK(validText != noneText);
+    CHECK(noneText != unsupportedText);
+    CHECK(unsupportedText.find("UNSUPPORTED") == 0);
+}
+
+void testAndroidContextQueryRunner() {
+    g_currentTest = "android-context-query-runner";
+    resetDiagMock();
+    resetEglQueryCounters();
+
+    EglBoundaryRuntime runtime;
+    GlDiagnosticRunner runner;
+    runner.setRuntime(&runtime);
+    const auto directory = std::filesystem::temp_directory_path() /
+                           "apex-egl-context-query-test";
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+    runner.setExportDirectory(directory.string());
+
+    // 5. Repeated waiting frames: one EGL query each, never a GL call.
+    runner.request();
+    for (int frame = 0; frame < 40; ++frame) {
+        CHECK(!runner.service(nullptr));
+        CHECK(runner.outcome().state == GlProbeState::WaitingForContext);
+    }
+    CHECK(runner.pending());
+    CHECK(g_eglContextCalls == 40);
+    CHECK(g_eglGlCalls == 0);
+    CHECK(runner.logText().empty());
+    CHECK(runner.outcome().runs == 0);
+
+    // 4. A context becomes current later: the retained request runs.
+    g_eglCurrentContext = reinterpret_cast<void*>(0x1234);
+    CHECK(runner.service(nullptr));
+    CHECK(runner.outcome().state == GlProbeState::Complete);
+    CHECK(runner.outcome().contextValid);
+    CHECK(runner.outcome().runs == 1);
+    CHECK(runner.outcome().report.contextQuery == GlContextQueryState::Valid);
+    CHECK(runner.outcome().report.contextKey == runtime.currentContext().key());
+
+    // 7. The same context is still answered from the cache, and a replacement
+    //    context still invalidates it.
+    runner.request();
+    CHECK(runner.service(nullptr));
+    CHECK(runner.outcome().fromCache);
+    CHECK(runner.outcome().runs == 1);
+    g_eglCurrentContext = reinterpret_cast<void*>(0x1235);
+    runner.request();
+    CHECK(runner.service(nullptr));
+    CHECK(!runner.outcome().fromCache);
+    CHECK(runner.outcome().runs == 2);
+    CHECK(runner.cache().contextChanges() == 1);
+
+    // 6. A wait that never sees a context still times out with an exportable
+    //    report, and the whole wait produced no GL call at all.
+    resetEglQueryCounters();
+    runner.request();
+    uint32_t frames = 0;
+    while (runner.pending() && frames < kGlMaxContextWaitAttempts + 8) {
+        runner.service(nullptr);
+        ++frames;
+    }
+    CHECK(runner.outcome().state == GlProbeState::TimedOut);
+    CHECK(!runner.pending());
+    CHECK(g_eglContextCalls == static_cast<int>(kGlMaxContextWaitAttempts));
+    CHECK(g_eglGlCalls == 0);
+    CHECK(runner.outcome().report.contextQuery == GlContextQueryState::NoContext);
+    CHECK(!runner.outcome().savedPath.empty());
+
+    std::ifstream file(runner.outcome().savedPath, std::ios::binary);
+    std::string content;
+    if (file) content.assign(std::istreambuf_iterator<char>(file), {});
+    CHECK(content.find("CONTEXT ID: EGL REPORTS NO CURRENT CONTEXT ON THIS THREAD") !=
+          std::string::npos);
+    CHECK(content.find("CONTEXT CURRENT: 0") != std::string::npos);
+
+    // A platform without eglGetCurrentContext fails at once, not after 120
+    // frames, and says so in its exported report. No GL call happens.
+    resetEglQueryCounters();
+    runtime.queryAvailable = false;
+    g_eglCurrentContext = reinterpret_cast<void*>(0x1234);
+    runner.request();
+    CHECK(runner.service(nullptr));
+    CHECK(runner.outcome().state == GlProbeState::Failed);
+    CHECK(!runner.outcome().report.contextValid);
+    CHECK(runner.outcome().failureReason.find("CONTEXT IDENTIFICATION UNSUPPORTED") !=
+          std::string::npos);
+    CHECK(runner.outcome().report.contextQuery == GlContextQueryState::Unsupported);
+    CHECK(g_eglContextCalls == 0);
+    CHECK(g_eglGlCalls == 0);
+
+    file.close();
+    std::ifstream failed(runner.outcome().savedPath, std::ios::binary);
+    std::string failedContent;
+    if (failed) failedContent.assign(std::istreambuf_iterator<char>(failed), {});
+    CHECK(failedContent.find("CONTEXT ID: UNSUPPORTED") != std::string::npos);
+    CHECK(failedContent.find("CONTEXT IDENTIFICATION UNSUPPORTED") != std::string::npos);
+    std::filesystem::remove_all(directory, ec);
 }
 
 void testGlDiagnosticsPass() {
@@ -2980,6 +3215,10 @@ int main() {
     RUN_TEST(testGlDiagnosticExport);
     RUN_TEST(testGlDiagnosticOwnershipUntouched);
     RUN_TEST(testGlDiagnosticCacheUnit);
+
+    // v0.7.10: the EGL context-query boundary the Android adapter calls.
+    RUN_TEST(testAndroidContextQueryBoundary);
+    RUN_TEST(testAndroidContextQueryRunner);
     RUN_TEST(testStatusStrings);
     RUN_TEST(testCocosAdapterCapture);
     RUN_TEST(testCocosAdapterRejections);

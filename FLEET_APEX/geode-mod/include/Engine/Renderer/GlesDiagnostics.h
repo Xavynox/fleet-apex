@@ -79,6 +79,19 @@ struct GlContextIdentity {
     bool sameAs(const GlContextIdentity& other) const;
 };
 
+/// How a platform answers "which GL context is current on this thread?".
+/// `Unsupported` means the EGL query entry point is missing, so no answer can
+/// be verified and the runner must fail at once instead of waiting.
+/// `Valid` and `NoContext` are the two answers the EGL query itself can give.
+enum class GlContextQueryState : uint8_t {
+    Valid = 0,
+    NoContext,
+    Unsupported
+};
+
+/// Log-safe name of a context-query state. Never null.
+const char* glContextQueryStateName(GlContextQueryState state);
+
 /// Platform boundary. Android implements this with dlopen("libGLESv2.so") and
 /// eglGetCurrentContext; every other target returns an explicitly unavailable
 /// runtime instead of pretending a context exists.
@@ -92,6 +105,12 @@ public:
     /// The context that is current on the calling thread. `valid == false` when
     /// there is none, which is a normal answer on a non-render thread.
     virtual GlContextIdentity currentContext() const = 0;
+    /// How `currentContext()` reaches its answer. The default assumes the
+    /// implementation answers with EGL handles, which is what a test runtime
+    /// does; the Android adapter overrides it with its resolved entry points.
+    virtual GlContextQueryState contextQueryState() const {
+        return GlContextQueryState::Valid;
+    }
     /// The resolved entry-point table. Only meaningful when `loaded()`.
     virtual const GlesApi& api() const = 0;
     /// One line for the report: platform, library and any loader notes.
@@ -161,6 +180,9 @@ struct GlDiagnosticReport {
     /// The platform loader's own status: whether the runtime loaded and which
     /// EGL entry points it resolved. Printed even when no context existed.
     std::string runtimeStatus;
+    /// How the context identity was obtained. Printed for every report, so an
+    /// unsupported platform says so instead of implying a hidden GL probe.
+    GlContextQueryState contextQuery = GlContextQueryState::Unsupported;
     std::string shaderVersionTag;
 
     GlesContextStrings strings;

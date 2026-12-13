@@ -45,6 +45,18 @@ uint32_t drainGlErrors(const GlesApi& api) {
     return count;
 }
 
+/// How the context identity was obtained, as the report prints it: a valid
+/// context, an EGL answer of "no context", or a platform that cannot ask.
+GlContextQueryState describeQueryState(const IGlesRuntime* runtime,
+                                       const GlContextIdentity& context) {
+    if (context.valid) return GlContextQueryState::Valid;
+    if (runtime != nullptr &&
+        runtime->contextQueryState() == GlContextQueryState::Unsupported) {
+        return GlContextQueryState::Unsupported;
+    }
+    return GlContextQueryState::NoContext;
+}
+
 struct StageBuild {
     GlUint stage = 0;
     bool ok = false;
@@ -712,6 +724,7 @@ std::string buildGlDiagnosticLog(const GlDiagnosticReport& report,
     pairLine("SHADER TAG", report.shaderVersionTag);
     pairLine("PLATFORM", report.platformLine);
     pairLine("RUNTIME", report.runtimeStatus);
+    pairLine("CONTEXT ID", glContextQueryStateName(report.contextQuery));
     pairLine("CONTEXT", context.valid ? context.key() : std::string("NO CURRENT CONTEXT"));
     intLine("CONTEXT CURRENT", context.valid ? 1 : 0);
     pairLine("RESULT", report.passed() ? "PASSED" : "FAILED");
@@ -868,6 +881,9 @@ void GlDiagnosticRunner::publishFailureLog(const GlContextIdentity& context) {
     if (report.runtimeStatus.empty() && m_runtime != nullptr) {
         report.runtimeStatus = m_runtime->loadStatus();
     }
+    if (m_runtime != nullptr) {
+        report.contextQuery = describeQueryState(m_runtime, context);
+    }
     report.failureReason = m_outcome.failureReason;
     report.contextKey = context.key();
     report.contextValid = context.valid;
@@ -916,10 +932,24 @@ bool GlDiagnosticRunner::service(std::string* error) {
     m_outcome.exportError.clear();
 
     if (!context.valid) {
+        // A platform that cannot identify the context at all (no
+        // eglGetCurrentContext) must not spend the bounded wait: waiting cannot
+        // make a missing entry point appear. It fails now, with the exact
+        // platform line, and the failure report stays exportable.
+        if (m_runtime->contextQueryState() == GlContextQueryState::Unsupported) {
+            m_outcome.state = GlProbeState::Failed;
+            m_outcome.failureReason =
+                "CONTEXT IDENTIFICATION UNSUPPORTED: eglGetCurrentContext IS NOT "
+                "AVAILABLE AND NO GL QUERY WAS USED AS A SUBSTITUTE";
+            publishFailureLog(context);
+            if (error) *error = m_outcome.failureReason;
+            return true;
+        }
+
         // The context is thread-local on Android, so this is the normal answer
         // on a frame where the game has not made its context current yet. The
         // request is RETAINED and re-checked on a later frame: one cheap EGL
-        // query per frame, never the full diagnostic.
+        // query per frame, never the full diagnostic and never a GL call.
         ++m_outcome.contextWaitAttempts;
         if (m_outcome.contextWaitAttempts < m_outcome.maxContextWaitAttempts) {
             m_outcome.state = GlProbeState::WaitingForContext;
@@ -961,6 +991,7 @@ bool GlDiagnosticRunner::service(std::string* error) {
     runGlesContextDiagnostics(m_runtime->api(), config, report);
     report.platformLine = m_runtime->platformLine();
     report.runtimeStatus = m_runtime->loadStatus();
+    report.contextQuery = describeQueryState(m_runtime, context);
     report.contextKey = context.key();
     report.contextValid = context.valid;
 

@@ -7,6 +7,11 @@
  * shares a context, and nothing here loads a second GL library beside the one
  * the game already has mapped.
  *
+ * v0.7.10: context identification is EGL-only. When `eglGetCurrentContext`
+ * answers "no context" or cannot be resolved, this adapter reports that exact
+ * answer and never calls a GL function as a substitute. `EglContextQuery.h`
+ * holds that logic, so the host tests run the same code.
+ *
  * On every other target the runtime reports itself unavailable. A desktop
  * build therefore produces an honest "PLATFORM LAYER NOT AVAILABLE" report
  * instead of a fabricated one.
@@ -15,6 +20,7 @@
  * Android-only body is behind `__ANDROID__`.
  */
 
+#include "Engine/Renderer/EglContextQuery.h"
 #include "Engine/Renderer/GlesDiagnostics.h"
 
 #include <cstring>
@@ -29,9 +35,6 @@ namespace renderer {
 namespace {
 
 #if defined(__ANDROID__)
-
-/// EGL constants used through dlopen, so this file needs no EGL header.
-constexpr int kEglDrawSurface = 0x3059;
 
 using EglGetCurrentContextFn = void* (*)();
 using EglGetCurrentSurfaceFn = void* (*)(int);
@@ -59,39 +62,24 @@ public:
     const GlesApi& api() const override { return m_api; }
 
     GlContextIdentity currentContext() const override {
-        GlContextIdentity identity;
-        if (!m_loaded) return identity;
+        if (!m_loaded) return GlContextIdentity();
 
-        // Primary identity: the EGL handles of the context that is current on
-        // THIS thread. A different context or surface is a different identity,
-        // so the cached report cannot survive a context change.
-        void* display = m_eglDisplay != nullptr ? m_eglDisplay() : nullptr;
-        void* context = m_eglContext != nullptr ? m_eglContext() : nullptr;
-        if (context != nullptr) {
-            identity.eglDisplay = display;
-            identity.eglContext = context;
-            identity.eglSurface = m_eglSurface != nullptr
-                                      ? m_eglSurface(kEglDrawSurface)
-                                      : nullptr;
-            identity.valid = true;
-            return identity;
-        }
+        // EGL handles of the context that is current on THIS thread. A
+        // different context or surface is a different identity, so the cached
+        // report cannot survive a context change. No GL call happens here, in
+        // any branch: a GL string is not proof that a context exists.
+        EglContextEntryPoints egl;
+        egl.getCurrentContext = m_eglContext;
+        egl.getCurrentSurface = m_eglSurface;
+        egl.getCurrentDisplay = m_eglDisplay;
+        return queryCurrentEglContext(egl).identity;
+    }
 
-        // Fallback for a loader that cannot reach libEGL: a context is current
-        // when the driver answers a version query. The identity is then a
-        // fingerprint of the driver strings, which is weaker than the EGL
-        // handles and is labelled as such in the report.
-        if (m_api.GetString != nullptr) {
-            const GlChar* version = m_api.GetString(kGlVersion);
-            const GlChar* renderer = m_api.GetString(kGlRenderer);
-            if (version != nullptr && *version != '\0') {
-                identity.eglDisplay = reinterpret_cast<void*>(0x1);
-                identity.eglContext = reinterpret_cast<void*>(0x1);
-                identity.eglSurface = const_cast<GlChar*>(renderer);
-                identity.valid = true;
-            }
-        }
-        return identity;
+    /// True when `eglGetCurrentContext` was resolved. A loader without it
+    /// cannot identify the context, and the runner reports that at once.
+    GlContextQueryState contextQueryState() const override {
+        return m_eglContext != nullptr ? GlContextQueryState::Valid
+                                       : GlContextQueryState::Unsupported;
     }
 
     std::string platformLine() const override {
@@ -106,7 +94,9 @@ public:
         line += m_eglDisplay != nullptr ? "RESOLVED" : "MISSING";
         line += ", eglGetCurrentSurface=";
         line += m_eglSurface != nullptr ? "RESOLVED" : "MISSING";
-        if (m_eglContext == nullptr) line += " (context identity may fall back to GL strings)";
+        if (m_eglContext == nullptr) {
+            line += " (context identity UNSUPPORTED: no GL query is used as a substitute)";
+        }
         if (!m_notes.empty()) line += " (" + m_notes + ")";
         return line;
     }
@@ -268,6 +258,9 @@ public:
     const std::string& loadStatus() const override { return m_status; }
     const GlesApi& api() const override { return m_api; }
     GlContextIdentity currentContext() const override { return GlContextIdentity(); }
+    GlContextQueryState contextQueryState() const override {
+        return GlContextQueryState::Unsupported;
+    }
     std::string platformLine() const override {
         return "non-android target - no runtime GL loader in this build";
     }

@@ -32,6 +32,14 @@ default.
   writes an exportable report with the platform line, the resolved EGL entry
   points, whether a context was current, and the exact reason. Automatic
   detection is marked finished only after a real result.
+- **Context identification is EGL-only.** The wait path used to fall through to
+  `glGetString(GL_VERSION)` when `eglGetCurrentContext` returned no context,
+  which issues a GL call with no current context. That fallback is removed. A
+  null EGL answer is `NO CONTEXT`, a missing `eglGetCurrentContext` is
+  `UNSUPPORTED` and fails at once, and neither case runs a GL function. The
+  bounded 120-frame wait, the failure report and the export behaviour are
+  unchanged. The boundary in `EglContextQuery.h` is host-tested with injected
+  EGL and GL counters, not only through a fake runtime.
 - **Benchmark capture is honest about waiting.** A running capture with zero
   frames now reads `ARMED - WAITING FOR GAMEPLAY`, and a running capture reports
   its frame count. A stopped capture with zero accepted gameplay frames is
