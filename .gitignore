@@ -50,3 +50,5 @@ Thumbs.db
 # Local copies of the build artifacts prepared for a release; the published
 # assets live on the GitHub release, not in the repository.
 FLEET_APEX/release/
+# Downloaded CI packages kept locally for a device test.
+FLEET_APEX/dist/
