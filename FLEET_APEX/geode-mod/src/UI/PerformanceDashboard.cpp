@@ -736,13 +736,41 @@ void PerformanceDashboard::addControls() {
     addCycle("OPERATING MODE", ui::modeName(prefs.operatingMode),
              menu_selector(PerformanceDashboard::onCycleOperatingMode));
 
-    // --- Particle allocation budget -------------------------------------
-    // Same control pattern as the rest of the dashboard. On a platform with no
-    // verified hook the toggle is disabled and the availability message is
-    // shown in the OPTIMISATION section, instead of accepting a setting that
-    // cannot execute.
+    // --- GAME WORKLOAD OPTIMISATIONS --------------------------------------
+    // Only features that can change Geometry Dash's own work appear here. A
+    // control is disabled with a stated reason when the capability cannot run;
+    // none of them silently accepts input.
+    addHeader("GAME WORKLOAD OPTIMISATIONS");
+
+    auto addNote = [this](const char* text) {
+        auto* note = ui::makeLabel(text, 0.24f);
+        if (note) {
+            note->setColor(ui::colorDim());
+            note->setPosition({kRowLineInset, -(m_cursor + 6.f)});
+            m_layout->addChild(note, 2);
+        }
+        m_cursor += 14.f;
+    };
+
+    // CPU sprite draw fast-path. The toggle shows the CONFIRMED runtime state,
+    // not the saved preference: a consent the executor could not apply shows
+    // off, and the note under it says why.
+    const bool experimental = modePolicyOf(prefs.operatingMode).experimentalActions;
+    const bool fastPathActive = m_core != nullptr && m_core->spriteFastPathActive();
+    addToggle("CPU SPRITE FAST-PATH", fastPathActive,
+              menu_selector(PerformanceDashboard::onToggleSpriteFastPath));
+    if (!m_controls.empty() && !experimental && m_controls.back().toggler) {
+        m_controls.back().toggler->setEnabled(false);
+    }
+    addNote(experimental
+                ? "EXPERIMENTAL, UNMEASURED: skips only sprites that cannot draw a pixel"
+                : "UNAVAILABLE: REQUIRES EXPERIMENTAL MODE");
+
+    // Particle allocation budget. On a platform with no verified hook BOTH the
+    // toggle and the cap selector are disabled: changing a cap that cannot be
+    // applied would be a misleading control.
     const bool supported = m_core && m_core->particleBudgetSupported();
-    addToggle("PARTICLE BUDGET", prefs.particleBudgetEnabled,
+    addToggle("PARTICLE BUDGET", supported && prefs.particleBudgetEnabled,
               menu_selector(PerformanceDashboard::onToggleParticleBudget));
     if (!m_controls.empty() && !supported && m_controls.back().toggler) {
         // Never draw an unsupported consent as switched on: the saved value
@@ -752,6 +780,19 @@ void PerformanceDashboard::addControls() {
     }
     addCycle("PARTICLE CAP", ui::particleCapName(prefs.particleBudgetCap),
              menu_selector(PerformanceDashboard::onCycleParticleCap));
+    if (!m_controls.empty() && !supported && m_controls.back().button) {
+        m_controls.back().button->setEnabled(false);
+    }
+    addNote(supported ? "Applies to newly created particle systems (creation time only)"
+                      : "UNAVAILABLE ON THIS PLATFORM: no verified particle hook");
+
+    // --- FLEET APEX OVERHEAD ----------------------------------------------
+    // These reduce the MOD's analysis work. They are never presented as a game
+    // optimisation, because Geometry Dash's workload does not change.
+    addHeader("FLEET APEX OVERHEAD (NOT A GAME OPTIMISATION)");
+    addToggle("DIAGNOSTICS WORKLOAD", prefs.diagnosticsWorkloadReduction,
+              menu_selector(PerformanceDashboard::onToggleDiagnosticsWorkload));
+    addNote("Reduces the mod's own analysis cadence and slice size; game work is unchanged");
 }
 
 void PerformanceDashboard::addFooter(const std::string& text) {
@@ -994,7 +1035,7 @@ void PerformanceDashboard::addBenchmarkBlock() {
     // baseline.
     {
         auto* note = ui::makeLabel(
-            "GD ONLY is a label, not a mode: every capture runs with FLEET APEX "
+            "NO MOD (EXTERNAL) is a label, not a mode: every capture runs with FLEET APEX "
             "active. A game-only baseline needs the mod disabled.",
             0.24f);
         if (note) {
@@ -1111,7 +1152,11 @@ void PerformanceDashboard::refreshBenchmarkBlock() {
     if (m_benchmark.startButton) m_benchmark.startButton->setEnabled(!recorder.isRecording());
     if (m_benchmark.stopButton) m_benchmark.stopButton->setEnabled(recorder.isRecording());
     if (m_benchmark.exportButton) {
-        m_benchmark.exportButton->setEnabled(recorder.hasResult() && !recorder.isRecording());
+        // A stopped capture with zero accepted gameplay frames is an EMPTY
+        // CAPTURE, not a benchmark: it can never be exported as a result.
+        const bool exportable = recorder.hasResult() && stats.hasData && stats.frames > 0 &&
+                                !recorder.isRecording();
+        m_benchmark.exportButton->setEnabled(exportable);
     }
 }
 
@@ -1167,8 +1212,8 @@ void PerformanceDashboard::onStartBenchmark(cocos2d::CCObject* sender) {
               capture.conditions.c_str(), capture.targetFps,
               detectedValid ? "engine animation interval" : "explicit selection");
     if (prefs.benchmarkPreset == 0) {
-        log::warn("{} dashboard: GD ONLY selected - the capture still runs with FLEET APEX "
-                  "active, so it is not a game-only baseline", kUiLog);
+        log::warn("{} dashboard: NO MOD (EXTERNAL) selected - the capture still runs with "
+                  "FLEET APEX active, so it is not a mod-off baseline", kUiLog);
     }
     m_benchmarkExportNote = started ? "recording - press STOP, then EXPORT"
                                     : "capture refused (already running or unusable config)";
@@ -1192,8 +1237,18 @@ void PerformanceDashboard::onExportBenchmark(cocos2d::CCObject* sender) {
     (void)sender;
     if (!m_core) return;
     const auto& recorder = m_core->benchmarkRecorder();
+    const auto& stats = recorder.stats();
     if (!recorder.hasResult()) {
         m_benchmarkExportNote = "nothing to export - stop a capture first";
+        refreshBenchmarkBlock();
+        return;
+    }
+    if (!stats.hasData || stats.frames == 0) {
+        // Zero accepted gameplay frames: a capture that was armed but never saw
+        // a frame. It is refused rather than exported as a benchmark.
+        m_benchmarkExportNote =
+            "EMPTY CAPTURE - no gameplay frames were recorded; resume the level and retry";
+        log::warn("{} dashboard: benchmark export refused - empty capture", kUiLog);
         refreshBenchmarkBlock();
         return;
     }
@@ -1792,8 +1847,9 @@ void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
     // Persist the player's explicit choices first, then push the same values
     // into the engine. The engine validates them again and only reports the
     // feature as applied after its executor confirms the runtime change.
-    ui::persistPreferences(clean);
-    applyParticleBudgetPreference(clean);
+    // A platform with no verified particle hook cannot persist that consent.
+    ui::persistPreferences(clean, m_core != nullptr && m_core->particleBudgetSupported());
+    applyOptimizationPreferences(clean);
 
     if (auto* hud = PerformanceHUD::get()) {
         hud->applyPreferences();
@@ -1811,12 +1867,57 @@ void PerformanceDashboard::applyPreferences(const ui::Preferences& prefs) {
     scheduleUpdate();
 }
 
-void PerformanceDashboard::applyParticleBudgetPreference(const ui::Preferences& prefs) {
+void PerformanceDashboard::applyOptimizationPreferences(const ui::Preferences& prefs) {
     if (!m_core) return;
     auto config = m_core->getConfig();
+    config.enableSpriteFastPath = prefs.spriteFastPathEnabled;
+    config.enableDiagnosticsWorkload = prefs.diagnosticsWorkloadReduction;
     config.enableParticleBudget = prefs.particleBudgetEnabled;
     config.particleBudget = static_cast<size_t>(prefs.particleBudgetCap);
     m_core->setConfig(config);
+    // setConfig() only stores the wish. The policy pass is what asks the
+    // executor for the real runtime change and rolls back what it refuses, so
+    // the confirmed state below is the only state the UI reports.
+    m_core->applyOptimizationPolicy();
+}
+
+void PerformanceDashboard::onToggleSpriteFastPath(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    ui::Preferences prefs = ui::current();
+    if (!modePolicyOf(prefs.operatingMode).experimentalActions) {
+        log::warn("{} dashboard: cpu sprite fast-path ignored - requires Experimental mode",
+                  kUiLog);
+        return;
+    }
+    prefs.spriteFastPathEnabled = !prefs.spriteFastPathEnabled;
+    log::info("{} dashboard: cpu sprite fast-path consent -> {}", kUiLog,
+              prefs.spriteFastPathEnabled ? "granted" : "cleared");
+    applyPreferences(prefs);
+
+    // Report the CONFIRMED runtime state, never the checkbox.
+    const bool active = m_core->spriteFastPathActive();
+    if (prefs.spriteFastPathEnabled == active) {
+        log::info("{} dashboard: cpu sprite fast-path {} (confirmed runtime state {})", kUiLog,
+                  active ? "APPLIED" : "ROLLED BACK", active ? "ON" : "OFF");
+    } else {
+        log::warn("{} dashboard: cpu sprite fast-path requested={} but the runtime state is {}",
+                  kUiLog, prefs.spriteFastPathEnabled, active);
+    }
+}
+
+void PerformanceDashboard::onToggleDiagnosticsWorkload(cocos2d::CCObject* sender) {
+    (void)sender;
+    if (!m_core) return;
+    ui::Preferences prefs = ui::current();
+    prefs.diagnosticsWorkloadReduction = !prefs.diagnosticsWorkloadReduction;
+    log::info("{} dashboard: diagnostics workload reduction -> {}", kUiLog,
+              prefs.diagnosticsWorkloadReduction ? "on" : "off");
+    applyPreferences(prefs);
+    // This switch never touches game work: say so in the log too.
+    log::info("{} dashboard: diagnostics workload {} (FLEET APEX analysis only; game work "
+              "unchanged)",
+              kUiLog, m_core->diagnosticsWorkloadActive() ? "APPLIED" : "ROLLED BACK");
 }
 
 void PerformanceDashboard::onToggleParticleBudget(cocos2d::CCObject* sender) {
@@ -2164,6 +2265,7 @@ void PerformanceDashboard::onCycleOperatingMode(cocos2d::CCObject* sender) {
     // part of the same transition.
     if (!modePolicyOf(prefs.operatingMode).experimentalActions) {
         prefs.particleBudgetEnabled = false;
+        prefs.spriteFastPathEnabled = false;
     }
 
     if (m_core) m_core->setOperatingMode(prefs.operatingMode);

@@ -523,6 +523,12 @@ bool FleetCore::serviceGlDiagnosticProbe() {
     if (!m_glDiagnostics.service(&error)) return false;
 
     const renderer::GlDiagnosticOutcome& outcome = m_glDiagnostics.outcome();
+    // Automatic detection counts as finished only when the probe reached a real
+    // result for this context. A failure is terminal too, but it must not stop a
+    // retry after the context changes.
+    if (outcome.terminal()) {
+        m_automaticProbeGeneration = m_glContextGeneration;
+    }
     if (outcome.state == renderer::GlProbeState::Complete && outcome.report.passed()) {
         // Record the measured capability for the dashboard. This is a RECORD,
         // not an activation: it cannot grant ownership, and the guard below
@@ -736,11 +742,16 @@ bool FleetCore::runShadowSelfTest() {
 
 void FleetCore::requestAutomaticProbe() {
     if (m_status != InitStatus::READY) return;
+    // A request that is still queued (or still waiting for the game's render
+    // context) is not duplicated.
+    if (m_glDiagnostics.pending()) return;
     if (m_renderer && m_renderer->capabilityProbed() &&
         m_automaticProbeGeneration == m_glContextGeneration) {
         return;
     }
-    m_automaticProbeGeneration = m_glContextGeneration;
+    // The generation is recorded only when a probe actually REACHES a result
+    // (see serviceGlDiagnosticProbe). Recording it here made a failed or
+    // context-less first attempt look finished, so no retry ever happened.
     m_glDiagnostics.request();
 }
 

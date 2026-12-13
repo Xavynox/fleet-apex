@@ -31,6 +31,13 @@ enum class HudAnchor : int {
     TopRight = 3
 };
 
+/// The build version the preset identity follows. CMake supplies it (see
+/// CMakeLists.txt); the fallback keeps a host-only test build compiling with
+/// the same value. No preset may hardcode an older release again.
+#ifndef FLEET_APEX_VERSION
+#define FLEET_APEX_VERSION "0.7.10"
+#endif
+
 /// One diagnostics run identity: what the capture is labelled and under which
 /// configuration it was taken. The pair travels verbatim into the recorder's
 /// configuration, and therefore into its JSON/summary export.
@@ -39,13 +46,21 @@ struct BenchmarkPreset {
     const char* conditions;
 };
 
-/// The three configurations the v0.7.6 device campaign compares, plus an idle
-/// baseline. Index 2 is the current build, which is the honest default for a
-/// capture a developer starts from this build.
+/// The configurations the device campaign compares, plus an idle baseline.
+/// Index 2 is THIS build and is the honest default for a capture started from
+/// this build: its label is built from FLEET_APEX_VERSION, so a release cannot
+/// ship a preset naming a previous version.
+///
+/// Index 0 is deliberately NOT called a mod-off baseline. A capture started
+/// here always runs with FLEET APEX active, so it cannot measure the game
+/// without the mod; a true no-mod run needs the mod disabled or an external
+/// measurement, and the label says so.
 constexpr BenchmarkPreset kBenchmarkPresets[] = {
-    {"GD ONLY", "Geometry Dash 2.2081 with FLEET APEX inactive"},
-    {"APEX BETA2", "FLEET APEX Beta 2 enabled, same level and settings"},
-    {"APEX V0.7.7", "FLEET APEX v0.7.7 enabled, same level and settings"},
+    {"NO MOD (EXTERNAL)",
+     "Geometry Dash 2.2081 with FLEET APEX disabled - external run only"},
+    {"APEX BETA 2", "FLEET APEX Beta 2 enabled, same level and settings"},
+    {"APEX V" FLEET_APEX_VERSION,
+     "FLEET APEX v" FLEET_APEX_VERSION " enabled, same level and settings"},
     {"IDLE MENU", "main menu idle, no gameplay"},
 };
 constexpr int kBenchmarkPresetCount = 4;
@@ -76,6 +91,17 @@ struct Preferences {
     /// Player-selectable cap. Validated against the engine's bounded range;
     /// an invalid or zero value falls back to the default.
     int particleBudgetCap = static_cast<int>(kDefaultParticleBudget);
+
+    /// The player's EXPLICIT consent to the CPU sprite draw fast-path. It is
+    /// stored separately from the operating mode, so leaving Experimental and
+    /// returning does not silently re-arm it: the mode gate is re-checked and
+    /// the player grants consent again. Never enabled by a profile.
+    bool spriteFastPathEnabled = false;
+
+    /// FLEET APEX's OWN diagnostics workload (analysis cadence and slice size).
+    /// This never reduces Geometry Dash's work; it only reduces the mod's. On
+    /// by default, because the mod should not cost more than it has to.
+    bool diagnosticsWorkloadReduction = true;
 
     /// Diagnostics-only benchmark capture preset (see kBenchmarkPresets). It
     /// supplies the recorder's run label AND its conditions string. A phone has
@@ -122,6 +148,8 @@ constexpr char kKeyParticleBudgetCap[] = "fleet-apex.ui.particleBudgetCap";
 constexpr char kKeyBenchmarkPreset[] = "fleet-apex.benchmark.preset";
 constexpr char kKeyTargetFps[] = "fleet-apex.benchmark.targetFps";
 constexpr char kKeyOperatingMode[] = "fleet-apex.mode";
+constexpr char kKeySpriteFastPath[] = "fleet-apex.opt.spriteFastPath";
+constexpr char kKeyDiagnosticsWorkload[] = "fleet-apex.opt.diagnosticsWorkload";
 
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
@@ -142,7 +170,13 @@ Preferences sanitise(const Preferences& prefs);
 Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible);
 
 /// Write preferences after sanitising them.
-void savePreferences(PreferenceStore& store, const Preferences& prefs);
+///
+/// `particleBudgetExecutable` says whether this build has a verified particle
+/// creation hook. When it is false the saved consent is forced to false, so an
+/// Android install can never persist an opt-in that no code can execute. The
+/// default keeps the existing call sites (and host tests) unchanged.
+void savePreferences(PreferenceStore& store, const Preferences& prefs,
+                     bool particleBudgetExecutable = true);
 
 /// Cycle helpers for the cyclical controls.
 HudAnchor nextAnchor(HudAnchor anchor);

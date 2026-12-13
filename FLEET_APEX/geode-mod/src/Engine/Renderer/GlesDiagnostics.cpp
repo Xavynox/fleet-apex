@@ -189,9 +189,11 @@ const char* glProbeStateName(GlProbeState state) {
     switch (state) {
         case GlProbeState::NotRun: return "NOT RUN";
         case GlProbeState::Pending: return "PENDING (NEXT RENDER FRAME)";
+        case GlProbeState::WaitingForContext: return "WAITING FOR GAME RENDER CONTEXT";
         case GlProbeState::Running: return "RUNNING";
         case GlProbeState::Complete: return "COMPLETE";
         case GlProbeState::Failed: return "FAILED";
+        case GlProbeState::TimedOut: return "TIMED OUT (NO GL CONTEXT)";
     }
     return "NOT RUN";
 }
@@ -200,9 +202,11 @@ const char* glProbeStateId(GlProbeState state) {
     switch (state) {
         case GlProbeState::NotRun: return "NOT_RUN";
         case GlProbeState::Pending: return "PENDING";
+        case GlProbeState::WaitingForContext: return "WAITING_FOR_CONTEXT";
         case GlProbeState::Running: return "RUNNING";
         case GlProbeState::Complete: return "COMPLETE";
         case GlProbeState::Failed: return "FAILED";
+        case GlProbeState::TimedOut: return "TIMED_OUT";
     }
     return "NOT_RUN";
 }
@@ -707,7 +711,9 @@ std::string buildGlDiagnosticLog(const GlDiagnosticReport& report,
     pairLine("REPORT TIME", timestampUtc);
     pairLine("SHADER TAG", report.shaderVersionTag);
     pairLine("PLATFORM", report.platformLine);
+    pairLine("RUNTIME", report.runtimeStatus);
     pairLine("CONTEXT", context.valid ? context.key() : std::string("NO CURRENT CONTEXT"));
+    intLine("CONTEXT CURRENT", context.valid ? 1 : 0);
     pairLine("RESULT", report.passed() ? "PASSED" : "FAILED");
     pairLine("FAILURE", report.failureReason);
     line("");
@@ -848,14 +854,45 @@ void GlDiagnosticRunner::request() {
     // A request during a run is ignored: the run is already the diagnostic.
     if (m_outcome.state == GlProbeState::Running) return;
     m_outcome.state = GlProbeState::Pending;
+    // A new request gets its own bounded wait, so a previous timeout cannot
+    // make the next attempt expire before it starts.
+    m_outcome.contextWaitAttempts = 0;
+    m_outcome.failureReason.clear();
+}
+
+void GlDiagnosticRunner::publishFailureLog(const GlContextIdentity& context) {
+    GlDiagnosticReport& report = m_outcome.report;
+    if (report.platformLine.empty() && m_runtime != nullptr) {
+        report.platformLine = m_runtime->platformLine();
+    }
+    if (report.runtimeStatus.empty() && m_runtime != nullptr) {
+        report.runtimeStatus = m_runtime->loadStatus();
+    }
+    report.failureReason = m_outcome.failureReason;
+    report.contextKey = context.key();
+    report.contextValid = context.valid;
+
+    m_logText = buildGlDiagnosticLog(report, context, glDiagnosticTimestampUtc());
+    m_outcome.savedPath.clear();
+    m_outcome.exportError.clear();
+    if (m_directory.empty()) return;
+    std::string path;
+    std::string writeError;
+    if (writeLog(&path, &writeError)) {
+        m_outcome.savedPath = path;
+    } else {
+        m_outcome.exportError = writeError;
+    }
 }
 
 bool GlDiagnosticRunner::service(std::string* error) {
-    if (m_outcome.state != GlProbeState::Pending) return false;
+    const bool waiting = m_outcome.state == GlProbeState::WaitingForContext;
+    if (m_outcome.state != GlProbeState::Pending && !waiting) return false;
 
     if (m_runtime == nullptr) {
         m_outcome.state = GlProbeState::Failed;
         m_outcome.failureReason = "PLATFORM GL LAYER NOT INSTALLED";
+        publishFailureLog(GlContextIdentity());
         if (error) *error = m_outcome.failureReason;
         return true;
     }
@@ -864,6 +901,7 @@ bool GlDiagnosticRunner::service(std::string* error) {
         m_outcome.failureReason =
             m_runtime->loadStatus().empty() ? "PLATFORM GL LAYER NOT LOADED" : m_runtime->loadStatus();
         m_outcome.contextValid = false;
+        publishFailureLog(GlContextIdentity());
         if (error) *error = m_outcome.failureReason;
         return true;
     }
@@ -878,12 +916,30 @@ bool GlDiagnosticRunner::service(std::string* error) {
     m_outcome.exportError.clear();
 
     if (!context.valid) {
-        m_outcome.state = GlProbeState::Failed;
+        // The context is thread-local on Android, so this is the normal answer
+        // on a frame where the game has not made its context current yet. The
+        // request is RETAINED and re-checked on a later frame: one cheap EGL
+        // query per frame, never the full diagnostic.
+        ++m_outcome.contextWaitAttempts;
+        if (m_outcome.contextWaitAttempts < m_outcome.maxContextWaitAttempts) {
+            m_outcome.state = GlProbeState::WaitingForContext;
+            m_outcome.failureReason = "WAITING FOR GAME RENDER CONTEXT (attempt " +
+                                      std::to_string(m_outcome.contextWaitAttempts) + " of " +
+                                      std::to_string(m_outcome.maxContextWaitAttempts) + ")";
+            if (error) *error = m_outcome.failureReason;
+            return false;
+        }
+        m_outcome.state = GlProbeState::TimedOut;
         m_outcome.failureReason =
-            "NO CURRENT GL CONTEXT ON THE RENDER THREAD - PROBE NOT EXECUTED";
+            "TIMED OUT AFTER " + std::to_string(m_outcome.maxContextWaitAttempts) +
+            " RENDER FRAMES: NO CURRENT GL CONTEXT ON THE RENDER THREAD";
+        // The failure report is written and exportable even though no GL query
+        // could run, so the player is never left with "NOT PROBED" and no reason.
+        publishFailureLog(context);
         if (error) *error = m_outcome.failureReason;
         return true;
     }
+    m_outcome.contextWaitAttempts = 0;
 
     if (!m_forceRefresh && m_cache.validFor(context)) {
         m_outcome.report = *m_cache.report();
@@ -904,6 +960,7 @@ bool GlDiagnosticRunner::service(std::string* error) {
     GlDiagnosticReport report;
     runGlesContextDiagnostics(m_runtime->api(), config, report);
     report.platformLine = m_runtime->platformLine();
+    report.runtimeStatus = m_runtime->loadStatus();
     report.contextKey = context.key();
     report.contextValid = context.valid;
 

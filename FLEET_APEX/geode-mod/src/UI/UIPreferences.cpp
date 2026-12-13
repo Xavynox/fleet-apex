@@ -102,11 +102,18 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
     // that the player ever selected a diagnostic mode.
     prefs.operatingMode = sanitiseOperatingMode(store.getInt(
         kKeyOperatingMode, static_cast<int>(kDefaultOperatingMode)));
+    // The sprite fast-path consent is OFF unless it was explicitly granted.
+    // A missing key is not consent.
+    prefs.spriteFastPathEnabled = store.getBool(kKeySpriteFastPath, false);
+    prefs.diagnosticsWorkloadReduction = store.getBool(kKeyDiagnosticsWorkload, true);
     return sanitise(prefs);
 }
 
-void savePreferences(PreferenceStore& store, const Preferences& prefs) {
-    const Preferences clean = sanitise(prefs);
+void savePreferences(PreferenceStore& store, const Preferences& prefs,
+                     bool particleBudgetExecutable) {
+    Preferences clean = sanitise(prefs);
+    // A build with no verified hook must not persist consent it cannot honour.
+    if (!particleBudgetExecutable) clean.particleBudgetEnabled = false;
     store.setBool(kKeyHudVisible, clean.hudVisible);
     store.setInt(kKeyHudAnchor, static_cast<int>(clean.hudAnchor));
     store.setBool(kKeyGraphVisible, clean.showGraph);
@@ -118,6 +125,8 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setInt(kKeyBenchmarkPreset, clean.benchmarkPreset);
     store.setInt(kKeyTargetFps, clean.targetFps);
     store.setInt(kKeyOperatingMode, operatingModeValue(clean.operatingMode));
+    store.setBool(kKeySpriteFastPath, clean.spriteFastPathEnabled);
+    store.setBool(kKeyDiagnosticsWorkload, clean.diagnosticsWorkloadReduction);
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {

@@ -1587,20 +1587,25 @@ void testGlDiagnosticRunnerAndCache() {
     CHECK(runner.pending());
     CHECK(runner.outcome().state == GlProbeState::Pending);
 
-    // Without a current context the probe refuses rather than guessing.
+    // Without a current context the probe WAITS instead of failing: the request
+    // is retained and the render thread asks again on a later frame.
     std::string error;
-    CHECK(runner.service(&error));
-    CHECK(runner.outcome().state == GlProbeState::Failed);
-    CHECK(runner.outcome().failureReason.find("NO CURRENT GL CONTEXT") != std::string::npos);
+    CHECK(!runner.service(&error));
+    CHECK(runner.outcome().state == GlProbeState::WaitingForContext);
+    CHECK(runner.pending());
+    CHECK(runner.outcome().contextWaitAttempts == 1);
+    CHECK(runner.outcome().failureReason.find("WAITING FOR GAME RENDER CONTEXT") !=
+          std::string::npos);
     CHECK(!runner.outcome().contextValid);
     CHECK(runner.outcome().runs == 0);
+    // No full diagnostic ran while waiting, so nothing is claimed.
+    CHECK(runner.logText().empty());
 
-    // With a context the probe runs once.
+    // The context becomes current on a later frame: the retained request runs.
     runtime.context.valid = true;
     runtime.context.eglDisplay = reinterpret_cast<void*>(0x10);
     runtime.context.eglContext = reinterpret_cast<void*>(0x20);
     runtime.context.eglSurface = reinterpret_cast<void*>(0x30);
-    runner.request();
     CHECK(runner.service(&error));
     CHECK(runner.outcome().state == GlProbeState::Complete);
     CHECK(runner.outcome().contextValid);
@@ -1643,6 +1648,53 @@ void testGlDiagnosticRunnerAndCache() {
     CHECK(none.service(&error));
     CHECK(none.outcome().failureReason.find("PLATFORM GL LAYER NOT INSTALLED") !=
           std::string::npos);
+}
+
+// A request that never sees a context must time out, and the timeout must still
+// produce an exportable failure report.
+void testGlDiagnosticContextTimeout() {
+    g_currentTest = "gl-diagnostic-context-timeout";
+    resetDiagMock();
+
+    FakeGlRuntime runtime;
+    GlDiagnosticRunner runner;
+    runner.setRuntime(&runtime);
+    const auto directory =
+        std::filesystem::temp_directory_path() / "apex-gl-diagnostics-timeout-test";
+    std::error_code ec;
+    std::filesystem::remove_all(directory, ec);
+    runner.setExportDirectory(directory.string());
+
+    runner.request();
+    uint32_t frames = 0;
+    // Bounded loop: the runner must reach a terminal state on its own.
+    while (runner.pending() && frames < kGlMaxContextWaitAttempts + 8) {
+        runner.service(nullptr);
+        ++frames;
+    }
+
+    CHECK(runner.outcome().state == GlProbeState::TimedOut);
+    CHECK(!runner.pending());
+    CHECK(!runner.outcome().contextValid);
+    CHECK(runner.outcome().contextWaitAttempts == kGlMaxContextWaitAttempts);
+    CHECK(runner.outcome().failureReason.find("TIMED OUT") != std::string::npos);
+    CHECK(!runner.logText().empty());
+    CHECK(!runner.outcome().savedPath.empty());
+
+    std::ifstream file(runner.outcome().savedPath, std::ios::binary);
+    CHECK(file.good());
+    std::string content;
+    if (file) content.assign(std::istreambuf_iterator<char>(file), {});
+    CHECK(content.find("FAILURE:") != std::string::npos);
+    CHECK(content.find("TIMED OUT") != std::string::npos);
+    CHECK(content.find("CONTEXT CURRENT: 0") != std::string::npos);
+    std::filesystem::remove_all(directory, ec);
+
+    // A fresh request resets the wait counter and is retained again.
+    runner.request();
+    CHECK(runner.outcome().state == GlProbeState::Pending);
+    CHECK(runner.outcome().contextWaitAttempts == 0);
+    CHECK(runner.pending());
 }
 
 void testGlDiagnosticExport() {
@@ -2924,6 +2976,7 @@ int main() {
     RUN_TEST(testGlDiagnosticsFailures);
     RUN_TEST(testGlDiagnosticsContextRules);
     RUN_TEST(testGlDiagnosticRunnerAndCache);
+    RUN_TEST(testGlDiagnosticContextTimeout);
     RUN_TEST(testGlDiagnosticExport);
     RUN_TEST(testGlDiagnosticOwnershipUntouched);
     RUN_TEST(testGlDiagnosticCacheUnit);

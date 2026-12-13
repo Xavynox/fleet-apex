@@ -51,9 +51,11 @@ void loadPreferencesFromMod(bool defaultHudVisible) {
                      loaded.showLevelDetails, loaded.showEngineStatus, loaded.refreshHz);
 }
 
-void persistPreferences(const Preferences& prefs) {
-    const Preferences clean = sanitise(prefs);
-    savePreferences(store(), clean);
+void persistPreferences(const Preferences& prefs, bool particleBudgetExecutable) {
+    Preferences clean = sanitise(prefs);
+    savePreferences(store(), clean, particleBudgetExecutable);
+    // The store refused the consent, so the in-memory value must agree with it.
+    if (!particleBudgetExecutable) clean.particleBudgetEnabled = false;
     setCurrent(clean);
 }
 

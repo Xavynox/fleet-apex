@@ -1271,7 +1271,17 @@ BenchmarkCaptureState describeBenchmarkCapture(bool recording, bool hasResult,
     state.frames = frames;
     state.capacity = capacity;
 
-    state.stateText = recording ? "RECORDING" : "IDLE";
+    // A running capture with no frames yet is ARMED, not broken: the recorder
+    // only accepts gameplay frames, so a capture started from the pause menu
+    // collects nothing until the level resumes. Saying so is what stops a
+    // player from guessing whether the recorder is working.
+    if (!recording) {
+        state.stateText = "IDLE";
+    } else if (frames == 0) {
+        state.stateText = "ARMED - WAITING FOR GAMEPLAY";
+    } else {
+        state.stateText = "RECORDING - " + formatCount(static_cast<uint64_t>(frames)) + " FRAMES";
+    }
     // RECORDING is real but needs attention: it is an explicit diagnostic mode,
     // not a normal play state.
     state.state = recording ? ValueState::Warning : ValueState::Inactive;
@@ -1279,7 +1289,13 @@ BenchmarkCaptureState describeBenchmarkCapture(bool recording, bool hasResult,
     state.framesText = formatCount(static_cast<uint64_t>(frames)) + " / " +
                        formatCount(static_cast<uint64_t>(capacity));
 
-    if (truncated) {
+    if (hasResult && frames == 0) {
+        // A stopped capture with zero accepted gameplay frames is never a
+        // benchmark. It is reported as its own state so it cannot be exported
+        // or compared as a result.
+        state.resultText = "EMPTY CAPTURE";
+        state.resultState = ValueState::Warning;
+    } else if (truncated) {
         state.resultText = "TRUNCATED";
         state.resultState = ValueState::Warning;
     } else if (!hasResult) {

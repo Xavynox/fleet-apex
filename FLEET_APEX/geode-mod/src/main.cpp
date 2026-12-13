@@ -168,8 +168,11 @@ $on_mod(Loaded) {
         // is experimental: its per-draw hook added CPU work to every eligible
         // sprite without a measured benefit on the batched level path, so it is
         // off on a fresh install and in every profile.
-        config.enableSpriteFastPath = false;
-        config.enableDiagnosticsWorkload = true;
+        // The player's saved consent is honoured only inside a mode that can
+        // execute the hook; the engine enforces the same rule again.
+        config.enableSpriteFastPath =
+            ui::current().spriteFastPathEnabled && startupMode.experimentalActions;
+        config.enableDiagnosticsWorkload = ui::current().diagnosticsWorkloadReduction;
         config.enableGpuTimer = true;
         config.enableParticleBudget = ui::current().particleBudgetEnabled;
         config.particleBudget =

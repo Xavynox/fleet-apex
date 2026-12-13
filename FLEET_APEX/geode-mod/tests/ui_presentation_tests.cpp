@@ -1189,9 +1189,17 @@ void test_benchmarkPresets() {
         CHECK(!label.empty());
         CHECK(!conditions.empty());
     }
-    // The default preset names the build it was taken from. It is updated with
-    // the version (v0.7.7), never left advertising the previous release.
-    CHECK(std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)) == "APEX V0.7.7");
+    // The default preset names the build it was taken from, and the label is
+    // built from FLEET_APEX_VERSION, so it follows the version automatically
+    // instead of advertising a previous release.
+    CHECK(std::string(benchmarkPresetLabel(kDefaultBenchmarkPreset)) ==
+          "APEX V" FLEET_APEX_VERSION);
+    CHECK(std::string(benchmarkPresetConditions(kDefaultBenchmarkPreset))
+              .find(FLEET_APEX_VERSION) != std::string::npos);
+    // No preset may claim to be a mod-off baseline taken from inside the mod.
+    CHECK(std::string(benchmarkPresetLabel(0)) == "NO MOD (EXTERNAL)");
+    CHECK(std::string(benchmarkPresetConditions(0)).find("disabled") !=
+          std::string::npos);
 
     // An out-of-range stored index is clamped, never trusted.
     Preferences corrupt;
@@ -1228,6 +1236,46 @@ void test_benchmarkPresets() {
     CHECK(!loaded.particleBudgetEnabled);
 }
 
+// The optimisation controls: explicit consent, persisted, default OFF, and
+// never persisted on a platform that cannot execute them.
+void test_optimizationControlPreferences() {
+    g_currentTest = "optimization control preferences";
+
+    MemoryStore fresh;
+    const Preferences defaults = loadPreferences(fresh, false);
+    CHECK(!defaults.spriteFastPathEnabled);
+    CHECK(defaults.diagnosticsWorkloadReduction);
+
+    // Explicit consent round-trips.
+    MemoryStore store;
+    Preferences prefs;
+    prefs.spriteFastPathEnabled = true;
+    prefs.diagnosticsWorkloadReduction = false;
+    savePreferences(store, prefs);
+    const Preferences loaded = loadPreferences(store, false);
+    CHECK(loaded.spriteFastPathEnabled);
+    CHECK(!loaded.diagnosticsWorkloadReduction);
+
+    // Withdrawing consent persists as well.
+    prefs.spriteFastPathEnabled = false;
+    savePreferences(store, prefs);
+    CHECK(!loadPreferences(store, false).spriteFastPathEnabled);
+
+    // A platform with no verified particle hook must not persist the consent it
+    // cannot honour, even when the caller asks for it.
+    MemoryStore androidStore;
+    Preferences consented;
+    consented.particleBudgetEnabled = true;
+    consented.particleBudgetCap = 2000;
+    savePreferences(androidStore, consented, false);
+    const Preferences androidLoaded = loadPreferences(androidStore, false);
+    CHECK(!androidLoaded.particleBudgetEnabled);
+    // The executable path still persists it.
+    MemoryStore appleStore;
+    savePreferences(appleStore, consented, true);
+    CHECK(loadPreferences(appleStore, false).particleBudgetEnabled);
+}
+
 void test_benchmarkCapturePresentation() {
     g_currentTest = "benchmark capture presentation";
 
@@ -1243,11 +1291,28 @@ void test_benchmarkCapturePresentation() {
     {
         const auto recording = describeBenchmarkCapture(true, false, false, false, 1234, 32768);
         CHECK(recording.recording);
-        CHECK(recording.stateText == "RECORDING");
+        CHECK(recording.stateText == "RECORDING - 1234 FRAMES");
         CHECK(recording.state == ValueState::Warning);
         CHECK(recording.framesText == "1234 / 32768");
         // A capture still running has not produced a result.
         CHECK(recording.resultText == "NO CAPTURE");
+    }
+    {
+        // A capture started from the pause menu has collected no gameplay
+        // frames yet: it is ARMED, which is a different statement from IDLE and
+        // from a broken recorder.
+        const auto armed = describeBenchmarkCapture(true, false, false, false, 0, 32768);
+        CHECK(armed.recording);
+        CHECK(armed.stateText == "ARMED - WAITING FOR GAMEPLAY");
+        CHECK(armed.state == ValueState::Warning);
+        CHECK(armed.framesText == "0 / 32768");
+    }
+    {
+        // A stopped capture with zero accepted gameplay frames is never a
+        // usable benchmark.
+        const auto empty = describeBenchmarkCapture(false, true, false, false, 0, 32768);
+        CHECK(empty.resultText == "EMPTY CAPTURE");
+        CHECK(empty.resultState == ValueState::Warning);
     }
     {
         const auto complete = describeBenchmarkCapture(false, true, true, false, 500, 32768);
@@ -1620,6 +1685,7 @@ int main() {
     test_pausePresentation();
     test_insufficientSampleBasis();
     test_benchmarkPresets();
+    test_optimizationControlPreferences();
     test_benchmarkCapturePresentation();
     test_benchmarkCaptureEngineIntegration();
     test_dashboardSignatureValueInvariance();

@@ -97,8 +97,16 @@ public:
     std::string platformLine() const override {
         if (!m_loaded) return "android - " + m_status;
         std::string line = "android arm64/aarch64 - libGLESv2 via dlopen";
-        line += g_eglLibrary != nullptr ? ", context identity from libEGL"
-                                        : ", context identity from GL strings only";
+        line += g_eglLibrary != nullptr ? ", libEGL resolved" : ", libEGL NOT resolved";
+        // Name each EGL entry point the probe needs, so a failure report says
+        // which one the loader could not find instead of only "no context".
+        line += ", eglGetCurrentContext=";
+        line += m_eglContext != nullptr ? "RESOLVED" : "MISSING";
+        line += ", eglGetCurrentDisplay=";
+        line += m_eglDisplay != nullptr ? "RESOLVED" : "MISSING";
+        line += ", eglGetCurrentSurface=";
+        line += m_eglSurface != nullptr ? "RESOLVED" : "MISSING";
+        if (m_eglContext == nullptr) line += " (context identity may fall back to GL strings)";
         if (!m_notes.empty()) line += " (" + m_notes + ")";
         return line;
     }

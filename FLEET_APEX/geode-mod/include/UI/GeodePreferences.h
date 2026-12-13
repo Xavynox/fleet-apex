@@ -21,7 +21,9 @@ namespace ui {
 void loadPreferencesFromMod(bool defaultHudVisible);
 
 /// Persist preferences, then make them current. Sanitises first.
-void persistPreferences(const Preferences& prefs);
+/// `particleBudgetExecutable` is false on a platform with no verified particle
+/// hook, in which case the saved consent is forced to false.
+void persistPreferences(const Preferences& prefs, bool particleBudgetExecutable = true);
 
 /// Position of the pause-menu APEX entry for the current window. Returns the
 /// shipped top-right placement when nothing has been saved, and always a

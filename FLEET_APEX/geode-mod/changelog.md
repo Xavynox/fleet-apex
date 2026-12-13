@@ -1,3 +1,47 @@
+## v0.7.10 - functional recovery: real controls, honest probes, trustworthy capture
+
+**Functionality repair, not a feature release.** No new renderer architecture,
+no new diagnostic subsystem, no performance claim, and nothing new is enabled by
+default.
+
+- **CPU sprite fast-path now has a control.** The executor, the policy and the
+  live `CCSprite::draw` hook already existed, but the dashboard never exposed
+  the consent that drives them, so an Android player could not turn the one
+  real game-workload action on. There is now a `CPU SPRITE FAST-PATH` toggle in
+  a `GAME WORKLOAD OPTIMISATIONS` section. It persists the player's explicit
+  consent, requires Experimental mode, starts OFF, shows the CONFIRMED runtime
+  state (not the checkbox), and logs apply and rollback. Leaving Experimental
+  clears the consent and the engine rolls the hook back. It stays labelled
+  EXPERIMENTAL and UNMEASURED: it skips only sprites that cannot draw a pixel,
+  it cannot touch the batched level-object path, and no device measurement shows
+  a net win.
+- **FLEET APEX overhead is separated from game optimisation.** The diagnostics
+  workload switch (the mod's own analysis cadence and slice size) now has its
+  own toggle under `FLEET APEX OVERHEAD (NOT A GAME OPTIMISATION)`. It never
+  changes Geometry Dash's work and the UI and the log both say so.
+- **Unsupported particle budget cannot look usable.** On Android the toggle was
+  already disabled but the cap selector still accepted changes. Both controls
+  are now disabled with a stated reason, and a build with no verified particle
+  hook no longer persists the consent it cannot execute. The Apple hook is
+  unchanged.
+- **Android GL probe state machine.** A probe no longer fails on the first frame
+  without a context. It is retained in `WAITING FOR GAME RENDER CONTEXT`, the
+  render thread re-checks the thread-local EGL context once per frame with no GL
+  query, and the request either runs when the context is current or reaches
+  `TIMED OUT (NO GL CONTEXT)` after a bounded 120 frames. Every terminal failure
+  writes an exportable report with the platform line, the resolved EGL entry
+  points, whether a context was current, and the exact reason. Automatic
+  detection is marked finished only after a real result.
+- **Benchmark capture is honest about waiting.** A running capture with zero
+  frames now reads `ARMED - WAITING FOR GAMEPLAY`, and a running capture reports
+  its frame count. A stopped capture with zero accepted gameplay frames is
+  `EMPTY CAPTURE`: EXPORT is disabled, the export handler refuses it, and it is
+  never a result.
+- **Stale preset text removed.** The preset identity is built from
+  `FLEET_APEX_VERSION`, so it cannot advertise an older release again, and
+  `GD ONLY` became `NO MOD (EXTERNAL)` with conditions that say a true mod-off
+  baseline needs the mod disabled.
+
 ## v0.7.9 - renderer verification, hardening and universal compatibility
 
 **Verification release, not a feature release.** No device test, no performance

@@ -55,6 +55,13 @@ constexpr const char* kGlDiagnosticLogName = "fleet-gl-diagnostics.txt";
 /// reports a timeout instead of stalling the game.
 constexpr uint64_t kGlDispatchFenceWaitNs = 250000000ull;
 
+/// Rendered frames the probe may WAIT for the game's GL context before it gives
+/// up. The check is cheap (one eglGetCurrentContext per frame), no GL query runs
+/// before the context exists, and the request is retained rather than failed on
+/// the first attempt: a probe requested at load time can arrive before the
+/// render thread has made its context current.
+constexpr uint32_t kGlMaxContextWaitAttempts = 120;
+
 /// Elements in the dispatch test buffer. Small on purpose: the test proves that
 /// a compute program writes the exact expected bytes, not that the GPU is fast.
 constexpr uint32_t kGlDispatchTestElements = 8;
@@ -151,6 +158,9 @@ struct GlDiagnosticReport {
     bool contextValid = false;
     std::string contextKey;
     std::string platformLine;
+    /// The platform loader's own status: whether the runtime loaded and which
+    /// EGL entry points it resolved. Printed even when no context existed.
+    std::string runtimeStatus;
     std::string shaderVersionTag;
 
     GlesContextStrings strings;
@@ -240,9 +250,14 @@ private:
 enum class GlProbeState : uint8_t {
     NotRun = 0,
     Pending,
+    /// The request is retained: no GL context was current on the render thread
+    /// yet. The render hook asks again on the next frame.
+    WaitingForContext,
     Running,
     Complete,
-    Failed
+    Failed,
+    /// The bounded context wait expired. A failure report is still produced.
+    TimedOut
 };
 
 const char* glProbeStateName(GlProbeState state);
@@ -262,6 +277,15 @@ struct GlDiagnosticOutcome {
     bool fromCache = false;
     uint64_t runs = 0;
     uint64_t cacheHits = 0;
+    /// Frames spent waiting for the game's GL context in the current request.
+    uint32_t contextWaitAttempts = 0;
+    uint32_t maxContextWaitAttempts = kGlMaxContextWaitAttempts;
+
+    /// True once the request reached a terminal state (success or failure).
+    bool terminal() const {
+        return state == GlProbeState::Complete || state == GlProbeState::Failed ||
+               state == GlProbeState::TimedOut;
+    }
 };
 
 /// Owns the platform runtime, the cache and the last outcome. FleetCore creates
@@ -284,7 +308,12 @@ public:
 
     /// Ask for one probe. Safe to call from a UI callback: it only sets a flag.
     void request();
-    bool pending() const { return m_outcome.state == GlProbeState::Pending; }
+    /// True while the request still needs the render thread: queued, or waiting
+    /// for the game's GL context to become current.
+    bool pending() const {
+        return m_outcome.state == GlProbeState::Pending ||
+               m_outcome.state == GlProbeState::WaitingForContext;
+    }
 
     /// Execute a pending probe on the calling thread. Returns true when a probe
     /// actually ran (or the cache answered) in this call. This is the
@@ -317,6 +346,9 @@ private:
     bool m_forceRefresh = false;
 
     bool writeLog(std::string* path, std::string* error) const;
+    /// Fill the report with the failure context (platform line, context, exact
+    /// reason) and write it, so a failed probe is still exportable.
+    void publishFailureLog(const GlContextIdentity& context);
 };
 
 } // namespace renderer

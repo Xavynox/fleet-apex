@@ -242,6 +242,25 @@ def validate(repo_root: Path) -> list[str]:
     else:
         errors.append("FleetCore.h has no FLEET_APEX_VERSION fallback")
 
+    # The UI preset identity carries its own fallback so the host-only UI build
+    # compiles without CMake. It must agree with the manifest too, otherwise a
+    # release could ship a benchmark preset naming a different version.
+    prefs_path = mod_root / "include" / "UI" / "UIPreferences.h"
+    try:
+        prefs_header = prefs_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        errors.append(f"cannot read {prefs_path}: {exc}")
+        prefs_header = ""
+    prefs_match = re.search(
+        r'#define\s+FLEET_APEX_VERSION\s+"([^"]*)"', prefs_header)
+    if prefs_match is None:
+        errors.append("UIPreferences.h has no FLEET_APEX_VERSION fallback")
+    elif prefs_match.group(1) != numeric:
+        errors.append(
+            f'UIPreferences.h fallback is "{prefs_match.group(1)}", '
+            f'but mod.json version is {version_text!r}'
+        )
+
     changelog_path = mod_root / "changelog.md"
     try:
         changelog = changelog_path.read_text(encoding="utf-8")

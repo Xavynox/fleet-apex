@@ -315,8 +315,14 @@ private:
     /// is disabled on a platform with no verified creation hook.
     void onToggleParticleBudget(cocos2d::CCObject* sender);
     void onCycleParticleCap(cocos2d::CCObject* sender);
-    /// Push the particle-budget preferences into the engine configuration.
-    void applyParticleBudgetPreference(const ui::Preferences& prefs);
+    /// Explicit consent toggle for the CPU sprite draw fast-path. The control
+    /// is disabled unless the selected mode can execute it.
+    void onToggleSpriteFastPath(cocos2d::CCObject* sender);
+    /// Toggle FLEET APEX's own analysis workload. Never a game optimisation.
+    void onToggleDiagnosticsWorkload(cocos2d::CCObject* sender);
+    /// Push the optimisation preferences into the engine configuration, then
+    /// reconcile the confirmed runtime state through the executor.
+    void applyOptimizationPreferences(const ui::Preferences& prefs);
 };
 
 } // namespace fleetapex
