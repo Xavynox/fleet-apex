@@ -191,6 +191,10 @@ jobs:
   # on disk. The GPU harness is allowed to omit two sources; each omission needs a
   # written reason inside the script.
   #
+  # The five platform builds and the classify job need this gate, so a source-list
+  # drift stops them before they start and the run verdict cannot pass without it.
+  # The test jobs run beside it, so their results are still reported.
+  #
   # Scope: text only. A pass here says nothing about compilation or linking.
   # ---------------------------------------------------------------------------
   source-list-gate:
@@ -884,7 +888,7 @@ jobs:
   build-android64:
     name: Build Android (arm64)
     runs-on: ubuntu-latest
-    needs: [select, metadata-gate]
+    needs: [select, metadata-gate, source-list-gate]
     if: needs.select.outputs.android64 == 'true'
     steps:
       - name: Checkout repository
@@ -953,7 +957,7 @@ jobs:
   build-android32:
     name: Build Android (arm32)
     runs-on: ubuntu-latest
-    needs: [select, metadata-gate]
+    needs: [select, metadata-gate, source-list-gate]
     if: needs.select.outputs.android32 == 'true'
     steps:
       - name: Checkout repository
@@ -1005,7 +1009,7 @@ jobs:
   build-windows:
     name: Build Windows (x64)
     runs-on: windows-latest
-    needs: [select, metadata-gate]
+    needs: [select, metadata-gate, source-list-gate]
     if: needs.select.outputs.win64 == 'true'
     steps:
       - name: Checkout repository
@@ -1057,7 +1061,7 @@ jobs:
   build-macos:
     name: Build macOS
     runs-on: macos-latest
-    needs: [select, metadata-gate]
+    needs: [select, metadata-gate, source-list-gate]
     if: needs.select.outputs.macos == 'true'
     steps:
       - name: Checkout repository
@@ -1114,7 +1118,7 @@ jobs:
   build-ios:
     name: Build iOS (arm64)
     runs-on: macos-latest
-    needs: [select, metadata-gate]
+    needs: [select, metadata-gate, source-list-gate]
     if: needs.select.outputs.ios == 'true'
     steps:
       - name: Checkout repository
@@ -1359,7 +1363,7 @@ jobs:
   classify:
     name: Classify run result
     runs-on: ubuntu-latest
-    needs: [select, metadata-gate, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
+    needs: [select, metadata-gate, source-list-gate, engine-syntax, profiler-tests, performance-tests, thermal-tests, analysis-tests, ui-presentation-tests, observability-tests, benchmark-tests, build-android64, build-android32, build-windows, build-macos, build-ios]
     if: always()
     outputs:
       classification: ${{ steps.classify.outputs.classification }}
@@ -1376,6 +1380,7 @@ jobs:
           SEL_IOS: ${{ needs.select.outputs.ios }}
           ENGINE: ${{ needs.engine-syntax.result }}
           METADATA: ${{ needs.metadata-gate.result }}
+          SOURCE_LISTS: ${{ needs.source-list-gate.result }}
           PROFILER: ${{ needs.profiler-tests.result }}
           PERFORMANCE: ${{ needs.performance-tests.result }}
           ANALYSIS: ${{ needs.analysis-tests.result }}
@@ -1492,6 +1497,12 @@ jobs:
             *)       metadata_state="FAILED (${METADATA:-missing})"; hard_fail=$((hard_fail + 1)) ;;
           esac
 
+          case "${SOURCE_LISTS:-missing}" in
+            success) source_list_state="PASSED" ;;
+            skipped) source_list_state="NOT RUN (skipped)"; missing=$((missing + 1)) ;;
+            *)       source_list_state="FAILED (${SOURCE_LISTS:-missing})"; hard_fail=$((hard_fail + 1)) ;;
+          esac
+
           if [ "$hard_fail" -gt 0 ]; then
             verdict="FAILED"
           elif [ "$missing" -gt 0 ]; then
@@ -1519,6 +1530,7 @@ jobs:
             echo "| Validation | Result |"
             echo "| --- | --- |"
             echo "| Metadata validation gate | ${metadata_state} |"
+            echo "| Source list drift gate | ${source_list_state} |"
             echo "| Engine syntax gate (-Werror) | ${engine_state} |"
             echo "| Profiler determinism tests | ${profiler_state} |"
             echo "| Performance engine tests | ${performance_state} |"
