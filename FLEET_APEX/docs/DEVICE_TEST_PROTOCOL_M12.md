@@ -14,12 +14,70 @@ Reference device: Samsung Galaxy M12 (SM-M127G), Android 13, Exynos 850, Mali-G5
 
 ## 0. Rules for the tester
 
-1. Run the tests in order. T1 first, because T2 compares against T1.
+1. Run the tests in order. Start with T0. Then T1, because T2 compares against T1.
 2. Write down what you see. A screenshot is better than a memory.
 3. Do not change a setting in the middle of a test. If you must, stop the test and start it again.
 4. Use the words PASS or FAIL only against the stated PASS/FAIL criteria. If you did not run it, write NOT RUN.
 5. Record every surprise, even when the test passed.
-6. The mod writes files into its own save folder. Find that folder once (step 1.7) and keep a second folder for your copies.
+6. The mod writes files into its own save folder. Find that folder once (T0) and keep a second folder for your copies.
+7. A one-page version of T0, T1 and T2 is in `docs/DEVICE_TEST_QUICKCARD_M12.md`.
+
+---
+
+## T0 - Reach the files on the phone (do this before T1)
+
+Purpose: prove that you can read the mod's files on a non-rooted phone. If T0 fails, stop.
+Without a file you have a memory, not a record.
+
+### T0.1 Routes to the files
+
+Try these routes in order. Write down which one worked.
+
+1. **The full path printed in the log.** The mod prints its export path once at load
+   (`src/main.cpp:240-241`, line `GL diagnostic log directory=<path>/gl-diagnostics`). This
+   route confirms the path. It does not open the folder by itself.
+2. **A file manager with "All files access".** On Android 13, `Android/data` is closed to
+   file managers. `Android/media` stays open, and the Geode launcher keeps its base folder
+   there. Expected paths:
+   - base folder: `/storage/emulated/0/Android/media/com.geode.launcher/` (Geode docs,
+     "Creating and building a new mod", give this base for the mods folder)
+   - log folder: base + `game/geode/logs/` (launcher `LaunchUtils.kt`,
+     `getGeodeLogsDirectory`)
+   - crash logs: base + `game/geode/crashlogs/` (same file, `getCrashDirectory`)
+   - this mod's save folder: base + `save/geode/mods/xavynox.fleet-apex/`
+     (`getSaveDir()` = base + `save`; `getModsSaveDir()` = `getGeodeSaveDir()` + `mods`,
+     from Geode `Dirs.hpp`)
+   - GL report: `.../xavynox.fleet-apex/gl-diagnostics/fleet-gl-diagnostics.txt`
+   - benchmark export: `.../xavynox.fleet-apex/benchmarks/<run-id>.json` and `.txt`
+   The name of the log file inside `game/geode/logs/`: UNVERIFIED.
+3. **The launcher's own viewers.** The launcher README lists the intents
+   `geode-launcher://logs` and `geode-launcher://crashes`. Whether each opens a folder or
+   only shows text: UNVERIFIED.
+4. **The launcher's "Open file manager" button.** Seen in a launcher issue thread. Whether
+   this launcher build has it: UNVERIFIED.
+5. **ADB.** It needs a PC and developer options. Not a route for this test. Skip it.
+
+Then make a second folder for your copies, for example `Pictures/M12-T1`, and copy every
+produced file there after each test. The GL report has one fixed file name and is
+overwritten on every write, so a copy is the only record.
+
+### T0.2 Screenshot fallback for every dashboard row
+
+A screenshot is evidence. Take one for each block below when you cannot show a file.
+
+| Block or row | Screenshot to take |
+|---|---|
+| `GL PROBE`, `GL_VERSION`, `GL_RENDERER`, `GLSL`, `COMPUTE TEST`, `PROBE FAILURE`, `REPORT FILE` | after each probe, and after `EXPORT LOG` |
+| `BENCHMARK CAPTURE (DIAGNOSTIC)` block | before `START`, after `STOP`, after `EXPORT` |
+| `GAME WORKLOAD OPTIMISATIONS` block | in each operating mode |
+| `PARTICLE BUDGET` and `PARTICLE CAP` | in each operating mode |
+| dashboard footer `FLEET APEX V0.7.10` | one shot at the start |
+| `THERMAL STATUS` | before each test |
+
+### T0.3 Result
+
+PASS: at least one route in T0.1 shows you the mod's save folder and the log folder.
+FAIL: no route works. Write `T0 FAIL`, list what you tried, and stop here.
 
 ---
 
@@ -32,7 +90,10 @@ Copy this table into your notes and fill it in before T1.
 | Phone model and build | Settings > About phone | |
 | Android version | Settings > About phone | |
 | Which ABI the game runs in | see 1.4 (OPTIONAL) | |
-| Mod version shown in the dashboard | see 1.6 | |
+| Mod version shown in the dashboard | see 1.6 |
+| Geometry Dash version (must be `2.2081`) | the game's main menu, bottom corner |
+| Geode launcher version | the launcher's main screen |
+| SHA-256 of the installed package | see 1.1 | |
 | Battery percentage | Settings, or the game HUD | |
 | Charging state | cable in or out | |
 | Screen brightness | fix it, and note the level | |
@@ -43,8 +104,31 @@ Copy this table into your notes and fill it in before T1.
 
 ### 1.1 Install the correct package
 
-Install `fleet-apex-v0.7.10-android64.geode` (the CI artifact name for the Android arm64
-build). Do not install the `android32` package on this phone.
+Download the CI artifact `fleet-apex-v0.7.10-android64` (workflow `.github/workflows/build.yml`,
+job `build-android64`, upload name at line 909). It holds one `.geode` package and one
+`.sha256` file.
+
+Install the `.geode` file from that archive. Do not install the `android32` package on this
+phone.
+
+The package file name is expected to be `xavynox.fleet-apex.geode`
+(`docs/RELEASE_NOTES_V0.7.5-beta.1.md:52` and `:91` name the package for the v0.7.5 build).
+The exact file name of the v0.7.10 package: UNVERIFIED, because no v0.7.10 artifact exists
+in this repository yet.
+
+The package must have this SHA-256:
+
+```
+5b6dc311584b6f8c290e2f3506ce2c7503b939621acc5bed215fb1c8dac77393
+```
+
+Read the hash on the phone with any hash app, or read the `.sha256` file inside the archive,
+and write the value in your notes. This hash was given by the work order and was NOT
+reproduced here: there is no v0.7.10 build artifact to compare against. If your value
+differs, stop and report both values. Do not continue with a package you cannot identify.
+
+The game must be Geometry Dash `2.2081`. Another version is not a supported target for this
+test.
 
 ### 1.2 Clear old state (do this once, before T1)
 
@@ -84,7 +168,10 @@ Both live under the mod's save folder. The game log prints the full path once at
 [APEX-UI] mod: GL diagnostic log directory=<path>/gl-diagnostics
 ```
 
-After an export, the dashboard note under the buttons also shows the path.
+The note under the GL buttons does not print the folder. After an export it reads `SAVED`, and
+after a benchmark export it names the file only: `saved <run-id>.json and <run-id>.txt
+(benchmarks/)` (`src/UI/PerformanceDashboard.cpp:1293`). The full folder comes from the log
+line above, or from the known paths in T0.1.
 
 How to open the folder on the phone: use a file manager and go to
 `Android/data/<Geometry Dash package>/files/`. The exact package name and the rest of the
@@ -215,16 +302,30 @@ Steps:
 9. Compare the three files: `CONTEXT:`, `CONTEXT ID:`, `REPORT TIME:`, `GL_RENDERER`,
    `GL_VERSION`, and `RESULT`.
 
+Read the `CONTEXT:` line in three parts. The value is `display:context:surface`, three
+handle values in hex (`GlContextIdentity::key`, `src/Engine/Renderer/GlesDiagnostics.cpp:181-186`;
+the line is written at `:740-742`).
+
+| Field in `CONTEXT:` | What it is | What a change means |
+|---|---|---|
+| 1st (display) | the `EGLDisplay` handle | a new display object. Rare on one device |
+| 2nd (context) | the `EGLContext` handle | the GL context changed |
+| 3rd (surface) | the `EGLSurface` handle | the window surface changed. Android normally destroys the surface when the app goes to the background, even when the context survives (INFERRED: platform behaviour, not proven on this phone) |
+
+Only the 2nd field says anything about the context. A new 3rd field with an equal 2nd field
+is the normal background case. It is not a new context, but it makes the whole key different,
+so the mod writes a fresh report.
+
 How to read the result:
 
-- If `CONTEXT:` is the same in all three files and `REPORT TIME:` did not change from T1,
-  the cache answered. That means the mod believes the context is the same. It does NOT
-  prove the driver kept the same context, because an `EGLContext` handle value can be
-  reused after the old context is destroyed.
-- If `CONTEXT:` is the same and `REPORT TIME:` is newer, the probe ran again on a context
-  with the same handle values. Read the previous paragraph again.
-- If `CONTEXT:` differs, the context changed. The mod must then have produced a fresh
-  report, not a cached one. That is the behaviour the code intends.
+- If the whole `CONTEXT:` line is the same in all three files and `REPORT TIME:` did not
+  change from T1, the cache answered. That means the mod believes the context is the same. It
+  does NOT prove the driver kept the same context, because an `EGLContext` handle value can
+  be reused after the old context is destroyed.
+- If the 2nd field is the same and the 3rd field differs, the surface was recreated and the
+  context may be the same. The mod must then have produced a fresh report, because the key
+  changed. That is the behaviour the code intends.
+- If the 2nd field differs, the context changed.
 - A crash, a black screen, or the game reloading are findings. Record them and stop.
 
 Evidence to keep: the three report files and a screenshot of the GL rows after step 8.
@@ -235,7 +336,15 @@ FAIL: the game crashes, the UI freezes, the probe never reaches a terminal state
 cannot be found.
 
 State in your notes which of these you saw, because they mean different things:
-(a) same key, cache hit; (b) same key, fresh run; (c) different key, fresh run.
+(a) same key, cache hit; (c) different key, fresh run.
+
+There is no third case in this build. A fresh run on the SAME key needs `requestRefresh()`
+(`include/Engine/Renderer/GlesDiagnostics.h:348`), and no dashboard control calls it: the two
+GL buttons are `RUN GL PROBE` and `EXPORT LOG` (`src/UI/PerformanceDashboard.cpp:2128-2131`),
+and a run on an unchanged key is answered from the cache
+(`src/Engine/Renderer/GlesDiagnostics.cpp:987-995`). So do not wait for case (b). A newer
+`REPORT TIME:` with a byte-identical `CONTEXT:` line is a finding: report it, because this
+protocol does not predict it.
 
 ---
 
@@ -304,23 +413,7 @@ state, and rolls back when the mode leaves Experimental.
 FAIL: it applies without consent, it stays on after leaving Experimental, or the toggle and
 the log disagree without a warning line.
 
-### 4.4 Restart behaviour
-
-1. Set the mode to EXPERIMENTAL and switch the fast-path ON (log must say APPLIED).
-2. Force-stop Geometry Dash and start it again.
-3. Open the dashboard. Record the mode and the toggle.
-
-Expected: the mode is `EXPERIMENTAL` (the player's selection is persisted) and the toggle
-shows the confirmed runtime state after startup, which is ON, because the saved consent is
-re-applied only when the startup mode permits experimental actions.
-
-4. Now set the mode back to `LIGHTWEIGHT` and force-stop and restart again.
-5. Open the dashboard. Expected: mode `LIGHTWEIGHT`, toggle OFF and disabled.
-
-PASS: both restarts match.
-FAIL: a mode or consent changes by itself, or the toggle shows ON while the engine refused.
-
-### 4.5 Particle controls on Android
+### 4.4 Particle controls on Android
 
 1. Look at `PARTICLE BUDGET` and `PARTICLE CAP`. Expected: both disabled, with the reason
    note `UNAVAILABLE ON THIS PLATFORM: no verified particle hook`.
@@ -330,6 +423,40 @@ FAIL: a mode or consent changes by itself, or the toggle shows ON while the engi
 
 PASS: both controls are dead and the reason is shown.
 FAIL: either control accepts input, or the reason is missing.
+
+### 4.5 Restart behaviour (last test in T3)
+
+Run this after 4.4, because it leaves a consent switched on.
+
+1. Set the mode to EXPERIMENTAL and switch the fast-path ON (log must say APPLIED).
+2. Force-stop Geometry Dash and start it again.
+3. Open the dashboard. Record the mode and the toggle.
+
+Expected: the mode is `EXPERIMENTAL` (the player's selection is persisted) and the toggle
+shows the confirmed runtime state after startup, which is ON, because the saved consent is
+re-applied only when the startup mode permits experimental actions (`src/main.cpp:174`).
+
+4. Now set the mode back to `LIGHTWEIGHT` and force-stop and restart again.
+5. Open the dashboard. Expected: mode `LIGHTWEIGHT`, toggle OFF and disabled.
+
+PASS: both restarts match.
+FAIL: a mode or consent changes by itself, or the toggle shows ON while the engine refused.
+
+#### Recovery note: where the consent is saved, and how to clear it
+
+- The consent and the mode are Geode saved values, not `settings.json` entries
+  (`src/UI/GeodePreferences.cpp:13-33`). The keys are `fleet-apex.mode` and
+  `fleet-apex.opt.spriteFastPath` (`include/UI/UIPreferences.h:150-151`). They are read at
+  every load (`src/UI/UIPreferences.cpp:104-107`) and written on every change (`:127-128`).
+- A consent survives an unclean exit. There is **no crash-loop guard** in this mod: no marker
+  clears the experimental consents after a crash (read-only finding a, section 11).
+- To clear the consent with the mod running: cycle the operating mode out of `EXPERIMENTAL`.
+  That clears both consents (`src/UI/PerformanceDashboard.cpp:2266-2269`). Then set the mode
+  you want.
+- If the game crashes at start while the consent is ON, the panel is unreachable. The
+  in-mod route then does not exist. Remove the mod package (this removes its save folder), or
+  clear the Geode launcher's app data, and install the package again. Treat this as a FAIL and
+  report it.
 
 ---
 
@@ -426,13 +553,14 @@ Fill this in and paste it back.
 
 | Test | Result (PASS / FAIL / NOT RUN) | Evidence file(s) | Notes |
 |---|---|---|---|
+| T0 Reach the files | | list of the routes that worked | |
 | T1 GL probe, cold start | | `T1-cold.txt`, screenshot | |
 | T2 GL context lifecycle | | `T1-cold.txt`, `T2a-after-home.txt`, `T2b-after-lock.txt` | state (a)/(b)/(c) |
 | T3a Defaults | | screenshot of the panel | |
 | T3b Experimental gating | | screenshot | |
 | T3c Consent and rollback | | log excerpt | |
-| T3d Restart behaviour | | log excerpt | |
-| T3e Particle controls | | screenshot | |
+| T3d Particle controls | | screenshot | |
+| T3e Restart behaviour | | log excerpt | |
 | T4 Capture honesty | | `T4-<run-id>.json`, `.txt` | |
 | T5 Gameplay regression | | notes per row | LIGHTWEIGHT / EXPERIMENTAL |
 | T6a Soak, default mode | | notes | |
@@ -489,7 +617,15 @@ This section is for the maintainer. The tester does not need it.
   `src/UI/PerformanceDashboard.cpp:1881-1905`.
 - Consent is re-applied at startup only when the experimental gate is on:
   `config.enableSpriteFastPath = ui::current().spriteFastPathEnabled && startupMode.experimentalActions;`
-  in `src/main.cpp`.
+  in `src/main.cpp:173-174`.
+- Saved-value keys `fleet-apex.mode` and `fleet-apex.opt.spriteFastPath`:
+  `include/UI/UIPreferences.h:150-151`. Read and write: `src/UI/UIPreferences.cpp:104-107`,
+  `:127-128`. Store over `Mod::getSaveDir()`: `src/UI/GeodePreferences.cpp:13-33`.
+  No crash marker, no crash-loop guard.
+- Export folder and file names: `gl-diagnostics/` (`src/main.cpp:213`),
+  `benchmarks/` and the export note (`src/UI/PerformanceDashboard.cpp:1266-1293`).
+- The row `REPORT FILE` shows `SAVED`, `NOT SAVED` or an error text, never the path:
+  `src/UI/PerformanceDashboard.cpp:2201-2208` (row created at `:2117`).
 
 ### 9.4 GL probe
 
