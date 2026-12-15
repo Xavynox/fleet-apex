@@ -264,6 +264,10 @@ jobs:
             src/Engine/ParticleBudget.cpp
             src/Engine/Benchmark.cpp
             src/Engine/BenchmarkRecorder.cpp
+            src/Engine/BenchmarkMetadata.cpp
+            src/Engine/BenchmarkJson.cpp
+            src/Engine/BenchmarkCampaign.cpp
+            src/Engine/BenchmarkComparison.cpp
             src/Engine/MemoryProbe.cpp
             src/Engine/ProcessMemorySource.cpp
             src/Engine/ThermalSource.cpp
@@ -290,7 +294,7 @@ jobs:
             src/Engine/Renderer/RendererBenchmark.cpp
           )
 
-          EXPECTED=37
+          EXPECTED=41
           if [ "${#TUS[@]}" -ne "$EXPECTED" ]; then
             echo "::error::expected ${EXPECTED} engine translation units, found ${#TUS[@]}"
             exit 1
