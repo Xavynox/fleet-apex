@@ -117,8 +117,23 @@ public:
     virtual std::string platformLine() const = 0;
 };
 
+/// Dynamic-library lookup for the platform GL runtime. The Android build
+/// passes dlopen/dlsym/dlerror. Host tests inject a fake table so the
+/// missing-library, missing-symbol and no-context-query branches run through
+/// the same adapter code. The table has no platform-specific types.
+struct GlesLibraryLookup {
+    void* (*open)(const char* name) = nullptr;
+    void* (*symbol)(void* handle, const char* name) = nullptr;
+    const char* (*error)() = nullptr;
+};
+
 /// The platform implementation. Never returns nullptr.
 std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime();
+
+/// The loader adapter with an injected lookup table. The default factory uses
+/// dlopen/dlsym on Android and the unavailable runtime on every other target;
+/// this overload compiles the same loader logic on all targets for host tests.
+std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime(const GlesLibraryLookup& lookup);
 
 // ---------------------------------------------------------------------------
 // Report model

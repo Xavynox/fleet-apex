@@ -74,6 +74,9 @@ run_suite real_optimization "$CORE" tests/real_optimization_tests.cpp
 # v0.7.8 render core: descriptors, layout, dynamic state, reference, parity,
 # capability rules, scheduling, mock-driver backend and ownership.
 run_suite render_core "$RENDERER" tests/renderer_core_tests.cpp
+# v0.7.10 platform GLES adapter with an injected library lookup: successful
+# resolution, missing library, missing EGL symbols and no-context-query paths.
+run_suite platform_gles_runtime "$RENDERER" tests/platform_gles_runtime_tests.cpp
 # Host microbenchmarks are a separate executable, but their DETERMINISTIC
 # assertions (schema, iteration counts, warm-up exclusion) belong in the total.
 # Their wall-clock numbers never fail a build.

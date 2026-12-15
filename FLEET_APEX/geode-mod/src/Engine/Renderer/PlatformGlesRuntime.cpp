@@ -12,12 +12,17 @@
  * answer and never calls a GL function as a substitute. `EglContextQuery.h`
  * holds that logic, so the host tests run the same code.
  *
- * On every other target the runtime reports itself unavailable. A desktop
- * build therefore produces an honest "PLATFORM LAYER NOT AVAILABLE" report
- * instead of a fabricated one.
+ * The library lookup is an injected table of three functions (open, symbol,
+ * error). The Android build supplies dlopen/dlsym/dlerror through the default
+ * factory; host tests supply fakes, so the missing-library and missing-symbol
+ * branches run the same adapter code. Each instance owns its handles.
+ *
+ * On every other target the default factory reports itself unavailable. A
+ * desktop build therefore produces an honest "PLATFORM LAYER NOT AVAILABLE"
+ * report instead of a fabricated one.
  *
  * The file is compiled on all targets so the host syntax gate covers it; the
- * Android-only body is behind `__ANDROID__`.
+ * Android-only dlopen/dlsym body is behind `__ANDROID__`.
  */
 
 #include "Engine/Renderer/EglContextQuery.h"
@@ -34,14 +39,10 @@ namespace fleetapex {
 namespace renderer {
 namespace {
 
-#if defined(__ANDROID__)
-
 using EglGetCurrentContextFn = void* (*)();
 using EglGetCurrentSurfaceFn = void* (*)(int);
 using EglGetCurrentDisplayFn = void* (*)();
-
-void* g_glesLibrary = nullptr;
-void* g_eglLibrary = nullptr;
+using EglGetProcAddressFn = void* (*)(const char*);
 
 /// Copy a resolved symbol address into a function pointer. memcpy keeps this
 /// free of the implementation-defined function/object pointer cast.
@@ -53,9 +54,15 @@ bool assignFn(Fn& target, void* symbol) {
     return true;
 }
 
-class AndroidGlesRuntime final : public IGlesRuntime {
+/// The loader adapter. The lookup table is injected: Android passes
+/// dlopen/dlsym/dlerror, host tests pass fakes. Every instance owns its own
+/// handles, so two runtimes never share loader state.
+class LoadedGlesRuntime final : public IGlesRuntime {
 public:
-    AndroidGlesRuntime() { load(); }
+    explicit LoadedGlesRuntime(const GlesLibraryLookup& lookup)
+        : m_lookup(lookup) {
+        load();
+    }
 
     bool loaded() const override { return m_loaded; }
     const std::string& loadStatus() const override { return m_status; }
@@ -85,7 +92,7 @@ public:
     std::string platformLine() const override {
         if (!m_loaded) return "android - " + m_status;
         std::string line = "android arm64/aarch64 - libGLESv2 via dlopen";
-        line += g_eglLibrary != nullptr ? ", libEGL resolved" : ", libEGL NOT resolved";
+        line += m_eglLibrary != nullptr ? ", libEGL resolved" : ", libEGL NOT resolved";
         // Name each EGL entry point the probe needs, so a failure report says
         // which one the loader could not find instead of only "no context".
         line += ", eglGetCurrentContext=";
@@ -102,25 +109,32 @@ public:
     }
 
 private:
+    void* symbol(void* handle, const char* name) const {
+        if (handle == nullptr || m_lookup.symbol == nullptr) return nullptr;
+        return m_lookup.symbol(handle, name);
+    }
+
     void load() {
-        if (g_glesLibrary == nullptr) {
-            g_glesLibrary = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+        if (m_lookup.open == nullptr) {
+            m_status = "LIBNOTFOUND: no library lookup provided";
+            m_loaded = false;
+            return;
         }
-        if (g_eglLibrary == nullptr) {
-            g_eglLibrary = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
-        }
-        if (g_glesLibrary == nullptr) {
-            const char* reason = dlerror();
+
+        m_glesLibrary = m_lookup.open("libGLESv2.so");
+        m_eglLibrary = m_lookup.open("libEGL.so");
+        if (m_glesLibrary == nullptr) {
+            const char* reason = m_lookup.error != nullptr ? m_lookup.error() : nullptr;
             m_status = std::string("LIBNOTFOUND: could not dlopen libGLESv2.so") +
                        (reason != nullptr ? std::string(" (") + reason + ")" : "");
             m_loaded = false;
             return;
         }
 
-        if (g_eglLibrary != nullptr) {
-            assignFn(m_eglContext, dlsym(g_eglLibrary, "eglGetCurrentContext"));
-            assignFn(m_eglSurface, dlsym(g_eglLibrary, "eglGetCurrentSurface"));
-            assignFn(m_eglDisplay, dlsym(g_eglLibrary, "eglGetCurrentDisplay"));
+        if (m_eglLibrary != nullptr) {
+            assignFn(m_eglContext, symbol(m_eglLibrary, "eglGetCurrentContext"));
+            assignFn(m_eglSurface, symbol(m_eglLibrary, "eglGetCurrentSurface"));
+            assignFn(m_eglDisplay, symbol(m_eglLibrary, "eglGetCurrentDisplay"));
         }
 
         assignAll();
@@ -130,10 +144,10 @@ private:
                            : "ENTRY POINTS MISSING: glGetString or glGetIntegerv unresolved";
     }
 
-    void* resolve(const char* name) {
-        if (g_glesLibrary != nullptr) {
-            void* symbol = dlsym(g_glesLibrary, name);
-            if (symbol != nullptr) return symbol;
+    void* resolve(const char* name) const {
+        if (m_glesLibrary != nullptr) {
+            void* resolved = symbol(m_glesLibrary, name);
+            if (resolved != nullptr) return resolved;
         }
         if (m_eglProcAddress != nullptr) {
             return m_eglProcAddress(name);
@@ -142,9 +156,8 @@ private:
     }
 
     void assignAll() {
-        if (g_eglLibrary != nullptr) {
-            using EglGetProcAddressFn = void* (*)(const char*);
-            assignFn(m_eglProcAddress, dlsym(g_eglLibrary, "eglGetProcAddress"));
+        if (m_eglLibrary != nullptr) {
+            assignFn(m_eglProcAddress, symbol(m_eglLibrary, "eglGetProcAddress"));
         }
 
         int missing = 0;
@@ -238,15 +251,40 @@ private:
         }
     }
 
+    GlesLibraryLookup m_lookup;
+    void* m_glesLibrary = nullptr;
+    void* m_eglLibrary = nullptr;
     bool m_loaded = false;
     std::string m_status = "NOT LOADED";
     std::string m_notes;
     GlesApi m_api;
-    void* (*m_eglProcAddress)(const char*) = nullptr;
+    EglGetProcAddressFn m_eglProcAddress = nullptr;
     EglGetCurrentContextFn m_eglContext = nullptr;
     EglGetCurrentSurfaceFn m_eglSurface = nullptr;
     EglGetCurrentDisplayFn m_eglDisplay = nullptr;
 };
+
+#if defined(__ANDROID__)
+
+void* androidOpenLibrary(const char* name) {
+    return dlopen(name, RTLD_NOW | RTLD_LOCAL);
+}
+
+void* androidResolveSymbol(void* handle, const char* name) {
+    return dlsym(handle, name);
+}
+
+const char* androidLoaderError() {
+    return dlerror();
+}
+
+GlesLibraryLookup androidLibraryLookup() {
+    GlesLibraryLookup lookup;
+    lookup.open = androidOpenLibrary;
+    lookup.symbol = androidResolveSymbol;
+    lookup.error = androidLoaderError;
+    return lookup;
+}
 
 #else
 
@@ -274,9 +312,13 @@ private:
 
 } // namespace
 
+std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime(const GlesLibraryLookup& lookup) {
+    return std::unique_ptr<IGlesRuntime>(new LoadedGlesRuntime(lookup));
+}
+
 std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime() {
 #if defined(__ANDROID__)
-    return std::unique_ptr<IGlesRuntime>(new AndroidGlesRuntime());
+    return createPlatformGlesRuntime(androidLibraryLookup());
 #else
     return std::unique_ptr<IGlesRuntime>(new UnavailableGlesRuntime());
 #endif

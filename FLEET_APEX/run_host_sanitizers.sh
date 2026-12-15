@@ -25,6 +25,7 @@ RENDERER="src/Engine/Renderer/RenderTypes.cpp src/Engine/Renderer/RenderDescript
 
 SUITES=(
   "RenderCore|$RENDERER|tests/renderer_core_tests.cpp"
+  "PlatformGlesRuntime|$RENDERER|tests/platform_gles_runtime_tests.cpp"
 )
 
 failures=0

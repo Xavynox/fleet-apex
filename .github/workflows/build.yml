@@ -831,6 +831,20 @@ jobs:
             -o "${RUNNER_TEMP}/renderer_core_tests"
           "${RUNNER_TEMP}/renderer_core_tests"
 
+      - name: Build and run platform GLES runtime loader tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # The v0.7.10 platform GLES adapter with an injected library lookup:
+          # successful resolution, missing library, missing EGL symbols and
+          # unavailable context-query support run the same loader code as the
+          # Android build, with no real library, driver or device involved.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine \
+            ${RENDERER_SOURCES} \
+            tests/platform_gles_runtime_tests.cpp \
+            -o "${RUNNER_TEMP}/platform_gles_runtime_tests"
+          "${RUNNER_TEMP}/platform_gles_runtime_tests"
+
       - name: Build and run operating mode tests
         working-directory: ${{ env.MOD_PATH }}
         run: |
