@@ -538,9 +538,9 @@ void test_optimisationStubs() {
     REQUIRE(gpuCapability != nullptr);
     // The experimental sprite fast-path is off by default, so the capability
     // table reports it as disabled rather than as applied.
-    CHECK_EQ_STR(cpuCapability->value, "DISABLED BY POLICY");
+    CHECK_EQ_STR(cpuCapability->value, "DISABLED");
     // The batch filter needs device verification, so it is not permitted yet.
-    CHECK_EQ_STR(gpuCapability->value, "DISABLED BY POLICY");
+    CHECK_EQ_STR(gpuCapability->value, "DISABLED");
     const auto* applied = findDashboardMetric(dashboard, "APPLIED NOW");
     REQUIRE(applied != nullptr);
     // Only the diagnostics workload is on: the experimental sprite fast-path

@@ -39,6 +39,7 @@
 #include "Profiler.h"
 #include "LevelAnalyzer.h"
 #include "AdaptiveEngine.h"
+#include "UI/MetricValue.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -48,32 +49,8 @@
 namespace fleetapex {
 namespace ui {
 
-/// How a displayed value should be read. The renderer maps this to colour, and
-/// tests assert it, so an unavailable value can never be styled like a healthy
-/// measurement.
-enum class ValueState {
-    /// A real, measured value.
-    Measured,
-    /// No source produced this metric. The value text says why.
-    Unavailable,
-    /// A cached value that is behind the current window (see note).
-    Stale,
-    /// A measurement is being collected; too few samples to report.
-    Collecting,
-    /// A real value exists but rests on too few samples to report a stable
-    /// figure (for example an ordered statistic below the classifier minimum).
-    /// Distinct from Stale (it describes the current window) and from Missing
-    /// (it is a real number, just not yet a sufficient basis).
-    Insufficient,
-    /// Nothing is being measured in this state (no session, or paused).
-    Inactive,
-    /// Real data that deserves attention but is not a failure.
-    Warning,
-    /// Real data indicating a genuine problem.
-    Problem
-};
-
-/// Machine-readable name (used by tests and logs).
+/// ValueState now lives in UI/MetricValue.h so every display layer shares the
+/// same value type. Machine-readable name (used by tests and logs).
 const char* valueStateName(ValueState state);
 
 struct Metric {

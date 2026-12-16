@@ -412,8 +412,8 @@ void test_missingGpuTiming() {
     // feature as AVAILABLE (merely because the policy permits it) was a lie.
     const auto* feature = findDashboardMetric(dashboard, "GPU timer queries");
     REQUIRE(feature != nullptr);
-    CHECK(feature->state == ValueState::Inactive);
-    CHECK_EQ_STR(feature->value, "UNAVAILABLE IN THIS BUILD");
+    CHECK(feature->state == ValueState::Unavailable);
+    CHECK_EQ_STR(feature->value, "UNAVAILABLE");
 }
 
 // ---------------------------------------------------------------------------
@@ -736,30 +736,30 @@ void test_particleBudgetPresentation() {
     view.optimization.particleBudget.configuredCap = 1500;
     view.optimization.particleBudget.effectiveCap = 1500;
 
-    // Available but disabled: not the same as unavailable.
+    // v0.8 shared status model: supported and not active is AVAILABLE.
     auto dashboard = buildDashboard(view, PresentationOptions{});
     const auto* status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
     REQUIRE(status != nullptr);
-    CHECK_EQ_STR(status->value, "AVAILABLE - DISABLED");
-    CHECK(status->state == ValueState::Inactive);
+    CHECK_EQ_STR(status->value, "AVAILABLE");
+    CHECK(status->state == ValueState::Measured);
 
     // The PERFORMANCE profile offers it, but consent is still required.
     view.optimization.particleBudget.offerFromProfile = true;
     dashboard = buildDashboard(view, PresentationOptions{});
     status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
     REQUIRE(status != nullptr);
-    CHECK_EQ_STR(status->value, "AVAILABLE - CONSENT REQUIRED");
+    CHECK_EQ_STR(status->value, "NEEDS CONSENT");
     CHECK(status->state == ValueState::Inactive);
 
-    // Consent saved, but the executor has not confirmed: never APPLIED.
+    // Consent saved, but the executor has not confirmed: never ACTIVE.
     view.optimization.particleBudget.consentEnabled = true;
     dashboard = buildDashboard(view, PresentationOptions{});
     status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
     REQUIRE(status != nullptr);
-    CHECK_EQ_STR(status->value, "CONSENTED, NOT APPLIED");
-    CHECK(status->state == ValueState::Warning);
+    CHECK_EQ_STR(status->value, "DISABLED");
+    CHECK(status->state == ValueState::Inactive);
 
-    // Confirmed by the executor: APPLIED, with the clamp counters.
+    // Confirmed by the executor: ACTIVE, with the clamp counters.
     view.optimization.particleBudget.applied = true;
     view.optimization.particleBudget.clampedSystems = 7;
     view.optimization.particleBudget.requestedTotal = 21000;
@@ -767,7 +767,7 @@ void test_particleBudgetPresentation() {
     dashboard = buildDashboard(view, PresentationOptions{});
     status = findDashboardMetric(dashboard, "PARTICLE BUDGET");
     REQUIRE(status != nullptr);
-    CHECK_EQ_STR(status->value, "APPLIED");
+    CHECK_EQ_STR(status->value, "ACTIVE");
     CHECK(status->state == ValueState::Measured);
 
     const auto* clamps = findDashboardMetric(dashboard, "BUDGET CLAMPS");

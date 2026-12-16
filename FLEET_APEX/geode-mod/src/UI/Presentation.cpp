@@ -1,4 +1,5 @@
 #include "UI/Presentation.h"
+#include "UI/FeatureStatus.h"
 
 // FLEET_APEX_VERSION: the single build-time version definition (CMake sets it
 // for every target; FleetCore.h owns the host-test fallback).
@@ -1145,33 +1146,16 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         {
             const auto& p = o.particleBudget;
 
-            Metric budget = noteSlotsMetric("PARTICLE BUDGET", std::string(), kNoteSlotsStandard);
-            if (!p.supported) {
-                budget.value = "UNAVAILABLE";
-                budget.state = ValueState::Unavailable;
-                setNote(budget, p.supportReason);
-            } else if (p.applied) {
-                budget.value = "APPLIED";
-                budget.state = ValueState::Measured;
-                setNote(budget,
-                        "confirmed by the runtime executor; newly created systems only");
-            } else if (p.consentEnabled) {
-                budget.value = "CONSENTED, NOT APPLIED";
-                budget.state = ValueState::Warning;
-                setNote(budget,
-                        "the executor has not confirmed the runtime change; nothing "
-                        "is reported as applied");
-            } else if (p.offerFromProfile) {
-                budget.value = "AVAILABLE - CONSENT REQUIRED";
-                budget.state = ValueState::Inactive;
-                setNote(budget,
-                        "PERFORMANCE offers it, but enabling it is your explicit "
-                        "action and lowers visual particle density");
-            } else {
-                budget.value = "AVAILABLE - DISABLED";
-                budget.state = ValueState::Inactive;
-                setNote(budget, "off by default; enabling it lowers visual particle density");
-            }
+            // v0.8: the label, state and reason come from the shared feature
+            // status model, so this row cannot drift from the other layers.
+            const FeatureStatus budgetStatus = particleBudgetFeatureStatus(
+                p.supported, p.applied, p.consentEnabled, p.offerFromProfile,
+                p.supportReason);
+            const MetricValue budgetValue = featureStatusValue(budgetStatus);
+            Metric budget = noteSlotsMetric("PARTICLE BUDGET", budgetValue.text,
+                                            kNoteSlotsStandard);
+            budget.state = budgetValue.state;
+            setNote(budget, budgetValue.reason);
             optimisation.metrics.push_back(std::move(budget));
 
             optimisation.metrics.push_back(measured(

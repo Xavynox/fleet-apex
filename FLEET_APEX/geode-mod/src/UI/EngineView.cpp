@@ -1,4 +1,5 @@
 #include "UI/EngineView.h"
+#include "UI/FeatureStatus.h"
 #include "CPULiberationEngine.h"
 #include "ThermalProbe.h"
 
@@ -194,34 +195,27 @@ OptimizationView makeOptimizationView(FleetCore& core) {
 
     for (const auto& capability : engine.cpuLiberation().capabilities()) {
         OptimizationFeatureView feature;
-        feature.id = OptimizationLayer::spec(capability.feature).id;
-        feature.name = OptimizationLayer::spec(capability.feature).name;
+        const auto& spec = OptimizationLayer::spec(capability.feature);
+        feature.id = spec.id;
+        feature.name = spec.name;
 
-        if (!capability.implemented) {
-            feature.value = "NOT IMPLEMENTED";
-            feature.state = ValueState::Unavailable;
-            feature.note = OptimizationLayer::spec(capability.feature).limitation;
-        } else if (capability.applied) {
-            feature.value = "APPLIED";
-            feature.state = ValueState::Measured;
+        // v0.8: one shared status model for every feature. The label comes
+        // from FeatureStatus so the HUD, dashboard and tests use the same five
+        // states. ACTIVE is only possible when the runtime confirms the effect.
+        const FeatureStatus status = featureStatusFromCapability(
+            capability.implemented, capability.permitted, capability.executable,
+            capability.applied, false, capability.reason);
+        feature.value = featureStateLabel(status.state);
+        feature.state = featureValueState(status.state);
+        if (status.state == FeatureState::Active) {
             feature.note = "currently applied by the actuation layer; no measured "
                             "performance benefit is claimed";
-        } else if (!capability.permitted) {
-            feature.value = "DISABLED BY POLICY";
-            feature.state = ValueState::Inactive;
-            feature.note = capability.reason;
-        } else if (!capability.executable) {
-            // The policy allows it, but this build has no way to execute it
-            // (no GPU timer ring, no verified GPU path). Claiming AVAILABLE
-            // here contradicted the dedicated status rows, which already
-            // report the capability as unavailable.
-            feature.value = "UNAVAILABLE IN THIS BUILD";
-            feature.state = ValueState::Inactive;
-            feature.note = capability.reason;
-        } else {
-            feature.value = "AVAILABLE";
-            feature.state = ValueState::Measured;
+        } else if (status.state == FeatureState::Available) {
             feature.note = "implemented and permitted; not currently applied";
+        } else if (!capability.implemented) {
+            feature.note = spec.limitation;
+        } else {
+            feature.note = status.reason;
         }
         o.features.push_back(std::move(feature));
     }
