@@ -55,14 +55,17 @@ bool assignFn(Fn& target, void* symbol) {
 }
 
 /// The loader adapter. The lookup table is injected: Android passes
-/// dlopen/dlsym/dlerror, host tests pass fakes. Every instance owns its own
-/// handles, so two runtimes never share loader state.
+/// dlopen/dlsym/dlerror/dlclose, host tests pass fakes. Every instance owns its
+/// own handles, so two runtimes never share loader state, and every handle is
+/// closed when the instance is destroyed or loading fails.
 class LoadedGlesRuntime final : public IGlesRuntime {
 public:
     explicit LoadedGlesRuntime(const GlesLibraryLookup& lookup)
         : m_lookup(lookup) {
         load();
     }
+
+    ~LoadedGlesRuntime() override { releaseLibraries(); }
 
     bool loaded() const override { return m_loaded; }
     const std::string& loadStatus() const override { return m_status; }
@@ -90,25 +93,31 @@ public:
     }
 
     std::string platformLine() const override {
-        if (!m_loaded) return "android - " + m_status;
-        std::string line = "android arm64/aarch64 - libGLESv2 via dlopen";
-        line += m_eglLibrary != nullptr ? ", libEGL resolved" : ", libEGL NOT resolved";
-        // Name each EGL entry point the probe needs, so a failure report says
-        // which one the loader could not find instead of only "no context".
-        line += ", eglGetCurrentContext=";
-        line += m_eglContext != nullptr ? "RESOLVED" : "MISSING";
-        line += ", eglGetCurrentDisplay=";
-        line += m_eglDisplay != nullptr ? "RESOLVED" : "MISSING";
-        line += ", eglGetCurrentSurface=";
-        line += m_eglSurface != nullptr ? "RESOLVED" : "MISSING";
-        if (m_eglContext == nullptr) {
-            line += " (context identity UNSUPPORTED: no GL query is used as a substitute)";
-        }
-        if (!m_notes.empty()) line += " (" + m_notes + ")";
-        return line;
+        if (!m_loaded) return std::string(platformLabel()) + " - " + m_status;
+        return buildGlesRuntimePlatformLine(
+            platformLabel(), glesRuntimeArchitectureLabel(), m_eglLibrary != nullptr,
+            m_eglContext != nullptr, m_eglDisplay != nullptr, m_eglSurface != nullptr,
+            m_notes);
     }
 
 private:
+    static const char* platformLabel() {
+#if defined(__ANDROID__)
+        return "android";
+#else
+        return "host";
+#endif
+    }
+
+    void releaseLibraries() {
+        if (m_lookup.close != nullptr) {
+            if (m_glesLibrary != nullptr) m_lookup.close(m_glesLibrary);
+            if (m_eglLibrary != nullptr) m_lookup.close(m_eglLibrary);
+        }
+        m_glesLibrary = nullptr;
+        m_eglLibrary = nullptr;
+    }
+
     void* symbol(void* handle, const char* name) const {
         if (handle == nullptr || m_lookup.symbol == nullptr) return nullptr;
         return m_lookup.symbol(handle, name);
@@ -128,6 +137,7 @@ private:
             m_status = std::string("LIBNOTFOUND: could not dlopen libGLESv2.so") +
                        (reason != nullptr ? std::string(" (") + reason + ")" : "");
             m_loaded = false;
+            releaseLibraries();
             return;
         }
 
@@ -142,6 +152,7 @@ private:
         m_loaded = queryOk;
         m_status = queryOk ? "LOADED"
                            : "ENTRY POINTS MISSING: glGetString or glGetIntegerv unresolved";
+        if (!queryOk) releaseLibraries();
     }
 
     void* resolve(const char* name) const {
@@ -278,11 +289,16 @@ const char* androidLoaderError() {
     return dlerror();
 }
 
+void androidCloseLibrary(void* handle) {
+    if (handle != nullptr) dlclose(handle);
+}
+
 GlesLibraryLookup androidLibraryLookup() {
     GlesLibraryLookup lookup;
     lookup.open = androidOpenLibrary;
     lookup.symbol = androidResolveSymbol;
     lookup.error = androidLoaderError;
+    lookup.close = androidCloseLibrary;
     return lookup;
 }
 
@@ -311,6 +327,43 @@ private:
 #endif
 
 } // namespace
+
+const char* glesRuntimeArchitectureLabel() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64/aarch64";
+#elif defined(__arm__) || defined(_M_ARM)
+    return "arm32/armeabi-v7a";
+#elif defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__i386__) || defined(_M_IX86)
+    return "x86";
+#else
+    return "unknown-arch";
+#endif
+}
+
+std::string buildGlesRuntimePlatformLine(const char* platform, const char* arch,
+                                         bool eglLibraryResolved, bool eglContextResolved,
+                                         bool eglDisplayResolved, bool eglSurfaceResolved,
+                                         const std::string& notes) {
+    std::string line = std::string(platform != nullptr ? platform : "unknown") + " " +
+                       std::string(arch != nullptr ? arch : "unknown-arch") +
+                       " - libGLESv2 via dlopen";
+    line += eglLibraryResolved ? ", libEGL resolved" : ", libEGL NOT resolved";
+    // Name each EGL entry point the probe needs, so a failure report says which
+    // one the loader could not find instead of only "no context".
+    line += ", eglGetCurrentContext=";
+    line += eglContextResolved ? "RESOLVED" : "MISSING";
+    line += ", eglGetCurrentDisplay=";
+    line += eglDisplayResolved ? "RESOLVED" : "MISSING";
+    line += ", eglGetCurrentSurface=";
+    line += eglSurfaceResolved ? "RESOLVED" : "MISSING";
+    if (!eglContextResolved) {
+        line += " (context identity UNSUPPORTED: no GL query is used as a substitute)";
+    }
+    if (!notes.empty()) line += " (" + notes + ")";
+    return line;
+}
 
 std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime(const GlesLibraryLookup& lookup) {
     return std::unique_ptr<IGlesRuntime>(new LoadedGlesRuntime(lookup));

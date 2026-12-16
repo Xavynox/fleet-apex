@@ -140,6 +140,25 @@ void ShadowRenderer::shutdown() {
     if (m_status == Status::Ready) m_status = Status::NotInitialized;
 }
 
+void ShadowRenderer::abandon() {
+    m_vbo = 0;
+    m_vao = 0;
+    m_framebuffer = 0;
+    m_targetTexture = 0;
+    m_whiteTexture = 0;
+    m_program = 0;
+    m_uMvp = -1;
+    m_uTexture = -1;
+    m_uUseTexture = -1;
+    m_bufferCapacity = 0;
+    m_vertices.clear();
+    m_vertexCapacity = 0;
+    m_saved = SavedState();
+    m_api = GlesApi();
+    m_status = Status::NotInitialized;
+    m_lastError = "GL CONTEXT LOST";
+}
+
 bool ShadowRenderer::compileProgram(std::string* error) {
     const GlesApi& api = m_api;
 

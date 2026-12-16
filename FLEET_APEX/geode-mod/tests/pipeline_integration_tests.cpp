@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 
 namespace {
@@ -528,6 +529,88 @@ void test_shutdown() {
     CHECK(!h.core.getAdaptiveEngine().hasAnalysis());
 }
 
+// ---------------------------------------------------------------------------
+// GL context loss and recovery (v0.7.10 audit)
+// ---------------------------------------------------------------------------
+using fleetapex::renderer::GlContextIdentity;
+using fleetapex::renderer::GlContextQueryState;
+using fleetapex::renderer::GlesApi;
+using fleetapex::renderer::IGlesRuntime;
+
+class FakeContextRuntime final : public IGlesRuntime {
+public:
+    bool loaded() const override { return loadedFlag; }
+    const std::string& loadStatus() const override { return status; }
+    GlContextIdentity currentContext() const override { return context; }
+    GlContextQueryState contextQueryState() const override { return queryState; }
+    const GlesApi& api() const override { return entryPoints; }
+    std::string platformLine() const override { return "fake context runtime"; }
+
+    bool loadedFlag = true;
+    std::string status = "LOADED";
+    GlContextIdentity context;
+    GlContextQueryState queryState = GlContextQueryState::Valid;
+    GlesApi entryPoints;
+};
+
+void testGlContextLossAndRecovery() {
+    g_currentTest = "GL context loss and recovery";
+    auto owner = std::make_unique<FakeContextRuntime>();
+    FakeContextRuntime* runtime = owner.get();
+    runtime->context.eglDisplay = reinterpret_cast<void*>(0x100);
+    runtime->context.eglContext = reinterpret_cast<void*>(0x101);
+    runtime->context.eglSurface = reinterpret_cast<void*>(0x102);
+    runtime->context.valid = true;
+
+    FleetCore core(std::move(owner));
+    CHECK(core.initialize());
+    CHECK(core.glDiagnosticPending());
+    CHECK(core.glContextGeneration() == 1);
+
+    // First observed context is recorded; it is not a change.
+    CHECK(!core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 1);
+    CHECK(!core.renderer().capabilityProbed());
+
+    // A replacement context invalidates ownership, drops the cached report and
+    // requests a fresh probe.
+    runtime->context.eglContext = reinterpret_cast<void*>(0x201);
+    CHECK(core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 2);
+    CHECK(core.renderer().ownership() == fleetapex::renderer::RenderOwnership::InvalidGeneration);
+    CHECK(!core.renderer().capabilityProbed());
+    CHECK(core.glDiagnostics().cache().invalidations() >= 1);
+    CHECK(core.glDiagnosticPending());
+    // The same context again is stable: no repeated invalidation.
+    CHECK(!core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 2);
+
+    // No current context: the old context is gone and the state is invalidated.
+    runtime->context = GlContextIdentity();
+    CHECK(core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 3);
+    CHECK(core.renderer().ownership() == fleetapex::renderer::RenderOwnership::InvalidGeneration);
+    CHECK(core.glDiagnosticPending());
+    CHECK(!core.pollGlContextChange());
+
+    // A new context appears: ownership stays invalid until a fresh probe and
+    // session preparation, and a fresh probe is pending.
+    runtime->context.eglDisplay = reinterpret_cast<void*>(0x300);
+    runtime->context.eglContext = reinterpret_cast<void*>(0x301);
+    runtime->context.eglSurface = reinterpret_cast<void*>(0x302);
+    runtime->context.valid = true;
+    CHECK(core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 4);
+    CHECK(core.renderer().ownership() == fleetapex::renderer::RenderOwnership::InvalidGeneration);
+    CHECK(core.glDiagnosticPending());
+
+    // A runtime that cannot answer the EGL query never reports a fake change.
+    runtime->queryState = GlContextQueryState::Unsupported;
+    CHECK(!core.pollGlContextChange());
+    CHECK(core.glContextGeneration() == 4);
+    core.shutdown();
+}
+
 /// A deterministic GPU query backend. It never blocks: the ring logic, not the
 /// graphics API, is what these tests exercise.
 class FakeGpuBackend final : public GpuQueryBackend {
@@ -678,6 +761,7 @@ int main() {
     test_shutdown();
     test_benchmarkStopsAtLevelTransition();
     test_shutdownReleasesGpuTimer();
+    testGlContextLossAndRecovery();
     test_simulatedRuntimeSequence();
 
     std::printf("checks: %d, failures: %d\n", g_checks, g_failures);

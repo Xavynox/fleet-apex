@@ -13,12 +13,15 @@
 namespace fleetapex {
 
 FleetCore::FleetCore()
+    : FleetCore(renderer::createPlatformGlesRuntime()) {}
+
+FleetCore::FleetCore(std::unique_ptr<renderer::IGlesRuntime> runtime)
     : m_profiler(std::make_unique<Profiler>())
     , m_analyzer(std::make_unique<LevelAnalyzer>())
     , m_adaptiveEngine(std::make_unique<AdaptiveEngine>(*m_profiler, *m_analyzer))
     , m_benchmarkRecorder(std::make_unique<BenchmarkRecorder>())
     , m_renderer(std::make_unique<renderer::RendererCoordinator>())
-    , m_glRuntime(renderer::createPlatformGlesRuntime()) {
+    , m_glRuntime(std::move(runtime)) {
     // The runner does NOT own the platform loader; the member above does.
     m_glDiagnostics.setRuntime(m_glRuntime.get());
 }
@@ -530,11 +533,12 @@ bool FleetCore::serviceGlDiagnosticProbe() {
         m_automaticProbeGeneration = m_glContextGeneration;
     }
     if (outcome.state == renderer::GlProbeState::Complete && outcome.report.passed()) {
-        // Record the measured capability for the dashboard. This is a RECORD,
-        // not an activation: it cannot grant ownership, and the guard below
-        // makes that explicit even if a future change tried to.
+        // Recording the measured capability is not an activation. It is allowed
+        // while vanilla owns the frame and while ownership is invalid after a
+        // context loss, so a new context can recover after a fresh probe.
         if (m_renderer &&
-            m_renderer->ownership() == renderer::RenderOwnership::VanillaOwned) {
+            (m_renderer->ownership() == renderer::RenderOwnership::VanillaOwned ||
+             m_renderer->ownership() == renderer::RenderOwnership::InvalidGeneration)) {
             m_renderer->setCapability(outcome.report.capability);
         }
 
@@ -755,17 +759,58 @@ void FleetCore::requestAutomaticProbe() {
     m_glDiagnostics.request();
 }
 
+bool FleetCore::pollGlContextChange() {
+    if (!m_glRuntime || !m_glRuntime->loaded()) return false;
+    if (m_glRuntime->contextQueryState() == renderer::GlContextQueryState::Unsupported) {
+        return false;
+    }
+    const renderer::GlContextIdentity current = m_glRuntime->currentContext();
+    if (current.valid) {
+        if (!m_glContextSeen) {
+            // First observed context: record it. The startup probe still runs
+            // through its normal waiting path.
+            m_glContextSeen = true;
+            m_glContextLost = false;
+            m_lastGlContext = current;
+            return false;
+        }
+        if (m_glContextLost || !m_lastGlContext.sameAs(current)) {
+            m_glContextLost = false;
+            m_lastGlContext = current;
+            onGlContextChanged();
+            return true;
+        }
+        return false;
+    }
+    // No context is current on this thread. If one was current before, the old
+    // context is gone: invalidate ownership and captured resources now.
+    if (m_glContextSeen && !m_glContextLost) {
+        m_glContextLost = true;
+        m_lastGlContext = renderer::GlContextIdentity();
+        onGlContextChanged();
+        return true;
+    }
+    return false;
+}
+
 void FleetCore::onGlContextChanged() {
     ++m_glContextGeneration;
     m_batchAdapter.onContextLost(m_glContextGeneration);
-    m_shadow.shutdown();
+    // Context loss: forget old GL names without GL deletes. The old context is
+    // gone and a new context can reuse names for its own live objects.
+    m_shadow.abandon();
     m_shadowReady = false;
     m_shadowSelfTestPassed = false;
     m_shadowSelfTestReason = "CONTEXT CHANGED";
     m_batchOwnership.reset();
     m_customClaimedThisBatch = false;
+    if (m_renderer) m_renderer->onContextLost();
     m_backendSelection = renderer::BackendSelection();
     m_backendSelection.reason = "GL CONTEXT CHANGED";
+    // The cached GL report belongs to the old context. Drop it and request a
+    // fresh probe for the replacement context.
+    m_glDiagnostics.cache().invalidate();
+    m_automaticProbeGeneration = 0;
     requestAutomaticProbe();
 }
 

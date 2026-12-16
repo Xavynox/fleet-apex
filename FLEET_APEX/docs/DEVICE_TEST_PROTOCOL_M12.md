@@ -147,8 +147,10 @@ Expected: the APEX panel opens over the pause menu.
 
 The reliable way without root comes from the mod's own output.
 
-- The GL diagnostic report's `PLATFORM` line is a FIXED string that says
-  `android arm64/aarch64`. It does NOT prove the ABI. Do not use it as ABI evidence.
+- The GL diagnostic report's `PLATFORM` line names the compile-time architecture:
+  `android arm64/aarch64` on an arm64 build and `android arm32/armeabi-v7a` on an
+  arm32 build. It describes the library build, not the running game process, so
+  do not use it as runtime ABI evidence.
 - The startup log line `Running on Android platform` also does not name the ABI.
 - A benchmark campaign export contains an `architecture` field, which the mod fills from
   the compile-time architecture of the library that is actually loaded. If that field
@@ -249,6 +251,7 @@ Expected report content (the `PLATFORM` line is the important one):
 FLEET APEX - OPENGL ES RUNTIME DIAGNOSTIC
 REPORT TIME: <UTC>
 PLATFORM: android arm64/aarch64 - libGLESv2 via dlopen, libEGL resolved, eglGetCurrentContext=RESOLVED, eglGetCurrentDisplay=RESOLVED, eglGetCurrentSurface=RESOLVED
+(an arm32 build prints android arm32/armeabi-v7a in the same line)
 RUNTIME: <loader status>
 CONTEXT ID: Valid
 CONTEXT: <display>:<context>:<surface>

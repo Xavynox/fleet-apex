@@ -92,6 +92,10 @@ public:
     bool initialize(const GlesApi& api, const GpuCapability& capability,
                     std::string* error = nullptr);
     void shutdown();
+    /// Forget every GL object name without issuing GL calls. Used after a
+    /// context loss: the old names no longer exist, and deleting them in a new
+    /// context could delete live objects that reused the same names.
+    void abandon();
 
     bool ready() const { return m_status == Status::Ready; }
     Status status() const { return m_status; }

@@ -111,6 +111,10 @@ public:
     bool runSmokeTest(std::string* error = nullptr);
 
     void shutdown();
+    /// Forget every GL object name without issuing GL calls. Used when the
+    /// context has already been lost or replaced: the old names belong to that
+    /// context, and deleting them in a new context could delete live objects.
+    void abandon();
 
     bool ready() const { return m_status == Status::Ready; }
     Status status() const { return m_status; }

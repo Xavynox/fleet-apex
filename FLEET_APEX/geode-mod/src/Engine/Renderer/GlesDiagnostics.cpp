@@ -887,6 +887,10 @@ void GlDiagnosticRunner::request() {
 }
 
 void GlDiagnosticRunner::publishFailureLog(const GlContextIdentity& context) {
+    // A failure report describes THIS failed attempt only. Keeping the previous
+    // context's driver strings, limits or capability here would publish data
+    // measured on a context that is gone.
+    m_outcome.report = GlDiagnosticReport();
     GlDiagnosticReport& report = m_outcome.report;
     if (report.platformLine.empty() && m_runtime != nullptr) {
         report.platformLine = m_runtime->platformLine();

@@ -1866,6 +1866,19 @@ void testGlDiagnosticRunnerAndCache() {
     CHECK(runner.cache().contextChanges() == 1);
     CHECK(runner.cache().validFor(runtime.context));
 
+    // A failure after a previous passing report must not keep the old
+    // context's driver strings or capability in the new failure outcome.
+    runner.cache().invalidate();
+    runtime.context.valid = false;
+    runner.request();
+    for (uint32_t frame = 0; frame < kGlMaxContextWaitAttempts; ++frame) {
+        runner.service(nullptr);
+    }
+    CHECK(runner.outcome().state == GlProbeState::TimedOut);
+    CHECK(runner.outcome().report.strings.version.empty());
+    CHECK(runner.outcome().report.strings.renderer.empty());
+    CHECK(!runner.outcome().report.capability.probed);
+
     // An unloaded platform layer refuses with its own reason.
     FakeGlRuntime unloaded;
     unloaded.isLoaded = false;
@@ -3145,6 +3158,68 @@ void testOwnershipStaleGenerationRelease() {
     CHECK(table.exclusivelyOwned(999999, 4));
 }
 
+void testContextLossAbandonsResources() {
+    g_currentTest = "context-loss-abandons-resources";
+    g_mock = MockDriver();
+    RendererCoordinator coordinator;
+    coordinator.beginSession(21);
+    RendererConfig config;
+    config.gpuRendererEnabled = true;
+    coordinator.setConfig(config);
+    coordinator.setCapability(computeCapability());
+    GroupCombinationState group;
+    group.opacity = 0.5f;
+    CHECK(coordinator.onGroupCombinationChanged(1, group));
+    ColorChannelState color;
+    color.opacity = 0.75f;
+    CHECK(coordinator.onColorChannelChanged(2, color));
+    // Above the scheduler's workload threshold, so a healthy frame plans GPU.
+    for (uint32_t i = 1; i <= 2000; ++i) {
+        CHECK(coordinator.registerSprite(
+                  makeDescriptor(i, 11, 0, static_cast<int16_t>(i))) != kInvalidHandle);
+    }
+
+    GlesComputeBackend backend;
+    std::string error;
+    REQUIRE(backend.initialize(makeMockApi(), computeCapability(), &error));
+    coordinator.attachBackend(&backend);
+    backend.setSheetTexture(11, 77);
+    CHECK(coordinator.prepareScene(&error));
+    CHECK(coordinator.planFrame(false).path == ExecutionPath::GpuCompute);
+    coordinator.reportGpuFrame(true);
+    CHECK(coordinator.ownership() == RenderOwnership::GpuOwned);
+
+    const int buffersDeletedBefore = g_mock.buffersDeleted;
+    const int fencesDeletedBefore = g_mock.fencesDeleted;
+    coordinator.onContextLost();
+
+    // Ownership and capability are invalid; the old backend is unusable; NO GL
+    // delete was issued against the lost context.
+    CHECK(coordinator.ownership() == RenderOwnership::InvalidGeneration);
+    CHECK(!coordinator.capabilityProbed());
+    CHECK(!backend.ready());
+    CHECK(g_mock.buffersDeleted == buffersDeletedBefore);
+    CHECK(g_mock.fencesDeleted == fencesDeletedBefore);
+    CHECK(coordinator.dynamic().needsResync());
+    CHECK(!backend.uploadStatic({}, BatchLayout(), &error));
+    CHECK(coordinator.planFrame(false).path == ExecutionPath::Vanilla);
+
+    // A fresh probe and fresh backend recover, and the new backend receives a
+    // full dynamic resync instead of trusting stale delta state.
+    coordinator.setCapability(computeCapability());
+    GlesComputeBackend fresh;
+    REQUIRE(fresh.initialize(makeMockApi(), computeCapability(), &error));
+    coordinator.attachBackend(&fresh);
+    fresh.setSheetTexture(11, 77);
+    CHECK(coordinator.prepareScene(&error));
+    CHECK(!coordinator.dynamic().needsResync());
+    CHECK(fresh.spriteCount() == 2000);
+    const RendererCoordinator::FramePlan plan = coordinator.planFrame(false);
+    CHECK(plan.path == ExecutionPath::GpuCompute);
+    coordinator.reportGpuFrame(true);
+    CHECK(coordinator.ownership() == RenderOwnership::GpuOwned);
+}
+
 void testBackendSelectionCpuReference() {
     std::printf("testBackendSelectionCpuReference\n");
     g_currentTest = "backend-cpu-reference";
@@ -3242,6 +3317,7 @@ int main() {
     RUN_TEST(testBlendCategoryRefinement);
     RUN_TEST(testObserverOverflowCounters);
     RUN_TEST(testOwnershipStaleGenerationRelease);
+    RUN_TEST(testContextLossAbandonsResources);
     RUN_TEST(testBackendSelectionCpuReference);
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

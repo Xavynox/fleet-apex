@@ -81,10 +81,17 @@ void RendererCoordinator::endSession() {
 }
 
 void RendererCoordinator::onContextLost() {
-    if (m_backend != nullptr) m_backend->shutdown();
+    // The old context no longer exists. Forget the old object names without
+    // issuing GL deletes: those names are meaningless in a new context and
+    // could collide with live objects the new context created.
+    if (m_backend != nullptr) m_backend->abandon();
+    m_capability = GpuCapability();
     m_scenePrepared = false;
     m_layout.clear();
     m_referenceOutput.reset();
+    m_lastStaticRevision = 0;
+    m_lastDynamicRevision = 0;
+    if (m_dynamic.hasSession()) m_dynamic.requireResync();
     m_ownership = RenderOwnership::InvalidGeneration;
     m_blocker = "GL CONTEXT LOST - VANILLA RENDERER";
     m_scheduler.reset();
@@ -183,10 +190,13 @@ bool RendererCoordinator::syncDynamicUploads(std::string* error) {
 
     if (hasGroup) {
         const uint32_t count = groupLast - groupFirst + 1;
-        m_groupScratch.resize(count);
+        // The backend indexes the source array by absolute slot (`first + i`),
+        // so the scratch buffer must cover the whole range up to `first + count`.
+        m_groupScratch.assign(static_cast<size_t>(groupFirst) + count, GroupCombinationState());
         for (uint32_t i = 0; i < count; ++i) {
             const GroupCombinationState* g = m_dynamic.groupCombination(groupFirst + i);
-            m_groupScratch[i] = g != nullptr ? *g : GroupCombinationState();
+            m_groupScratch[static_cast<size_t>(groupFirst) + i] =
+                g != nullptr ? *g : GroupCombinationState();
         }
         if (!m_backend->uploadGroups(m_groupScratch.data(), groupFirst + count, groupFirst,
                                      count, error)) {
@@ -195,11 +205,12 @@ bool RendererCoordinator::syncDynamicUploads(std::string* error) {
     }
     if (hasColor) {
         const uint32_t count = colorLast - colorFirst + 1;
-        m_colorScratch.resize(count);
+        m_colorScratch.assign(static_cast<size_t>(colorFirst) + count, ColorChannelState());
         for (uint32_t i = 0; i < count; ++i) {
             const ColorChannelState* c =
                 m_dynamic.colorChannel(static_cast<uint16_t>(colorFirst + i));
-            m_colorScratch[i] = c != nullptr ? *c : ColorChannelState();
+            m_colorScratch[static_cast<size_t>(colorFirst) + i] =
+                c != nullptr ? *c : ColorChannelState();
         }
         if (!m_backend->uploadColors(m_colorScratch.data(), colorFirst + count, colorFirst,
                                      count, error)) {

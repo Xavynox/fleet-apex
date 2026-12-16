@@ -125,7 +125,22 @@ struct GlesLibraryLookup {
     void* (*open)(const char* name) = nullptr;
     void* (*symbol)(void* handle, const char* name) = nullptr;
     const char* (*error)() = nullptr;
+    /// Releases a handle returned by open(). When null, handles cannot be
+    /// closed, so a fake table that omits close() must not expect cleanup.
+    void (*close)(void* handle) = nullptr;
 };
+
+/// Compile-time target architecture label used in the runtime platform line.
+/// Android arm64 builds report "arm64/aarch64"; ARM32 builds report
+/// "arm32/armeabi-v7a". Never returns null.
+const char* glesRuntimeArchitectureLabel();
+
+/// Build the runtime platform line from explicit labels. Exposed so host tests
+/// verify the ARM64 and ARM32 Android labels without an Android build.
+std::string buildGlesRuntimePlatformLine(const char* platform, const char* arch,
+                                         bool eglLibraryResolved, bool eglContextResolved,
+                                         bool eglDisplayResolved, bool eglSurfaceResolved,
+                                         const std::string& notes);
 
 /// The platform implementation. Never returns nullptr.
 std::unique_ptr<IGlesRuntime> createPlatformGlesRuntime();

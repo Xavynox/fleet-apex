@@ -282,6 +282,11 @@ private:
     bool m_shadowDrawnThisFrame = false;
     uint32_t m_glContextGeneration = 1;
     uint64_t m_automaticProbeGeneration = 0;
+    /// Last EGL context identity observed on the render thread. A different
+    /// identity (or a lost context) invalidates every captured GL resource.
+    renderer::GlContextIdentity m_lastGlContext;
+    bool m_glContextSeen = false;
+    bool m_glContextLost = false;
 
     /// Identity of the current (or last finished) capture. Replaced wholesale
     /// by every startBenchmarkCapture(), so a new capture can never inherit the
@@ -338,6 +343,9 @@ private:
 
 public:
     FleetCore();
+    /// Testable constructor: injects the platform GL runtime. Production uses
+    /// the default constructor, which creates the real platform runtime.
+    explicit FleetCore(std::unique_ptr<renderer::IGlesRuntime> runtime);
     ~FleetCore();
 
     // Core lifecycle
@@ -479,6 +487,11 @@ public:
     /// starts, serviced by the render thread, cached per context. It means a
     /// player never has to press a probe button to get an honest answer.
     void requestAutomaticProbe();
+    /// Poll the platform EGL context once on the render thread. When the
+    /// current context differs from the last observed one, or the context is
+    /// lost, this calls onGlContextChanged() and returns true. One EGL query
+    /// per frame; no frame allocation and no GL call.
+    bool pollGlContextChange();
     /// The game's GL context changed or was lost: every captured resource is
     /// dropped and re-detection is requested.
     void onGlContextChanged();

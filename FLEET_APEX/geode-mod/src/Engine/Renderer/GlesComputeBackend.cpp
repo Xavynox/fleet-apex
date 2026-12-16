@@ -571,6 +571,34 @@ void GlesComputeBackend::shutdown() {
     m_api = GlesApi();
 }
 
+void GlesComputeBackend::abandon() {
+    for (uint32_t i = 0; i < m_config.framesInFlight; ++i) m_slots[i] = Slot();
+    m_computeProgram = 0;
+    m_compactProgram = 0;
+    m_drawProgram = 0;
+    m_vao = 0;
+    m_descBuffer = 0;
+    m_groupBuffer = 0;
+    m_colorBuffer = 0;
+    m_batchBuffer = 0;
+    m_smokeBuffer = 0;
+    m_spriteCount = 0;
+    m_batchCount = 0;
+    m_frameOpen = false;
+    m_requiredSheets = 0;
+    m_boundSheets = 0;
+    for (uint32_t i = 0; i < 64; ++i) m_sheetTextures[i] = 0;
+    m_staticRevision = 0;
+    m_layoutRevision = 0;
+    m_batchSheets.clear();
+    m_batchBlends.clear();
+    m_batchCounts.clear();
+    m_batchFirst.clear();
+    m_status = Status::NotInitialized;
+    m_lastError = "GL CONTEXT LOST";
+    m_api = GlesApi();
+}
+
 bool GlesComputeBackend::uploadStatic(const std::vector<SpriteDescriptor>& descriptors,
                                       const BatchLayout& layout, std::string* error) {
     if (m_status != Status::Ready) {

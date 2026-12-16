@@ -11,6 +11,8 @@
  *   - missing GL entry points and the eglGetProcAddress fallback,
  *   - a resolved EGL query that reports "no context current",
  *   - independent handles per runtime instance,
+ *   - handle close on destruction and after partial load failures,
+ *   - the Android ARM64 and ARM32 platform-line labels,
  *   - the unchanged non-Android default factory.
  *
  * Scope: loader logic only. No real library, driver, GL call or Android device
@@ -80,7 +82,10 @@ struct FakeLoaderState {
     bool eglDisplaySymbol = true;
     bool eglProcAddressSymbol = true;
     bool eglProcReturnsGl = false;
+    bool glesClosed = false;
+    bool eglClosed = false;
     int openCalls = 0;
+    int closeCalls = 0;
     int symbolCalls = 0;
     int lastSurfaceAttribute = 0;
     void* currentContext = nullptr;
@@ -162,6 +167,12 @@ void* fakeSymbol(void* handle, const char* name) {
     return nullptr;
 }
 
+void fakeClose(void* handle) {
+    ++g_fake.closeCalls;
+    if (handle == g_fake.glesHandle) g_fake.glesClosed = true;
+    if (handle == g_fake.eglHandle) g_fake.eglClosed = true;
+}
+
 const char* fakeError() {
     return "fake: library not found";
 }
@@ -171,6 +182,7 @@ GlesLibraryLookup fakeLookup() {
     lookup.open = &fakeOpen;
     lookup.symbol = &fakeSymbol;
     lookup.error = &fakeError;
+    lookup.close = &fakeClose;
     return lookup;
 }
 
@@ -193,9 +205,11 @@ void testResolvedRuntime() {
     CHECK(g_fake.openCalls == 2);
     CHECK(g_fake.symbolCalls > 0);
     CHECK(runtime->platformLine() ==
-          "android arm64/aarch64 - libGLESv2 via dlopen, libEGL resolved, "
+          std::string("host ") + glesRuntimeArchitectureLabel() +
+          " - libGLESv2 via dlopen, libEGL resolved, "
           "eglGetCurrentContext=RESOLVED, eglGetCurrentDisplay=RESOLVED, "
           "eglGetCurrentSurface=RESOLVED");
+    CHECK(g_fake.closeCalls == 0);
 
     const GlContextIdentity identity = runtime->currentContext();
     CHECK(identity.valid);
@@ -220,9 +234,14 @@ void testMissingLibrary() {
     CHECK(!runtime->currentContext().valid);
     CHECK(runtime->api().GetString == nullptr);
     CHECK(runtime->platformLine() ==
-          "android - LIBNOTFOUND: could not dlopen libGLESv2.so "
+          "host - LIBNOTFOUND: could not dlopen libGLESv2.so "
           "(fake: library not found)");
     CHECK(g_fake.openCalls == 2);
+    // Partial failure cleanup: the EGL handle opened before the failure was
+    // closed immediately, and libGLESv2 was never opened.
+    CHECK(g_fake.closeCalls == 1);
+    CHECK(g_fake.eglClosed);
+    CHECK(!g_fake.glesClosed);
 
     // A lookup with no open function cannot load anything either.
     GlesLibraryLookup empty;
@@ -302,7 +321,11 @@ void testMissingGlEntryPointsAndProcFallback() {
     CHECK(noGetString->loadStatus() ==
           "ENTRY POINTS MISSING: glGetString or glGetIntegerv unresolved");
     CHECK(contains(noGetString->platformLine(),
-                   "android - ENTRY POINTS MISSING"));
+                   "host - ENTRY POINTS MISSING"));
+    // Failed resolution closes both handles it opened.
+    CHECK(g_fake.closeCalls == 2);
+    CHECK(g_fake.glesClosed);
+    CHECK(g_fake.eglClosed);
 
     resetFake();
     g_fake.getIntegerv = false;
@@ -387,6 +410,59 @@ void testInstancesAreIndependent() {
     CHECK(second->api().GetString == nullptr);
 }
 
+void testArchitectureLabels() {
+    g_currentTest = "android architecture labels";
+    // The same line builder the adapter uses, given both Android ABI labels.
+    const std::string arm64 = buildGlesRuntimePlatformLine(
+        "android", "arm64/aarch64", true, true, true, true, std::string());
+    CHECK(arm64 ==
+          "android arm64/aarch64 - libGLESv2 via dlopen, libEGL resolved, "
+          "eglGetCurrentContext=RESOLVED, eglGetCurrentDisplay=RESOLVED, "
+          "eglGetCurrentSurface=RESOLVED");
+    const std::string arm32 = buildGlesRuntimePlatformLine(
+        "android", "arm32/armeabi-v7a", true, true, true, true, std::string());
+    CHECK(arm32 ==
+          "android arm32/armeabi-v7a - libGLESv2 via dlopen, libEGL resolved, "
+          "eglGetCurrentContext=RESOLVED, eglGetCurrentDisplay=RESOLVED, "
+          "eglGetCurrentSurface=RESOLVED");
+    CHECK(arm64.find("arm64/aarch64") != std::string::npos);
+    CHECK(arm32.find("arm32/armeabi-v7a") != std::string::npos);
+    CHECK(arm64 != arm32);
+    // The compile-time label is one of the known architecture strings.
+    const std::string hostLabel = glesRuntimeArchitectureLabel();
+    CHECK(hostLabel == "arm64/aarch64" || hostLabel == "arm32/armeabi-v7a" ||
+          hostLabel == "x86_64" || hostLabel == "x86" || hostLabel == "unknown-arch");
+}
+
+void testHandleOwnershipAndCleanup() {
+    g_currentTest = "handle ownership and cleanup";
+    resetFake();
+    g_fake.currentContext = reinterpret_cast<void*>(0x5001);
+    {
+        std::unique_ptr<IGlesRuntime> runtime =
+            createPlatformGlesRuntime(fakeLookup());
+        REQUIRE(runtime != nullptr);
+        CHECK(runtime->loaded());
+        CHECK(g_fake.closeCalls == 0);
+    }
+    // Destruction closes both handles exactly once.
+    CHECK(g_fake.closeCalls == 2);
+    CHECK(g_fake.glesClosed);
+    CHECK(g_fake.eglClosed);
+
+    // A lookup without close() still works; it simply cannot be cleaned up.
+    resetFake();
+    {
+        GlesLibraryLookup lookup = fakeLookup();
+        lookup.close = nullptr;
+        std::unique_ptr<IGlesRuntime> runtime =
+            createPlatformGlesRuntime(lookup);
+        REQUIRE(runtime != nullptr);
+        CHECK(runtime->loaded());
+    }
+    CHECK(g_fake.closeCalls == 0);
+}
+
 void testDefaultFactoryOnHost() {
     g_currentTest = "default factory stays unavailable on host";
     resetFake();
@@ -409,6 +485,8 @@ int main() {
     std::printf("FLEET APEX v0.7.10 platform GLES runtime loader tests\n\n");
 
     testResolvedRuntime();
+    testArchitectureLabels();
+    testHandleOwnershipAndCleanup();
     testMissingLibrary();
     testMissingEglLibraryAndSymbols();
     testMissingGlEntryPointsAndProcFallback();

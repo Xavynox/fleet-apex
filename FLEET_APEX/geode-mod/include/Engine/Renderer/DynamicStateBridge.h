@@ -119,6 +119,12 @@ public:
     /// True when an overflow invalidated the delta stream. While set, the
     /// caller must resynchronize before trusting any delta.
     bool needsResync() const { return m_needsResync; }
+    /// Force a full resynchronization, e.g. after a GL context replacement
+    /// where the new backend has no dynamic buffers yet.
+    void requireResync() {
+        m_pending.clear();
+        m_needsResync = true;
+    }
     void clearResync();
 
     uint64_t overflowCount() const { return m_overflowCount; }

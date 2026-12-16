@@ -298,6 +298,15 @@ class $modify(APEXDirector, CCDirector) {
     void drawScene() {
         // A new frame: the per-frame processing budgets start fresh.
         g_renderBudget.beginFrame();
+        // Detect a GL context replacement or loss before any captured batch
+        // resource is used. One EGL query per frame, no GL call, no allocation.
+        if (g_core && g_core->isReady()) {
+            try {
+                g_core->pollGlContextChange();
+            } catch (...) {
+                log::warn("FLEET APEX: GL context check failed; continuing on vanilla");
+            }
+        }
         // v0.7.8: one record buffer per frame. A no-op unless batch observation
         // is enabled, so the default installation pays one branch.
         if (g_core && g_core->isReady()) g_core->beginBatchFrame();
