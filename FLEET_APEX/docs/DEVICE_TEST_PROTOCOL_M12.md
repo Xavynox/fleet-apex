@@ -104,28 +104,29 @@ Copy this table into your notes and fill it in before T1.
 
 ### 1.1 Install the correct package
 
-Download the CI artifact `fleet-apex-v0.7.10-android64` (workflow `.github/workflows/build.yml`,
-job `build-android64`, upload name at line 909). It holds one `.geode` package and one
-`.sha256` file.
+Download the CI artifact `fleet-apex-v0.7.10-android64` from CI run #147
+(`49682368309`, commit `729fa0f`) in workflow `.github/workflows/build.yml`, job
+`build-android64` (upload name at line 968). It holds `xavynox.fleet-apex.geode` and
+`xavynox.fleet-apex.geode.sha256`.
 
 Install the `.geode` file from that archive. Do not install the `android32` package on this
 phone.
 
-The package file name is expected to be `xavynox.fleet-apex.geode`
-(`docs/RELEASE_NOTES_V0.7.5-beta.1.md:52` and `:91` name the package for the v0.7.5 build).
-The exact file name of the v0.7.10 package: UNVERIFIED, because no v0.7.10 artifact exists
-in this repository yet.
+The package file name is `xavynox.fleet-apex.geode`.
 
-The package must have this SHA-256:
+The arm64 package from run #147 has size `1,451,615` bytes and must have this SHA-256:
 
 ```
-5b6dc311584b6f8c290e2f3506ce2c7503b939621acc5bed215fb1c8dac77393
+f388d9cc57a3cb0e5d26572a20eeeed53cea63e6dadc3f2ae1bba0b835ecbd4a
 ```
+
+The arm32 package from the same run has SHA-256
+`c4f1822101b456fd4e765dc8ae47e25e224fed010e93928a192bb6f39e93c51c`.
 
 Read the hash on the phone with any hash app, or read the `.sha256` file inside the archive,
-and write the value in your notes. This hash was given by the work order and was NOT
-reproduced here: there is no v0.7.10 build artifact to compare against. If your value
-differs, stop and report both values. Do not continue with a package you cannot identify.
+and write the value in your notes. These values were measured from the CI run #147
+artifacts. If your value differs, stop and report both values. Do not continue with a
+package you cannot identify.
 
 The game must be Geometry Dash `2.2081`. Another version is not a supported target for this
 test.
@@ -149,8 +150,10 @@ The reliable way without root comes from the mod's own output.
 
 - The GL diagnostic report's `PLATFORM` line names the compile-time architecture:
   `android arm64/aarch64` on an arm64 build and `android arm32/armeabi-v7a` on an
-  arm32 build. It describes the library build, not the running game process, so
-  do not use it as runtime ABI evidence.
+  arm32 build. The Galaxy M12 arm64 test must show `android arm64/aarch64`; any
+  `android arm32/armeabi-v7a` label means the wrong package is installed. It describes
+  the library build, not the running game process, so do not use it as runtime ABI
+  evidence.
 - The startup log line `Running on Android platform` also does not name the ABI.
 - A benchmark campaign export contains an `architecture` field, which the mod fills from
   the compile-time architecture of the library that is actually loaded. If that field
@@ -653,9 +656,10 @@ This section is for the maintainer. The tester does not need it.
   `src/Engine/Renderer/GlesDiagnostics.cpp:181-186`.
 - `contextChanges()` is a cache counter read only by tests; it is not written to the report
   and has no UI row. `include/Engine/Renderer/GlesDiagnostics.h:256`.
-- `PLATFORM` line is a fixed literal plus entry-point states:
-  `src/Engine/Renderer/PlatformGlesRuntime.cpp:85-104` (literal at `:87`, surface entry
-  point at `:95`).
+- `PLATFORM` line is built from the platform label plus
+  `glesRuntimeArchitectureLabel()` (`android arm64/aarch64` or
+  `android arm32/armeabi-v7a`) and the EGL entry-point states:
+  `src/Engine/Renderer/PlatformGlesRuntime.cpp:331-365` and `:95-99`.
 - Dashboard rows and buttons: `src/UI/PerformanceDashboard.cpp:2111-2117` (rows),
   `:2128-2131` (`RUN GL PROBE`, `EXPORT LOG`).
 

@@ -1,16 +1,19 @@
 # FLEET APEX v0.7.10 - Galaxy M12 quick card
 
 One page. Full detail: `docs/DEVICE_TEST_PROTOCOL_M12.md`.
-Build: `fleet-apex-v0.7.10-android64`, SHA-256
-`5b6dc311584b6f8c290e2f3506ce2c7503b939621acc5bed215fb1c8dac77393`.
+Install handoff: `docs/DEVICE_TEST_HANDOFF_M12_RUN147.md`.
+Source: CI run #147 (`49682368309`), commit `729fa0f`, artifact
+`fleet-apex-v0.7.10-android64`.
+Package: `xavynox.fleet-apex.geode`, SHA-256
+`f388d9cc57a3cb0e5d26572a20eeeed53cea63e6dadc3f2ae1bba0b835ecbd4a`.
 Geometry Dash must be `2.2081`. No root. No PC.
 
 ---
 
 ## T0 - Reach the files (do this first, stop if it fails)
 
-1. Install the `.geode` from the CI archive. Read its SHA-256 and write it down. Stop if it
-   differs from the value above.
+1. Install the `.geode` from the CI run #147 archive. Read its SHA-256 and write it down.
+   Stop if it differs from the value above.
 2. Open a file manager with "All files access". Go to
    `/storage/emulated/0/Android/media/com.geode.launcher/`.
    - mod save folder: `save/geode/mods/xavynox.fleet-apex/`
@@ -29,8 +32,10 @@ Every dashboard row you cannot show on a file: take a screenshot.
 3. Tap `RUN GL PROBE` once. Watch `GL PROBE` for 10 seconds. Note each value.
 4. Wait for `COMPLETE`, `FAILED` or `TIMED_OUT`. Then tap `EXPORT LOG`.
 5. Copy `gl-diagnostics/fleet-gl-diagnostics.txt` to your copy folder as `T1-cold.txt`.
-6. In the file, check `CONTEXT CURRENT: 1`, `RESULT:`, `REPORT TIME:` and
-   `PLATFORM: ... eglGetCurrentContext=RESOLVED`.
+6. In the file, check `CONTEXT CURRENT: 1`, `RESULT:`, `REPORT TIME:` and the
+   `PLATFORM:` line. The arm64 package must show `android arm64/aarch64`; the arm32
+   package shows `android arm32/armeabi-v7a`. Also check
+   `eglGetCurrentContext=RESOLVED`.
 7. PASS: a final state is reached and the file exists. FAIL: the probe waits more than 10
    seconds, or no file appears and no failure text appears.
 
