@@ -44,7 +44,17 @@ GeodePreferenceStore& store() {
 } // namespace
 
 void loadPreferencesFromMod(bool defaultHudVisible) {
-    const Preferences loaded = loadPreferences(store(), defaultHudVisible);
+    PreferenceMigration migration;
+    const Preferences loaded =
+        loadPreferencesWithMigration(store(), defaultHudVisible, &migration);
+    if (migration.futureVersion || migration.corruptVersion) {
+        geode::log::warn("FLEET APEX UI preferences: schema version {} was backed up "
+                         "(backup={}); safe defaults loaded",
+                         migration.fromVersion, migration.backedUpVersion);
+    } else if (migration.migrated) {
+        geode::log::info("FLEET APEX UI preferences: schema migrated {} -> {}",
+                         migration.fromVersion, migration.toVersion);
+    }
     setCurrent(loaded);
     geode::log::info("FLEET APEX UI preferences: hud={} anchor={} graph={} level={} engine={} rate={}Hz",
                      loaded.hudVisible, static_cast<int>(loaded.hudAnchor), loaded.showGraph,
@@ -53,9 +63,15 @@ void loadPreferencesFromMod(bool defaultHudVisible) {
 
 void persistPreferences(const Preferences& prefs, bool particleBudgetExecutable) {
     Preferences clean = sanitise(prefs);
-    savePreferences(store(), clean, particleBudgetExecutable);
     // The store refused the consent, so the in-memory value must agree with it.
     if (!particleBudgetExecutable) clean.particleBudgetEnabled = false;
+    const PreferenceSaveResult result =
+        savePreferences(store(), clean, particleBudgetExecutable);
+    if (!result.ok) {
+        // Keep the previous in-memory state when the save was refused.
+        geode::log::warn("FLEET APEX UI preferences: save refused: {}", result.reason);
+        return;
+    }
     setCurrent(clean);
 }
 

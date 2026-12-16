@@ -169,6 +169,7 @@ set(APEX_PRESENTATION_SOURCES
     src/UI/UIPreferences.cpp
     src/UI/EngineView.cpp
     src/UI/UIInteraction.cpp
+    src/UI/DashboardShell.cpp
 )
 
 set(APEX_PRESENTATION_HEADERS
@@ -176,6 +177,9 @@ set(APEX_PRESENTATION_HEADERS
     include/UI/UIPreferences.h
     include/UI/EngineView.h
     include/UI/UIInteraction.h
+    include/UI/DashboardShell.h
+    include/UI/FeatureStatus.h
+    include/UI/MetricValue.h
 )
 
 # Mod sources - includes Geode-dependent files

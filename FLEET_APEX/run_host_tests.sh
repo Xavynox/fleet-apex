@@ -62,6 +62,10 @@ run_suite adaptive "src/Engine/Profiler.cpp src/Engine/LevelAnalyzer.cpp src/Eng
 run_suite pipeline "$CORE" tests/pipeline_integration_tests.cpp
 run_suite ui_presentation "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp src/UI/UIInteraction.cpp" tests/ui_presentation_tests.cpp
 run_suite ui_interaction "src/UI/UIInteraction.cpp" tests/ui_interaction_tests.cpp
+# v0.8: versioned preference schema, migration, corruption and future-version guard.
+run_suite preference_schema "src/UI/UIPreferences.cpp src/Engine/ParticleBudget.cpp" tests/preference_schema_tests.cpp
+# v0.8: phone-first dashboard shell, shared feature status and shared metric value.
+run_suite ui_shell "src/UI/DashboardShell.cpp src/UI/UIPreferences.cpp src/Engine/ParticleBudget.cpp" tests/ui_shell_tests.cpp
 run_suite observability "$CORE src/UI/Presentation.cpp src/UI/UIPreferences.cpp src/UI/EngineView.cpp" tests/observability_tests.cpp
 run_suite hotfix "src/Engine/OptimizationLayer.cpp src/Engine/ThermalSource.cpp src/Engine/ThermalProbe.cpp" tests/hotfix_performance_tests.cpp
 run_suite benchmark_recorder "src/Engine/BenchmarkRecorder.cpp" tests/benchmark_recorder_tests.cpp

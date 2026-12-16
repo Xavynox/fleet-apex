@@ -7,7 +7,83 @@ namespace ui {
 
 namespace {
 Preferences g_current;
+
+/// Record the stored values under the backup prefix before a future or
+/// invalid schema is left untouched. The originals are never modified.
+void backupKnownPreferences(PreferenceStore& store) {
+    const std::string prefix = std::string(kKeySchemaBackup) + ".";
+    auto backupBool = [&](const char* key, bool fallback) {
+        store.setInt(prefix + key, store.getBool(key, fallback) ? 1 : 0);
+    };
+    auto backupInt = [&](const char* key, int fallback) {
+        store.setInt(prefix + key, store.getInt(key, fallback));
+    };
+    backupInt(kKeySchemaVersion, 0);
+    backupBool(kKeyHudVisible, false);
+    backupInt(kKeyHudAnchor, 0);
+    backupBool(kKeyGraphVisible, true);
+    backupBool(kKeyLevelDetails, true);
+    backupBool(kKeyEngineStatus, true);
+    backupInt(kKeyRefreshHz, 2);
+    backupBool(kKeyParticleBudgetEnabled, false);
+    backupInt(kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudget));
+    backupInt(kKeyBenchmarkPreset, kDefaultBenchmarkPreset);
+    backupInt(kKeyTargetFps, 60);
+    backupInt(kKeyOperatingMode, static_cast<int>(kDefaultOperatingMode));
+    backupBool(kKeySpriteFastPath, false);
+    backupBool(kKeyDiagnosticsWorkload, true);
+    backupInt(kKeyDashboardSection, 0);
+    backupBool(kKeyAdvancedDiagnostics, false);
+}
 } // namespace
+
+Preferences defaultPreferences(bool defaultHudVisible) {
+    Preferences prefs;
+    prefs.hudVisible = defaultHudVisible;
+    return sanitise(prefs);
+}
+
+PreferenceMigration migratePreferenceSchema(PreferenceStore& store) {
+    PreferenceMigration result;
+    const int stored = store.getInt(kKeySchemaVersion, 0);
+    result.fromVersion = stored;
+
+    // A newer build wrote this save. Back it up, never overwrite it, and let
+    // the caller load safe defaults.
+    if (stored > kPreferenceSchemaVersion) {
+        result.futureVersion = true;
+        result.backedUpVersion = stored;
+        backupKnownPreferences(store);
+        store.setInt(kKeySchemaBackup, stored);
+        return result;
+    }
+    // A negative version is corrupt. Keep a backup and load safe defaults.
+    if (stored < 0) {
+        result.corruptVersion = true;
+        result.backedUpVersion = stored;
+        backupKnownPreferences(store);
+        store.setInt(kKeySchemaBackup, stored);
+        return result;
+    }
+
+    // No stored version is the original unversioned key set: treat it as
+    // version 1. Every step is explicit so a later schema adds one more branch.
+    int version = stored == 0 ? kPreferenceLegacyUnversionedVersion : stored;
+    if (version < kPreferenceSchemaVersion) {
+        for (int v = version; v < kPreferenceSchemaVersion; ++v) {
+            if (v == 1) {
+                // v1 -> v2: add the dashboard section and advanced toggle with
+                // their safe defaults. Existing v1 keys are left untouched.
+                const Preferences defaults;
+                store.setInt(kKeyDashboardSection, defaults.dashboardSection);
+                store.setBool(kKeyAdvancedDiagnostics, defaults.advancedDiagnostics);
+            }
+        }
+        result.migrated = true;
+        store.setInt(kKeySchemaVersion, kPreferenceSchemaVersion);
+    }
+    return result;
+}
 
 Preferences sanitise(const Preferences& prefs) {
     Preferences out = prefs;
@@ -54,6 +130,11 @@ Preferences sanitise(const Preferences& prefs) {
     // corrupt save must never opt a player into diagnostic or experimental work.
     out.operatingMode =
         sanitiseOperatingMode(static_cast<int>(out.operatingMode));
+    // An invalid saved section falls back to the Overview default.
+    if (out.dashboardSection < 0 ||
+        out.dashboardSection >= kPreferenceDashboardSectionCount) {
+        out.dashboardSection = 0;
+    }
     return out;
 }
 
@@ -84,7 +165,16 @@ std::string targetFpsName(int fps) {
     return std::to_string(sanitiseTargetFps(fps)) + " FPS";
 }
 
-Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
+Preferences loadPreferencesWithMigration(PreferenceStore& store, bool defaultHudVisible,
+                                         PreferenceMigration* migration) {
+    const PreferenceMigration result = migratePreferenceSchema(store);
+    if (migration) *migration = result;
+    // A future or corrupt schema loads safe defaults and never trusts values
+    // written by another schema version.
+    if (result.futureVersion || result.corruptVersion) {
+        return defaultPreferences(defaultHudVisible);
+    }
+
     Preferences prefs;
     prefs.hudVisible = store.getBool(kKeyHudVisible, defaultHudVisible);
     prefs.hudAnchor = static_cast<HudAnchor>(store.getInt(kKeyHudAnchor, 0));
@@ -106,11 +196,24 @@ Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
     // A missing key is not consent.
     prefs.spriteFastPathEnabled = store.getBool(kKeySpriteFastPath, false);
     prefs.diagnosticsWorkloadReduction = store.getBool(kKeyDiagnosticsWorkload, true);
+    prefs.dashboardSection = store.getInt(kKeyDashboardSection, 0);
+    prefs.advancedDiagnostics = store.getBool(kKeyAdvancedDiagnostics, false);
     return sanitise(prefs);
 }
 
-void savePreferences(PreferenceStore& store, const Preferences& prefs,
-                     bool particleBudgetExecutable) {
+Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible) {
+    return loadPreferencesWithMigration(store, defaultHudVisible, nullptr);
+}
+
+PreferenceSaveResult savePreferences(PreferenceStore& store, const Preferences& prefs,
+                                     bool particleBudgetExecutable) {
+    // Refuse to overwrite a save from a newer schema. The stored values stay
+    // exactly as they were; the caller learns why nothing was written.
+    const int storedVersion = store.getInt(kKeySchemaVersion, 0);
+    if (storedVersion > kPreferenceSchemaVersion) {
+        return {false,
+                "saved preferences use a newer schema; nothing was overwritten"};
+    }
     Preferences clean = sanitise(prefs);
     // A build with no verified hook must not persist consent it cannot honour.
     if (!particleBudgetExecutable) clean.particleBudgetEnabled = false;
@@ -127,6 +230,10 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs,
     store.setInt(kKeyOperatingMode, operatingModeValue(clean.operatingMode));
     store.setBool(kKeySpriteFastPath, clean.spriteFastPathEnabled);
     store.setBool(kKeyDiagnosticsWorkload, clean.diagnosticsWorkloadReduction);
+    store.setInt(kKeyDashboardSection, clean.dashboardSection);
+    store.setBool(kKeyAdvancedDiagnostics, clean.advancedDiagnostics);
+    store.setInt(kKeySchemaVersion, kPreferenceSchemaVersion);
+    return {true, std::string()};
 }
 
 HudAnchor nextAnchor(HudAnchor anchor) {

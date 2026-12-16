@@ -114,6 +114,14 @@ struct Preferences {
     /// reports one and otherwise uses this explicit selection. It is never
     /// silently assumed to be 60: the value travels into the capture config.
     int targetFps = 60;
+
+    /// v0.8 preference schema version 2 fields.
+    /// The last dashboard section selected (0..5, Overview first). Navigation
+    /// state only; it never affects gameplay.
+    int dashboardSection = 0;
+    /// Advanced diagnostics are opt-in and off by default. Turning this on
+    /// reveals extra detail; it never grants consent or changes a preset.
+    bool advancedDiagnostics = false;
 };
 
 /// Every stored refresh rate must be one of these; anything else is clamped to
@@ -136,7 +144,17 @@ constexpr int kTargetFpsOptionCount = 4;
 constexpr int kMinTargetFps = 30;
 constexpr int kMaxTargetFps = 120;
 
+/// Preference schema version. Version 1 is the original unversioned key set.
+/// Version 2 adds the dashboard section and the advanced diagnostics toggle.
+constexpr int kPreferenceSchemaVersion = 2;
+constexpr int kPreferenceLegacyUnversionedVersion = 1;
+constexpr int kPreferenceDashboardSectionCount = 6;
+
 /// Saved-value keys. Stable, because they are persisted on players' devices.
+constexpr char kKeySchemaVersion[] = "fleet-apex.schema.version";
+constexpr char kKeySchemaBackup[] = "fleet-apex.schema.backup";
+constexpr char kKeyDashboardSection[] = "fleet-apex.ui.section";
+constexpr char kKeyAdvancedDiagnostics[] = "fleet-apex.ui.advancedDiagnostics";
 constexpr char kKeyHudVisible[] = "fleet-apex.hud.visible";
 constexpr char kKeyHudAnchor[] = "fleet-apex.hud.anchor";
 constexpr char kKeyGraphVisible[] = "fleet-apex.ui.graph";
@@ -162,21 +180,58 @@ public:
     virtual void setInt(const std::string& key, int value) = 0;
 };
 
+/// What the schema migration did during a load. Shown in logs and tests so an
+/// upgrade, a legacy save and a future save are never confused.
+struct PreferenceMigration {
+    /// Stored schema version before migration; 0 means no version was saved.
+    int fromVersion = 0;
+    int toVersion = kPreferenceSchemaVersion;
+    bool migrated = false;
+    /// True when the stored version is newer than this build understands.
+    bool futureVersion = false;
+    /// True when the stored version was negative or otherwise invalid.
+    bool corruptVersion = false;
+    /// The backed-up version value, or 0 when no backup was written.
+    int backedUpVersion = 0;
+};
+
+/// Result of a save attempt. A refused save never changes stored values.
+struct PreferenceSaveResult {
+    bool ok = true;
+    std::string reason;
+};
+
 /// Clamp every field into its supported range.
 Preferences sanitise(const Preferences& prefs);
+
+/// Fresh-install defaults: Lightweight mode, every experimental feature off,
+/// no renderer or diagnostic consent. `hudVisible` comes from the existing
+/// project configuration default.
+Preferences defaultPreferences(bool defaultHudVisible);
+
+/// Run the versioned schema migration. Unversioned saves are treated as
+/// version 1 and upgraded step by step. A future or invalid version is backed
+/// up and never overwritten; the caller then loads safe defaults.
+PreferenceMigration migratePreferenceSchema(PreferenceStore& store);
 
 /// Read preferences. `defaultHudVisible` is used only when no value was saved,
 /// so the project's existing configuration default is preserved exactly.
 Preferences loadPreferences(PreferenceStore& store, bool defaultHudVisible);
 
-/// Write preferences after sanitising them.
+/// Same as loadPreferences, and reports what the migration did.
+Preferences loadPreferencesWithMigration(PreferenceStore& store, bool defaultHudVisible,
+                                         PreferenceMigration* migration);
+
+/// Write preferences after sanitising them, stamped with the current schema
+/// version. A save from a future schema is refused so newer data is never
+/// overwritten; the reason says why.
 ///
 /// `particleBudgetExecutable` says whether this build has a verified particle
 /// creation hook. When it is false the saved consent is forced to false, so an
 /// Android install can never persist an opt-in that no code can execute. The
 /// default keeps the existing call sites (and host tests) unchanged.
-void savePreferences(PreferenceStore& store, const Preferences& prefs,
-                     bool particleBudgetExecutable = true);
+PreferenceSaveResult savePreferences(PreferenceStore& store, const Preferences& prefs,
+                                     bool particleBudgetExecutable = true);
 
 /// Cycle helpers for the cyclical controls.
 HudAnchor nextAnchor(HudAnchor anchor);

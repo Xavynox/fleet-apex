@@ -630,6 +630,34 @@ jobs:
             echo "on a device and the rendered popup are NOT covered and not claimed."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      - name: Build and run preference schema tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # v0.8 preference schema: fresh install defaults, legacy v1 migration,
+          # per-key corruption fallback, future-version backup guard and restore
+          # defaults. In-memory store only; no Geode saved-value or device I/O.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/UI/UIPreferences.cpp src/Engine/ParticleBudget.cpp \
+            tests/preference_schema_tests.cpp \
+            -o "${RUNNER_TEMP}/preference_schema_tests"
+          "${RUNNER_TEMP}/preference_schema_tests"
+
+      - name: Build and run dashboard shell tests
+        working-directory: ${{ env.MOD_PATH }}
+        run: |
+          set -euo pipefail
+          # v0.8 phone-first shell model: six-section touch navigation, refresh
+          # budget (2 Hz default, 4 Hz max), touch-target formula, screen matrix
+          # layout, shared feature status model and shared metric value type.
+          # Pure model and geometry only; no rendering or touch delivery.
+          g++ -std=c++17 -Wall -Wextra -Werror -Iinclude -Iinclude/Engine -Iinclude/UI \
+            src/UI/DashboardShell.cpp src/UI/UIPreferences.cpp \
+            src/Engine/ParticleBudget.cpp \
+            tests/ui_shell_tests.cpp \
+            -o "${RUNNER_TEMP}/ui_shell_tests"
+          "${RUNNER_TEMP}/ui_shell_tests"
+
   # ---------------------------------------------------------------------------
   # Stage 4B observability tests.
   #
