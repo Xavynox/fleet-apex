@@ -64,9 +64,15 @@
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
 
+#include <Bismuth/renderer/Renderer.hpp>
+#include <Bismuth/common.hpp>
+
 using namespace geode::prelude;
 using namespace cocos2d;
 using namespace fleetapex;
+
+// Global Bismuth renderer instance
+static Ref<Renderer> g_bismuthRenderer;
 
 // Global state
 static std::unique_ptr<FleetCore> g_core = nullptr;
@@ -135,9 +141,26 @@ $on_mod(Loaded) {
         config.enableParticleBudget = false;
         config.enableGpuBatchFilter = false;
         config.enableGpuParticleRenderAssist = false;
+        config.enableBismuthRenderer = Mod::get()->getSettingValue<bool>("bismuth_enabled");
+
+        // Load saved particle-budget preferences before creating the engine, so
+        // a player's explicit choice persists across game restarts and mod reloads.
+        // The fresh-install default is OFF (config.enableParticleBudget = false);
+        // a saved value always wins.
+        bool particleBudgetEnabled = false;
+        size_t particleBudgetCap = 1500;
+        ui::loadParticleBudgetFromMod(particleBudgetEnabled, particleBudgetCap);
 
         g_core = std::make_unique<FleetCore>();
         g_core->setConfig(config);
+        // Reconcile the saved particle-budget choice with the engine. On
+        // unsupported platforms (Android/Windows) FleetCore::available() returns
+        // false, so apply() is a no-op and the setting stays off.
+        if (particleBudgetEnabled) {
+            config.enableParticleBudget = true;
+            config.particleBudget = particleBudgetCap;
+            g_core->setConfig(config);
+        }
         // The GPU timer is measurement only: it never applies an optimisation
         // and reports unavailable until a verified platform backend exists.
         g_core->setGpuTimerRing(&g_gpuTimer);
@@ -553,6 +576,16 @@ class $modify(APEXPlayLayer, PlayLayer) {
             auto* hud = PerformanceHUD::attachTo(this, g_core.get());
             log::info("{} gameplay: HUD attach requested -> {} (visible={})", kUiLog,
                       hud ? "attached" : "not attached", hud != nullptr && hud->isVisible());
+
+            // Create Bismuth renderer if enabled
+            if (g_core->getConfig().enableBismuthRenderer && !g_bismuthRenderer) {
+                g_bismuthRenderer = Renderer::create(this, m_objects);
+                if (g_bismuthRenderer) {
+                    log::info("{} gameplay: Bismuth renderer created", kUiLog);
+                } else {
+                    log::warn("{} gameplay: Bismuth renderer creation failed", kUiLog);
+                }
+            }
         } catch (...) {
             log::warn("FLEET APEX: level session setup failed; analysis skipped for this level");
         }
@@ -576,6 +609,7 @@ class $modify(APEXPlayLayer, PlayLayer) {
     void onQuit() {
         log::info("{} gameplay: PlayLayer::onQuit (HUD detach)", kUiLog);
         PerformanceHUD::detach();
+        g_bismuthRenderer = nullptr;
         if (g_core && g_core->isReady()) {
             try {
                 g_core->onLevelExit();

@@ -260,12 +260,19 @@ struct EngineView {
     bool autoOptimizationEnabled = false;
     bool cpuLiberationEnabled = false;
     bool gpuAssistEnabled = false;
+    bool particleBudgetEnabled = false;
 
     /// Implementation status reported by the engine itself. NOT config flags:
     /// false means the subsystem has no actuation code at all, so the interface
     /// can say NOT IMPLEMENTED from the engine instead of assuming it.
     bool cpuLiberationImplemented = false;
     bool gpuAssistImplemented = false;
+    bool particleBudgetImplemented = false;
+    bool particleBudgetActive = false;
+    size_t particleBudgetCap = 0;
+    size_t particleBudgetSystemsClamped = 0;
+    uint64_t particleBudgetRequestedTotal = 0;
+    uint64_t particleBudgetEffectiveTotal = 0;
 
     /// Live actuation state, built from the engine's OptimizationLayer.
     OptimizationView optimization;

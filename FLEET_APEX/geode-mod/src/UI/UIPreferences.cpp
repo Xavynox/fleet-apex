@@ -56,6 +56,26 @@ void savePreferences(PreferenceStore& store, const Preferences& prefs) {
     store.setInt(kKeyRefreshHz, clean.refreshHz);
 }
 
+bool loadParticleBudget(PreferenceStore& store, bool& enabled, size_t& cap) {
+    enabled = store.getBool(kKeyParticleBudgetEnabled, false);
+    const int storedCap = store.getInt(kKeyParticleBudgetCap, static_cast<int>(kDefaultParticleBudgetCap));
+    if (storedCap < static_cast<int>(kMinParticleBudgetCap)) {
+        cap = kMinParticleBudgetCap;
+    } else if (storedCap > static_cast<int>(kMaxParticleBudgetCap)) {
+        cap = kMaxParticleBudgetCap;
+    } else {
+        cap = static_cast<size_t>(storedCap);
+    }
+    return true;
+}
+
+void saveParticleBudget(PreferenceStore& store, bool enabled, size_t cap) {
+    const size_t cleanCap = cap < kMinParticleBudgetCap ? kMinParticleBudgetCap
+        : cap > kMaxParticleBudgetCap ? kMaxParticleBudgetCap : cap;
+    store.setBool(kKeyParticleBudgetEnabled, enabled);
+    store.setInt(kKeyParticleBudgetCap, static_cast<int>(cleanCap));
+}
+
 HudAnchor nextAnchor(HudAnchor anchor) {
     switch (anchor) {
         case HudAnchor::BottomLeft: return HudAnchor::BottomRight;

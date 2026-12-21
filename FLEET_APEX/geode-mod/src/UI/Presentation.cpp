@@ -1093,11 +1093,10 @@ DashboardModel buildDashboard(const EngineView& view, const PresentationOptions&
         "updates, triggers, physics, collision and input are never skipped",
         ValueState::Inactive));
     model.planned.metrics.push_back(unavailable(
-        "PARTICLE CREATION CAP", "NOT WIRED",
-        "the clamp is implemented and tested, but this Geode 5.11.1 / GD 2.2081 "
-        "build has no verified particle-creation binding, so no particle draw is "
-        "intercepted",
-        ValueState::Unavailable));
+        "PARTICLE CREATION CAP", "PLATFORM-DEPENDENT",
+        "wired on macOS and iOS (CCParticleSystemQuad::initWithTotalParticles "
+        "interception), OFF by default and consent-gated; unavailable on Android "
+        "and Windows where the binding is inlined", ValueState::Unavailable));
 
     model.footer = "measurement, analysis and actuation stay separate | values without a source are marked unavailable";
     return model;

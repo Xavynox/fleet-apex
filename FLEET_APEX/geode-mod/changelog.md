@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.7.1 — runtime controls, capability accuracy & stability
+
+### Added
+- **Accessible particle-budget controls.** The dashboard now exposes an enable/disable toggle and a configurable particle cap for the `CpuParticleBudget` optimization, with an explicit visual-density trade-off explanation before activation. Current runtime application status and requested/effective particle-count diagnostics are displayed, along with an explicit platform availability message.
+- **Persistent particle-budget preferences.** The player's enable/disable choice and selected cap persist across dashboard close/reopen, level exits/restarts, game restarts and mod reloads, via Geode Mod saved values.
+- **Profile-consistent particle budget.** PERFORMANCE no longer auto-enables the particle budget; the player must explicitly consent on every profile. BALANCED keeps it disabled, CUSTOM preserves individual settings, and AUTO never enables it.
+- **Particle-budget diagnostics.** The dashboard reports clamped system count, total requested particles, total effective particles, current cap, active status, and platform interception support. Counters record only when the creation hook executes and are guarded against integer overflow.
+- **Device validation document.** `FLEET_APEX/docs/DEVICE_VALIDATION_V0.7.1.md` documents a repeatable manual test procedure for Android ARM64, macOS and iOS ARM64.
+
+### Changed
+- Artifact names use `v0.7.1` (`fleet-apex-v0.7.1-*`).
+- Version metadata is `0.7.1` / `v0.7.1` everywhere.
+- `mod.json` description updated: the particle-creation clamp is wired on macOS and iOS, unavailable on Android and Windows.
+- `Presentation.cpp` planned-features section: replaced the obsolete "PARTICLE CREATION CAP — NOT WIRED" message with an accurate platform-dependent particle-budget status.
+
+### Fixed
+- Profile transitions no longer silently override an explicit particle-budget choice.
+- Dashboard controls on unsupported platforms (Android/Windows) are disabled and show the actual reason (inlined binding, no safe interception point).
+- EngineView optimization state is derived from real capability and executor state, never from compile-time feature existence, saved preferences, selected profile, or CI build success.
+
+### Unchanged
+- Android arm64, Android arm32, Windows x64, macOS and iOS ARM64 builds remain green; the particle-budget hook is compiled only on Apple platforms.
+- GPU timing remains UNAVAILABLE: no verified disjoint-timer-query backend exists. No fake GPU time, blocking waits, `glFinish()` substitutes, or unverified rendering hooks are added.
+
 ## v0.7.0 — verified runtime optimization
 
 ### Added

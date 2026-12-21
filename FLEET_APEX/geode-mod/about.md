@@ -3,9 +3,9 @@
 
 **Measure the frame. Inspect the level. Follow the evidence. Change only what can be proven safe.**
 
-FLEET APEX is a performance mod for Geometry Dash. v0.6 keeps everything that v0.4 measured and analysed, keeps the v0.5 actuation layer, and adds thermal intelligence: a device thermal condition that distinguishes throttling from a measured CPU/GPU bottleneck, benchmark environment metadata with comparability rules, and dashboard sections for both.
+FLEET APEX is a performance mod for Geometry Dash. v0.7 builds on everything v0.6 measured and analysed, keeps the v0.6 actuation layer, and makes the particle allocation budget accessible: macOS and iOS players can enable and configure `CCParticleSystemQuad::initWithTotalParticles` clamping through the dashboard, with explicit consent because it reduces visual density. Android and Windows report the particle budget as unavailable there because the Geode 5.11.1 binding is inlined and there is no safe interception point.
 
-v0.6.1 makes iOS a first-class target: the mod builds as an iOS arm64 `.geode` package, `NSProcessInfo` provides the thermal condition, and benchmark metadata reports the platform as `iOS` rather than `macOS`.
+v0.7.1 makes the particle budget genuinely usable: it adds an enable/disable control, a configurable particle cap, a visual-density trade-off explanation, runtime status reporting, requested/effective diagnostics, and persistent preferences that survive game restarts and mod reloads.
 
 Nothing in this build claims to make Geometry Dash faster in general. Each optimisation says what it changes, what it costs, and whether it is actually applied.
 

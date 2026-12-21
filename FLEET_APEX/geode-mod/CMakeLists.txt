@@ -1,10 +1,10 @@
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.21)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Project definition
-project(fleet-apex VERSION 0.7.0 LANGUAGES CXX)
+project(fleet-apex VERSION 0.8.0 LANGUAGES CXX)
 
 # iOS is an arm64 device target. Xcode's default for an Apple build is a
 # universal arm64;x86_64 binary, which cannot be loaded on a device, so the
@@ -128,6 +128,80 @@ set(MOD_HEADERS
     include/UI/UITheme.h
 )
 
+# Bismuth rendering engine sources
+set(BISMUTH_SOURCES
+    src/Bismuth/common.cpp
+    src/Bismuth/gl.cpp
+    src/Bismuth/cl.cpp
+    src/Bismuth/HotKey.cpp
+    src/Bismuth/ObjectUtils.cpp
+    src/Bismuth/profiler.cpp
+    src/Bismuth/renderer/Buffer.cpp
+    src/Bismuth/renderer/Shader.cpp
+    src/Bismuth/renderer/DifferenceMode.cpp
+    src/Bismuth/renderer/ObjectBatch.cpp
+    src/Bismuth/renderer/ObjectBatchNode.cpp
+    src/Bismuth/renderer/ObjectSorter.cpp
+    src/Bismuth/renderer/OverdrawView.cpp
+    src/Bismuth/renderer/GroupManager.cpp
+    src/Bismuth/renderer/SpriteMeshDictionary.cpp
+    src/Bismuth/renderer/WorkGroupScheduler.cpp
+    src/Bismuth/renderer/Renderer.cpp
+    src/Bismuth/renderer/hooks.cpp
+    src/Bismuth/decomp/GJBaseGameLayer.cpp
+    src/Bismuth/decomp/PlayLayer.cpp
+    src/Bismuth/decomp/GJEffectManager.cpp
+    src/Bismuth/math/ConvexList.cpp
+    src/Bismuth/math/ConvexPolygon.cpp
+    src/Bismuth/math/Line.cpp
+)
+
+set(BISMUTH_HEADERS
+    src/Bismuth/common.hpp
+    src/Bismuth/gl.hpp
+    src/Bismuth/cl.hpp
+    src/Bismuth/HotKey.hpp
+    src/Bismuth/ObjectUtils.hpp
+    src/Bismuth/profiler.hpp
+    src/Bismuth/renderer/Buffer.hpp
+    src/Bismuth/renderer/Shader.hpp
+    src/Bismuth/renderer/DifferenceMode.hpp
+    src/Bismuth/renderer/ObjectBatch.hpp
+    src/Bismuth/renderer/ObjectBatchNode.hpp
+    src/Bismuth/renderer/ObjectSorter.hpp
+    src/Bismuth/renderer/OverdrawView.hpp
+    src/Bismuth/renderer/GroupManager.hpp
+    src/Bismuth/renderer/SpriteMeshDictionary.hpp
+    src/Bismuth/renderer/WorkGroupScheduler.hpp
+    src/Bismuth/renderer/Renderer.hpp
+    src/Bismuth/renderer/SAOBuffer.hpp
+    src/Bismuth/renderer/DebugText.hpp
+    src/Bismuth/decomp/GJBaseGameLayer.hpp
+    src/Bismuth/decomp/PlayLayer.hpp
+    src/Bismuth/decomp/GJEffectManager.hpp
+    src/Bismuth/math/ConvexList.hpp
+    src/Bismuth/math/ConvexPolygon.hpp
+    src/Bismuth/math/Line.hpp
+    src/Bismuth/utils/GPUTimer.hpp
+)
+
+# Add FetchContent dependencies for Bismuth
+include(FetchContent)
+
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG 0af55ccecd98d4e5a8d1fad7de25ba429d60e863
+)
+FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git GIT_TAG vulkan-sdk-1.4.335)
+FetchContent_Declare(
+    OpenCL-Headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/OpenCL-Headers.git
+    GIT_TAG v2026.05.29
+)
+
+FetchContent_MakeAvailable(glm glslang OpenCL-Headers)
+
 # Add the engine library
 add_library(fleet-apex-core STATIC ${APEX_CORE_SOURCES} ${APEX_CORE_HEADERS}
     ${APEX_IOS_SOURCES} ${APEX_IOS_HEADERS})
@@ -148,9 +222,9 @@ target_include_directories(fleet-apex-presentation PUBLIC
 )
 
 # Mod library - Geode mods are shared libraries
-add_library(fleet-apex SHARED ${MOD_SOURCES})
+add_library(fleet-apex SHARED ${MOD_SOURCES} ${BISMUTH_SOURCES} ${BISMUTH_HEADERS})
 
-target_link_libraries(fleet-apex PRIVATE fleet-apex-core fleet-apex-presentation)
+target_link_libraries(fleet-apex PRIVATE fleet-apex-core fleet-apex-presentation glm::glm glslang::glslang OpenCL::Headers)
 
 # The Android thermal source resolves documented NDK entry points at runtime,
 # so the platform's dynamic-loading library is linked where the platform has
@@ -203,7 +277,14 @@ if(ANDROID)
     if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
         add_compile_definitions(ANDROID_ARM64=1)
     endif()
+    target_link_libraries(fleet-apex PRIVATE EGL)
 endif()
+
+# Include directories for Bismuth
+target_include_directories(fleet-apex PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Bismuth
+    ${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders/headers
+)
 
 # Install target
 install(TARGETS fleet-apex

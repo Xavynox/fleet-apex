@@ -32,6 +32,13 @@ Point loadApexButtonCentre(float windowWidth, float windowHeight, Size button);
 /// restart and follows a different resolution or aspect ratio.
 void persistApexButtonCentre(const Point& centre, float windowWidth, float windowHeight);
 
+/// Load the player's saved particle-budget enable/cap from Geode saved values.
+/// Returns the defaults (disabled, 1500) when nothing has been saved.
+void loadParticleBudgetFromMod(bool& enabled, size_t& cap);
+
+/// Persist the player's particle-budget enable/cap to Geode saved values.
+void persistParticleBudgetToMod(bool enabled, size_t cap);
+
 } // namespace ui
 } // namespace fleetapex
 

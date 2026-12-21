@@ -55,6 +55,20 @@ constexpr char kKeyLevelDetails[] = "fleet-apex.ui.levelDetails";
 constexpr char kKeyEngineStatus[] = "fleet-apex.ui.engineStatus";
 constexpr char kKeyRefreshHz[] = "fleet-apex.ui.refreshHz";
 
+/// Particle-budget persistence keys. These live outside `Preferences` because
+/// particle budget is an optimisation setting, not a presentation setting.
+constexpr char kKeyParticleBudgetEnabled[] = "fleet-apex.particleBudget.enabled";
+constexpr char kKeyParticleBudgetCap[] = "fleet-apex.particleBudget.cap";
+
+/// Default particle-budget cap. Matches FleetCore::Config::particleBudget.
+constexpr size_t kDefaultParticleBudgetCap = 1500;
+constexpr size_t kMinParticleBudgetCap = 100;
+constexpr size_t kMaxParticleBudgetCap = 10000;
+
+/// Particle-budget persistence (engine settings, not presentation).
+bool loadParticleBudget(PreferenceStore& store, bool& enabled, size_t& cap);
+void saveParticleBudget(PreferenceStore& store, bool enabled, size_t cap);
+
 /// Minimal persistence backend. Implemented by Geode saved values in the mod,
 /// and by an in-memory map in tests - both exercise the same production rules.
 class PreferenceStore {

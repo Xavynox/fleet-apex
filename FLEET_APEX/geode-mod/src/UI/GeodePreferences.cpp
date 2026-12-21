@@ -68,5 +68,15 @@ void persistApexButtonCentre(const Point& centre, float windowWidth, float windo
     saveApexCentre(store(), centre, windowWidth, windowHeight);
 }
 
+void loadParticleBudgetFromMod(bool& enabled, size_t& cap) {
+    loadParticleBudget(store(), enabled, cap);
+    geode::log::info("FLEET APEX particle budget: loaded enabled={} cap={}", enabled, cap);
+}
+
+void persistParticleBudgetToMod(bool enabled, size_t cap) {
+    saveParticleBudget(store(), enabled, cap);
+    geode::log::info("FLEET APEX particle budget: persisted enabled={} cap={}", enabled, cap);
+}
+
 } // namespace ui
 } // namespace fleetapex

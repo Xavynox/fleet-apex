@@ -1,15 +1,61 @@
 {
   "geode": "5.11.1",
-  "version": "v0.7.0",
+  "version": "v0.8.0",
   "id": "xavynox.fleet-apex",
   "name": "FLEET APEX",
   "developer": "xavynox",
-  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations: a sprite draw fast-path, an optional particle budget, an adaptive diagnostics workload, and a verification-gated batch render filter. The thermal condition is read from the Android NDK thermal status on Android 11+ and from NSProcessInfo on iOS, and is reported as UNAVAILABLE on Windows and macOS. Automatic optimisation is opt-in, off by default, and is restricted to the diagnostics workload under measured thermal pressure. Benchmark runs record their environment and are only compared when their thermal conditions allow it. GPU compute filtering and the particle-creation clamp are NOT implemented.",
+  "description": "A Geometry Dash performance mod. It measures frame intervals, gameplay callback duration, GPU time where the platform supports it and the device thermal condition where a supported API exists, analyses level structure, and can apply a small set of conservative, reversible optimisations: a sprite draw fast-path, an optional particle budget, an adaptive diagnostics workload, and a verification-gated batch render filter. Includes the Bismuth GPU rendering engine for compute-shader object culling and indirect drawing. The thermal condition is read from the Android NDK thermal status on Android 11+ and from NSProcessInfo on iOS, and is reported as UNAVAILABLE on Windows and macOS. Automatic optimisation is opt-in, off by default, and is restricted to the diagnostics workload under measured thermal pressure. Benchmark runs record their environment and are only compared when their thermal conditions allow it. GPU compute filtering is NOT implemented. The particle-creation budget clamp is wired on macOS and iOS (CCParticleSystemQuad::initWithTotalParticles is intercepted), but unavailable on Android and Windows where the binding is inlined; it is OFF by default and requires explicit player consent because it reduces visual density.",
   "gd": {
     "android": "2.2081",
     "win": "2.2081",
     "mac": "2.2081",
     "ios": "2.2081"
   },
-  "dependencies": {}
+  "dependencies": {
+    "geode.node-ids": ">=v1.20.0"
+  },
+  "resources": {
+    "files": [
+      "resources/shaders/*.vert",
+      "resources/shaders/*.frag",
+      "resources/shaders/*.comp",
+      "resources/shaders/*.h",
+      "resources/shaders/headers/*.h",
+      "resources/*.json"
+    ]
+  },
+  "settings": {
+    "bismuth_enabled": {
+      "name": "Bismuth renderer enabled",
+      "type": "bool",
+      "default": false,
+      "description": "Enable the Bismuth GPU rendering engine with compute-shader object culling and indirect drawing."
+    },
+    "debug_tools": {
+      "name": "Enable debug tools",
+      "type": "bool",
+      "default": false,
+      "description": "Allows you to enable and disable Bismuth while playing by pressing F8. It also allows you to use Difference Mode by pressing F9 (Difference Mode is very unstable). WARNING: This option effectively removes any optimization."
+    },
+    "enable_sprite_meshes": {
+      "name": "Enable sprite meshes",
+      "type": "bool",
+      "default": true,
+      "description": "Makes the meshes of certain objects smaller, cutting out transparent bits. This results in less pixels needing to be drawn and less overdraw."
+    },
+    "disable_object_pulse": {
+      "name": "Disable object pulse",
+      "type": "bool",
+      "default": false,
+      "description": "Disables the pulsing of objects that pulse to the song"
+    },
+    "gpu_core_count": {
+      "name": "GPU core count",
+      "type": "int",
+      "default": 0,
+      "max": 20000,
+      "min": 0,
+      "description": "Manually specify your GPU core count. If set at 0, Bismuth attempts to find the core count manually."
+    }
+  }
 }

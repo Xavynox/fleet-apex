@@ -132,6 +132,9 @@ public:
         bool enableGpuParticleRenderAssist = false;
         /// Cap used by the particle budget when it is enabled.
         size_t particleBudget = 1500;
+
+        // --- Bismuth GPU rendering engine (opt-in, off by default) ---
+        bool enableBismuthRenderer = false;
     };
 
 private:
