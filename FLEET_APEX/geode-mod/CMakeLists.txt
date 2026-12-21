@@ -188,6 +188,9 @@ set(BISMUTH_HEADERS
 # Add FetchContent dependencies for Bismuth
 include(FetchContent)
 
+set(ENABLE_OPT 0)
+set(ENABLE_GLSLANG_BINARIES OFF)
+
 FetchContent_Declare(
     glm
     GIT_REPOSITORY https://github.com/g-truc/glm.git
