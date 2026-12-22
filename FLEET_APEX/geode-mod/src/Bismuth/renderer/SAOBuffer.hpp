@@ -59,11 +59,6 @@ public:
         bindBuffersRecursive<Vars_...>(0);
     }
 
-    void flushAll() {
-        for (usize i = 0; i < sizeof...(Vars_); i++)
-            buffers[i]->flush(0, sizeof(Vars_) * entryCount);
-    }
-
 private:
     template <typename Var_, typename ...OtherVars_>
     bool createBuffersRecursive(usize index, bool shouldMap) {
