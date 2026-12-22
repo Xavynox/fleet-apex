@@ -64,8 +64,8 @@
 #include "UI/GeodePreferences.h"
 #include "UI/PerformanceDashboard.h"
 
-#include <Bismuth/renderer/Renderer.hpp>
-#include <Bismuth/common.hpp>
+#include "renderer/Renderer.hpp"
+#include "common.hpp"
 
 using namespace geode::prelude;
 using namespace cocos2d;
