@@ -2,6 +2,7 @@
 
 #include <Geode/binding/GameObject.hpp>
 #include <common.hpp>
+#include "shared.h"
 #include "Geode/cocos/sprite_nodes/CCSpriteBatchNode.h"
 #include "ObjectBatch.hpp"
 #include "ObjectUtils.hpp"
