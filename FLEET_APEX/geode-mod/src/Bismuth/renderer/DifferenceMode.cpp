@@ -115,7 +115,7 @@ class $modify(DifferenceModeCCDirector, CCDirector) {
         DifferenceMode* diffMode = nullptr;
         auto renderer = Renderer::get();
         if (renderer)
-            diffMode = renderer->getDifferenceMode();
+            diffMode = &renderer->getDifferenceMode();
 
         if (!diffMode) {
             CCDirector::drawScene();

@@ -81,6 +81,9 @@ public:
 
     ObjectBatch& getObjectBatch() { return objectBatch; }
 
+    ColorChannelBlendStates& getColorChannelBlendStates() { return colorChannelsIsBlending; }
+    Shader* getCullingComputeShader() { return cullingComputeShader.get(); }
+
     inline bool isEnabled() const { return enabled; }
     inline bool isDebugToolsEnabled() const { return debugToolsEnabled; }
     inline bool isDifferenceModeEnabled() const { return differenceModeEnabled; }
