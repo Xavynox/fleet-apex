@@ -66,6 +66,7 @@ constexpr size_t kMinParticleBudgetCap = 100;
 constexpr size_t kMaxParticleBudgetCap = 10000;
 
 /// Particle-budget persistence (engine settings, not presentation).
+class PreferenceStore;
 bool loadParticleBudget(PreferenceStore& store, bool& enabled, size_t& cap);
 void saveParticleBudget(PreferenceStore& store, bool enabled, size_t cap);
 
