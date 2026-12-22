@@ -110,6 +110,8 @@ private:
         std::vector<u32> inputSpriteIndicies;
         std::vector<WorkGroup> workGroups;
 
+        GenerationJob(WorkGroupScheduler& s) : scheduler(s) {}
+
         inline ~GenerationJob() {
             if (thread.joinable())
                 thread.join();
@@ -131,4 +133,6 @@ private:
     std::mutex mutex;
 
     std::map<ColorChannelBlendStates, UPtr<SortedObjectBatch>> sortedBatchesPerBlendStates;
+
+    isize maxWorkGroupCount_ = -1;
 };

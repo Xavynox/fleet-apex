@@ -88,6 +88,7 @@ public:
     inline bool isDebugToolsEnabled() const { return debugToolsEnabled; }
     inline bool isDifferenceModeEnabled() const { return differenceModeEnabled; }
     inline bool useOptimizations() { return !isDebugToolsEnabled(); }
+    inline bool isPaused() const { return false; }
 
     DifferenceMode& getDifferenceMode() { return differenceMode; }
 
@@ -96,6 +97,10 @@ public:
     void setDifferenceModeEnabled(bool enabled);
 
     void setDebugTextEntry(const std::string& name, const std::string& value);
+
+    void toggleDebugText();
+
+    void reset();
 
     static Ref<Renderer> create(PlayLayer* layer, cocos2d::CCArray* objects);
 
@@ -141,6 +146,8 @@ private:
     GPUTimer renderingTimer { "Rendering time" };
 
     GroupManager groupManager;
+
+    ObjectSorter sorter;
 
     ObjectBatch objectBatch;
     UPtr<Shader> shader = nullptr;

@@ -34,7 +34,7 @@ void SortedObjectBatch::generateBuffers() {
 
     drawCommandBuffer->write(drawCommands.data(), drawCommandBuffer->getSize());
 
-    preCulledSpritesBuffer->flushAllAndUnmap();
+    preCulledSpritesBuffer->unmap();
 
     inputSpriteIndicies.clear();
     workGroups.clear();
@@ -50,20 +50,21 @@ void SortedObjectBatch::bindBuffers() {
     spriteRemapBuffer->bindAsStorageBuffer(SPRITE_REMAP_BUFFER_BINDING);
     workGroupBuffer->bindAsStorageBuffer(WORK_GROUP_BUFFER_BINDING);
     drawCommandBuffer->bindAsStorageBuffer(DRAW_COMMAND_BUFFER_BINDING);
-    preCulledSpritesBuffer->bind();
+    // preCulledSpritesBuffer is a Buffer, not a SAOBuffer - use bindAsStorageBuffer
+    if (preCulledSpritesBuffer)
+        preCulledSpritesBuffer->bindAsStorageBuffer(PRE_CULLED_SPRITE_BUFFER_BINDING);
 }
 
 WorkGroupScheduler::WorkGroupScheduler() {
-    maxWorkGroupCount = getGPUCoreCount();
-    if (maxWorkGroupCount == -1)
-        maxWorkGroupCount = 8000;
+    isize coreCount = getGPUCoreCount();
+    if (coreCount == -1)
+        maxWorkGroupCount_ = 8000;
     else
-        maxWorkGroupCount = (i64)((double)maxWorkGroupCount * WORK_GROUPS_PER_GPU_CORES);
+        maxWorkGroupCount_ = (i64)((double)coreCount * WORK_GROUPS_PER_GPU_CORES);
 }
 
 WorkGroupScheduler::~WorkGroupScheduler() {
-    if (thread.joinable())
-        thread.join();
+    // Threads are managed by GenerationJob objects
 }
 
 void WorkGroupScheduler::addSprite(
@@ -99,8 +100,7 @@ SortedObjectBatch* WorkGroupScheduler::fetchSortedBatchForBlendStates(const Colo
             return sortedBatchesPerBlendStates[blendStates].get();
     }
 
-    auto job = std::make_unique<GenerationJob>();
-    job->scheduler = *this;
+    auto job = std::make_unique<GenerationJob>(*this);
     job->blendStates = blendStates;
 
     GenerationJob* jobPtr = job.get();

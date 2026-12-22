@@ -3,6 +3,7 @@
 #include "Geode/cocos/sprite_nodes/CCSpriteFrameCache.h"
 #include "common.hpp"
 #include "glm/fwd.hpp"
+#include "math/ConvexPolygon.hpp"
 #include <matjson.hpp>
 #include <optional>
 #include <unordered_map>
@@ -63,7 +64,12 @@ void SpriteMeshDictionary::loadFromFile(const std::filesystem::path& path) {
     if (!obj.isObject())
         return;
 
-    for (auto& [key, val] : obj.as<std::map<std::string, matjson::Value>>()) {
+    auto mapResult = obj.as<std::map<std::string, matjson::Value>>();
+    if (!mapResult.isOk())
+        return;
+
+    auto& map = mapResult.unwrap();
+    for (auto& [key, val] : map) {
         auto mesh = parseConvexList(val);
         if (!mesh.has_value())
             continue;

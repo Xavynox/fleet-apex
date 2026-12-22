@@ -65,8 +65,11 @@ void GroupCombination::removeGroupIdsNotInSet(const std::set<GroupID> maskSet) {
     count = newCount;
 }
 
-void GroupManager::init(Renderer& renderer) {
-    this->renderer = renderer;
+void GroupManager::initGroupCombinations(u32 count) {
+    groupCombinationCount = count;
+    groupStatesSize = count;
+    groupStates = new GroupCombinationState[count]();
+    isGroupToggledOn.assign(count, true);
 }
 
 void GroupManager::updateGroupStateBuffer() {
@@ -215,4 +218,44 @@ void GroupManager::pulseEntryBufferEnsureSize(usize size) {
 void GroupManager::bindGroupStateBuffers() {
     if (groupStateBuffer)
         groupStateBuffer->bindAsStorageBuffer(GAME_STATE_BUFFER_BINDING);
+}
+
+GroupManager::~GroupManager() {
+    delete[] groupStates;
+}
+
+void GroupManager::resetGroupStates() {
+    delete[] groupStates;
+    groupStates = nullptr;
+    groupStatesSize = 0;
+    groupCombinationCount = 0;
+    groupCombinations.clear();
+    groupCombinationIndicies.clear();
+    transformCombinationCount = 0;
+    transformCombinationIndicies.clear();
+    alphaIndiciesCount = 0;
+    alphaIndicies.clear();
+    firstGroupIndexPerTransformIndex.clear();
+    groupCombinationIndiciesPerGroupId.clear();
+    maxGroupId = 0;
+    usedGroupIds.clear();
+    transformGroupIds.clear();
+    alphaGroupIds.clear();
+    vanillaRotateGroups.clear();
+    isGroupToggledOn.clear();
+    alphaValuesPerGroupId.clear();
+    alphaValuesPerAlphaIndex.clear();
+    alphaIndexGroupIdFastStructure.clear();
+    
+    if (groupStateBuffer) {
+        groupStateBuffer = nullptr;
+    }
+    if (pulseEntryBuffer) {
+        pulseEntryBuffer = nullptr;
+    }
+    
+    std::scoped_lock lock(mutex);
+    currentGenerationJobs.clear();
+    sortedBatchesPerBlendStates.clear();
+    finishedGenerationJobs.clear();
 }

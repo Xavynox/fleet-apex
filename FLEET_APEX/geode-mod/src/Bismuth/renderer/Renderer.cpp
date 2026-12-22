@@ -229,7 +229,7 @@ void Renderer::prepareColorChannelBuffer() {
 
     for (auto channel : usedColorChannels) {
         if (channel >= 0 && channel < 1101)
-            colorChannelBuffer->channels[channel] = colorChannelsIsBlending[channel] ? 1.0f : 0.0f;
+            colorChannelBuffer->u_channelColors[channel] = RGBA{colorChannelsIsBlending[channel] ? 255 : 0, colorChannelsIsBlending[channel] ? 255 : 0, colorChannelsIsBlending[channel] ? 255 : 0, 255};
     }
 
     colorChannelBufferObject->flush(0, sizeof(ColorChannelBuffer));
@@ -245,8 +245,9 @@ ObjectInfo Renderer::generateObjectInfoFromObject(GameObject* object) {
     info.flags = 0;
 
     if (object->m_activeMainColorID > 0) {
-        info.flags |= OBJECT_FLAG_HAS_COLOR;
-        info.color = packHSV(object->m_color->m_hsv);
+        // Note: OBJECT_FLAG_HAS_BASE_HSV is used for base color
+        info.flags |= OBJECT_FLAG_HAS_BASE_HSV;
+        info.baseHSV = packHSV(object->m_color->m_hsv);
     }
 
     if (object->m_detailColor && object->m_detailColor->m_usesHSV) {
@@ -370,10 +371,6 @@ Ref<Renderer> Renderer::get() {
     return currentRenderer;
 }
 
-bool Renderer::useOptimizations() {
-    return !isDebugToolsEnabled();
-}
-
 void Renderer::setEnabled(bool enabled) {
     if (useOptimizations() && !enabled)
         return;
@@ -405,6 +402,15 @@ void Renderer::setDebugTextEntry(const std::string& name, const std::string& val
 
 void Renderer::reset() {
     groupManager.resetGroupStates();
+}
+
+void Renderer::toggleDebugText() {
+    debugTextEnabled = !debugTextEnabled;
+    updateDebugText();
+}
+
+bool Renderer::isPaused() const {
+    return false;
 }
 
 DECLARE_HOTKEY(KEY_F3, {

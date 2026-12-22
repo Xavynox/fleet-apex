@@ -84,7 +84,7 @@ public:
     inline GroupManager(Renderer& renderer)
         : renderer(renderer) {}
 
-    void init(Renderer& renderer);
+    // init removed - reference member cannot be reassigned after construction
 
     void updateGroupStateBuffer();
     void resetGroupStates();
@@ -101,6 +101,8 @@ public:
     void scaleGroup(GroupID groupId, glm::vec2 scale, bool lockObjectScale, glm::vec2 center = {});
 
     u32 getGroupCombinationCount() const { return groupCombinationCount; }
+
+    void initGroupCombinations(u32 count);
 
     GroupCombinationIndex getGroupCombinationIndexForObject(GameObject* object);
     GroupCombinationIndex getTransformCombinationIndexForObject(GameObject* object);
@@ -161,6 +163,9 @@ private:
     std::vector<float> alphaValuesPerGroupId;
     std::vector<float> alphaValuesPerAlphaIndex;
     std::vector<u32> alphaIndexGroupIdFastStructure;
+
+    GroupCombinationState* groupStates = nullptr;
+    u32 groupStatesSize = 0;
 
     std::unordered_map<CheckpointObject*, StoredGroupStates> storedCheckpointGroupStates;
 };
