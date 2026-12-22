@@ -12,6 +12,7 @@
 #include "DifferenceMode.hpp"
 #include "GroupManager.hpp"
 #include "ObjectBatchNode.hpp"
+#include "ObjectSorter.hpp"
 #include <unordered_map>
 
 using namespace geode;
