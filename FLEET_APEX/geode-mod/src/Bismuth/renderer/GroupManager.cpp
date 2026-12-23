@@ -255,7 +255,4 @@ void GroupManager::resetGroupStates() {
     }
     
     std::scoped_lock lock(mutex);
-    currentGenerationJobs.clear();
-    sortedBatchesPerBlendStates.clear();
-    finishedGenerationJobs.clear();
 }

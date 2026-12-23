@@ -210,7 +210,7 @@ void Renderer::terminate() {
 }
 
 void Renderer::generateBatchNodes() {
-    for (auto& [key, _] : objectBatch.getUsedLayerIds()) {
+    for (auto& key : objectBatch.getUsedLayerIds()) {
         auto node = ObjectBatchNode::create(key);
         batchNodes.push_back(node);
         layer->m_objectLayer->addChild(node, -100000);
@@ -228,8 +228,11 @@ void Renderer::prepareColorChannelBuffer() {
     std::memset(colorChannelBuffer, 0, sizeof(ColorChannelBuffer));
 
     for (auto channel : usedColorChannels) {
-        if (channel >= 0 && channel < 1101)
-            colorChannelBuffer->u_channelColors[channel] = RGBA{colorChannelsIsBlending[channel] ? 255 : 0, colorChannelsIsBlending[channel] ? 255 : 0, colorChannelsIsBlending[channel] ? 255 : 0, 255};
+        if (channel >= 0 && channel < 1101) {
+            bool blend = colorChannelsIsBlending[channel];
+            u8 val = blend ? 255 : 0;
+            colorChannelBuffer->u_channelColors[channel] = RGBA{val, val, val, 255};
+        }
     }
 
     colorChannelBufferObject->flush(0, sizeof(ColorChannelBuffer));
@@ -247,7 +250,8 @@ ObjectInfo Renderer::generateObjectInfoFromObject(GameObject* object) {
     if (object->m_activeMainColorID > 0) {
         // Note: OBJECT_FLAG_HAS_BASE_HSV is used for base color
         info.flags |= OBJECT_FLAG_HAS_BASE_HSV;
-        info.baseHSV = packHSV(object->m_color->m_hsv);
+        if (object->m_colorSprite)
+            info.baseHSV = packHSV(object->m_colorSprite->getColor());
     }
 
     if (object->m_detailColor && object->m_detailColor->m_usesHSV) {
@@ -407,10 +411,6 @@ void Renderer::reset() {
 void Renderer::toggleDebugText() {
     debugTextEnabled = !debugTextEnabled;
     updateDebugText();
-}
-
-bool Renderer::isPaused() const {
-    return false;
 }
 
 DECLARE_HOTKEY(KEY_F3, {
