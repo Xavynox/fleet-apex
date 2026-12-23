@@ -134,6 +134,7 @@ mat2 scaleMatrix(vec2 scale) {
 #define SPRITE_REMAP_BUFFER_BINDING  7
 #define VERTEX_BUFFER_BINDING        8
 #define CULLED_TRI_INDEX_BUFFER      9
+#define PRE_CULLED_SPRITE_BUFFER_BINDING 10
 
 #define PRE_CULLED_SPRITE(B, M) \
     M(B, 10, vec2, startPosition) \

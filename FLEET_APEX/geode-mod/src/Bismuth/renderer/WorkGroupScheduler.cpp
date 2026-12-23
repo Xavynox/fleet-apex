@@ -134,7 +134,8 @@ void WorkGroupScheduler::cleanUpFinishedJobs() {
 
 void WorkGroupScheduler::GenerationJob::generateSortedBatchForBlendStates() {
     loadSprites(scheduler.spriteEntries);
-    generateBuffers();
+    sortedBatch = std::make_unique<SortedObjectBatch>();
+    sortedBatch->generateBuffers();
 }
 
 void WorkGroupScheduler::GenerationJob::loadSprites(const std::vector<SpriteEntry>& sprites) {

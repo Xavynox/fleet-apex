@@ -8,6 +8,10 @@ public:
         lines.push_back(line);
     }
 
+    void addPolygon(const ConvexPolygon& polygon) {
+        lines.insert(lines.end(), polygon.lines.begin(), polygon.lines.end());
+    }
+
     const std::vector<Line>& getLines() const { return lines; }
 
 private:

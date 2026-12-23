@@ -110,6 +110,8 @@ private:
         std::vector<u32> inputSpriteIndicies;
         std::vector<WorkGroup> workGroups;
 
+        UPtr<SortedObjectBatch> sortedBatch;
+
         GenerationJob(WorkGroupScheduler& s) : scheduler(s) {}
 
         inline ~GenerationJob() {
