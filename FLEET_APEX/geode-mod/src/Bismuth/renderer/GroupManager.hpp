@@ -70,18 +70,6 @@ public:
     std::array<GroupID, 10> ids;
 };
 
-struct GroupCombinationState {
-    GroupCombinationState() {
-        std::memset(this, 0, sizeof(GroupCombinationState));
-    }
-
-    float alpha = 1.0f;
-    float pulseIndex = -1.0f;
-    glm::vec2 moveOffset = {0, 0};
-    glm::vec2 rotateAngle = {0, 0};
-    glm::vec2 scaleOffset = {1, 1};
-};
-
 struct StoredGroupStates {
     std::vector<GroupCombinationState> groupStates;
     std::vector<bool> isGroupToggledOn;

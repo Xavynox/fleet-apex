@@ -2,6 +2,7 @@
 
 #include <common.hpp>
 #include "Line.hpp"
+#include "ConvexPolygon.hpp"
 
 class ConvexList {
 public:
