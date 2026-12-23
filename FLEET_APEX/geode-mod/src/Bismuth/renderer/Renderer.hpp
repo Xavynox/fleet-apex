@@ -61,6 +61,8 @@ private:
     friend class ObjectBatch;
 
 public:
+    void finish();
+
     void update(float dt) override;
 
     cocos2d::CCSpriteBatchNode* getSpriteBatchNodeWithLayerId(LayerKey id);

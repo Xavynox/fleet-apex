@@ -10,6 +10,11 @@ struct GroupCombinationState {
     vec2 offset;
     float opacity;
     uint pulseIndex;
+
+    // Per-group combination transform offsets
+    vec2 moveOffset = {0, 0};
+    vec2 rotateAngle = {0, 0};
+    vec2 scaleOffset = {1, 1};
 };
 
 STORAGE_BUFFER(GROUP_STATE_BUFFER_BINDING) GroupStateBuffer {

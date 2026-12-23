@@ -26,6 +26,39 @@ using namespace geode::prelude;
 
 static Renderer* currentRenderer;
 
+// Helper to convert ccColor3B to ccHSVValue
+static cocos2d::ccHSVValue color3BToHSV(const cocos2d::ccColor3B& color) {
+    float r = color.r / 255.0f;
+    float g = color.g / 255.0f;
+    float b = color.b / 255.0f;
+    
+    float maxVal = std::max({r, g, b});
+    float minVal = std::min({r, g, b});
+    float delta = maxVal - minVal;
+    
+    cocos2d::ccHSVValue hsv;
+    hsv.v = maxVal;
+    
+    if (delta == 0) {
+        hsv.h = 0;
+        hsv.s = 0;
+    } else {
+        hsv.s = delta / maxVal;
+        
+        if (maxVal == r) {
+            hsv.h = 60.0f * fmodf((g - b) / delta, 6.0f);
+        } else if (maxVal == g) {
+            hsv.h = 60.0f * ((b - r) / delta + 2.0f);
+        } else {
+            hsv.h = 60.0f * ((r - g) / delta + 4.0f);
+        }
+        
+        if (hsv.h < 0) hsv.h += 360.0f;
+    }
+    
+    return hsv;
+}
+
 PackedHSV packHSV(const cocos2d::ccHSVValue& hsv) {
     PackedHSV ret;
 
@@ -214,7 +247,7 @@ void Renderer::generateBatchNodes() {
         auto node = ObjectBatchNode::create(key);
         batchNodes.push_back(node);
         layer->m_objectLayer->addChild(node, -100000);
-        vanillaBatchNodes.insert(node.get());
+        vanillaBatchNodes.insert(node);
     }
 }
 
@@ -251,7 +284,7 @@ ObjectInfo Renderer::generateObjectInfoFromObject(GameObject* object) {
         // Note: OBJECT_FLAG_HAS_BASE_HSV is used for base color
         info.flags |= OBJECT_FLAG_HAS_BASE_HSV;
         if (object->m_colorSprite)
-            info.baseHSV = packHSV(object->m_colorSprite->getColor());
+            info.baseHSV = packHSV(color3BToHSV(object->m_colorSprite->getColor()));
     }
 
     if (object->m_detailColor && object->m_detailColor->m_usesHSV) {

@@ -35,13 +35,13 @@ CREATE_ALIGNED_STRUCT(std430mat4, glm::mat4, 16)
 #define bool unsigned int
 #define uint unsigned int
 
+#ifdef __cplusplus
 struct alignas(4) RGBA {
     u8 r, g, b, a;
 
-#ifdef __cplusplus
     auto operator<=>(const RGBA&) const = default;
-#endif
 };
+#endif
 
 // In GLSL, these defines are set by the renderer
 #define GROUP_ID_LIMIT     0
@@ -65,8 +65,10 @@ struct alignas(4) RGBA {
 #define SPRITE_SHEET_UNK      7
 #define SPRITE_SHEET_PARTICLE 8
 
+#ifndef __cplusplus
 #define RGBA uint
 #define BitmapThing uint
+#endif
 
 const float PI = 3.1415926535897932384626433832795;
 
