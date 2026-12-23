@@ -41,6 +41,8 @@ ConvexList* SpriteMeshDictionary::getSpriteMeshForSprite(cocos2d::CCSprite* spri
     return &meshIt->second;
 }
 
+static std::optional<ConvexPolygon> parseConvexPolygon(const matjson::Value& array);
+
 static std::optional<ConvexList> parseConvexList(const matjson::Value& array);
 
 static std::filesystem::path lastLoadedFilePath = "";

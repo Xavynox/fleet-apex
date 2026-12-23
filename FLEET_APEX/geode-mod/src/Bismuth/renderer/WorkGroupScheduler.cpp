@@ -75,7 +75,7 @@ void WorkGroupScheduler::addSprite(
     u32 triCount
 ) {
     spriteEntries.push_back({
-        .zOrder = object->getObjectZOrder(),
+        .zOrder = static_cast<float>(object->getObjectZOrder()),
         .entryIndex = (u32)spriteEntries.size(),
         .zLayer = object->getObjectZLayer(),
         .spriteSheet = ObjectUtils::getSpritesheetOfObject(object, type),
