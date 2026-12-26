@@ -1,3 +1,14 @@
+## v0.9.0 - a small mod that cuts real work
+
+- Rebuilt around a few settings: particle density, disable glow, disable shader
+  effects, Max FPS mode and a frame rate readout, plus an APEX button in the
+  pause menu.
+- Particle thinning changes the emission rate at runtime, which works on
+  Android. The old particle budget only worked on macOS and iOS.
+- The dashboard, HUD, diagnostics and experimental renderer are no longer built
+  into the mod. Their source stays in the repository.
+- Not yet tested on a device.
+
 ## v0.7.9 - renderer verification, hardening and universal compatibility
 
 **Verification release, not a feature release.** No device test, no performance
